@@ -16,9 +16,11 @@
 //          kind 2: one JSON event:
 //            {type:"queued", position, depth} | {type:"live"} | {type:"controls", controls}
 //            {type:"status", status} | {type:"ended", reason, failed}
-//            {type:"viewer", grant:{url, token, gen, room}, expiresAt}: a play-only token for the
-//              room (participant tokens), on join and at each refresh; a page plays the room with it
-// stderr carries logs: the SDK logs to the console, so console output is moved there.
+//            {type:"viewer", grant:{url, token, gen, room}, expiresAt}: the token a page plays the room
+//              with, on join and at each refresh: the play-only viewer token with participant tokens,
+//              else the session's own grant (the one browsers join their own LTX sessions with)
+// stderr carries logs: the SDK logs to the console, so console output is moved there. Every STATS_MS
+// the tap also logs the room's media as it arrived (`ltx-tap media ...`, see mediaStats).
 import { format } from "node:util";
 import readline from "node:readline";
 import WebSocket from "ws";
@@ -46,6 +48,10 @@ const PRESENCE_MS = 20_000;
 const MEDIA_WAIT_MS = 10_000;
 /** A media join that fails before the first frame (a WebRTC setup that never comes up) dials again. */
 const MAX_REDIALS = 2;
+/** How often the tap logs the media it received. */
+const STATS_MS = 5_000;
+/** H.264 RTP timestamps tick at 90 kHz. */
+const RTP_VIDEO_TICKS_PER_MS = 90;
 
 const key = process.env.URUN_LTX_KEY ?? "";
 const url = process.env.URUN_LTX_URL ?? "";
@@ -151,6 +157,76 @@ function isKeyframe(accessUnit) {
 	return idr && sps;
 }
 
+/** Counts one leg's media as it reaches the tap and logs it every STATS_MS, so a stutter can be
+ *  placed. src_fps is the frame rate in the frames' own RTP timestamps (what LTX produced); rx_fps is
+ *  the rate their first packets reached the tap. jitter_ms is the mean |arrival gap - RTP gap|, which
+ *  only the path between the room and the tap adds. gap_p95_ms and gap_max_ms are arrival gaps,
+ *  holes are packets never retransmitted in time, undecodable the frames dropped up to the next
+ *  keyframe, audio_pps the Opus packets (50 per second while the avatar speaks). */
+function mediaStats(room) {
+	let since = performance.now();
+	let gaps = [];
+	let frames = 0;
+	let rtpMs = 0;
+	let deviationMs = 0;
+	let bytes = 0;
+	let holes = 0;
+	let undecodable = 0;
+	let audio = 0;
+	let lastAt;
+	let lastTimestamp;
+	return {
+		packet(rtp) {
+			bytes += rtp.payload.length;
+		},
+		frameStart(timestamp) {
+			const now = performance.now();
+			if (lastTimestamp !== undefined) {
+				// Unsigned 32-bit difference: the timestamp wraps.
+				const rtpGap = ((timestamp - lastTimestamp) >>> 0) / RTP_VIDEO_TICKS_PER_MS;
+				const gap = now - lastAt;
+				gaps.push(gap);
+				rtpMs += rtpGap;
+				deviationMs += Math.abs(gap - rtpGap);
+			}
+			frames += 1;
+			lastAt = now;
+			lastTimestamp = timestamp;
+		},
+		hole() {
+			holes += 1;
+		},
+		undecodable() {
+			undecodable += 1;
+		},
+		audio() {
+			audio += 1;
+		},
+		log() {
+			const now = performance.now();
+			const seconds = (now - since) / 1000;
+			gaps.sort((a, b) => a - b);
+			const round = value => Math.round(value * 10) / 10;
+			const fields = {
+				room,
+				rx_fps: round(frames / seconds),
+				src_fps: rtpMs > 0 ? round((gaps.length * 1000) / rtpMs) : 0,
+				jitter_ms: gaps.length ? round(deviationMs / gaps.length) : 0,
+				gap_p95_ms: gaps.length ? Math.round(gaps[Math.floor(gaps.length * 0.95)]) : 0,
+				gap_max_ms: gaps.length ? Math.round(gaps[gaps.length - 1]) : 0,
+				holes,
+				undecodable,
+				kbps: Math.round((bytes * 8) / 1000 / seconds),
+				audio_pps: round(audio / seconds),
+			};
+			console.info(`ltx-tap media ${new Date().toISOString()} ${Object.entries(fields).map(([k, v]) => `${k}=${v}`).join(" ")}`);
+			since = now;
+			gaps = [];
+			frames = rtpMs = deviationMs = bytes = holes = undecodable = audio = 0;
+		},
+	};
+}
+
 function join(grant) {
 	const joined = joinRealtimeVideo(grant, { orgId: "" });
 	video = joined;
@@ -171,6 +247,12 @@ function join(grant) {
 		if (video === joined) event({ type: "status", status });
 	});
 	let unsubscribe;
+	const stats = mediaStats(grant.room);
+	const statsTimer = setInterval(() => {
+		if (video === joined) stats.log();
+		else clearInterval(statsTimer);
+	}, STATS_MS);
+	statsTimer.unref();
 	video.stream("video").on("track", track => {
 		unsubscribe?.();
 		unsubscribe = undefined;
@@ -186,12 +268,17 @@ function join(grant) {
 			nals = [];
 			if (!accessUnit.length || video !== joined) return;
 			keyed ||= isKeyframe(accessUnit);
-			if (!keyed) return;
+			if (!keyed) {
+				stats.undecodable();
+				return;
+			}
 			emit(KIND_H264, accessUnit);
 			framed = true;
 		};
 		const packets = inSequence(
 			rtp => {
+				stats.packet(rtp);
+				if (rtp.header.timestamp !== timestamp) stats.frameStart(rtp.header.timestamp);
 				if (timestamp !== undefined && rtp.header.timestamp !== timestamp && nals.length) flush();
 				timestamp = rtp.header.timestamp;
 				const nal = H264RtpPayload.deSerialize(rtp.payload, fragment);
@@ -199,6 +286,7 @@ function join(grant) {
 				if (nal.payload?.length) nals.push(nal.payload);
 			},
 			() => {
+				stats.hole();
 				// The frame the hole is in, and every one after it up to a keyframe, cannot decode.
 				nals = [];
 				fragment = undefined;
@@ -219,6 +307,7 @@ function join(grant) {
 		const decoder = new OpusScript(PCM_RATE, 1, OpusScript.Application.AUDIO);
 		const subscription = track.onReceiveRtp.subscribe(rtp => {
 			if (video !== joined || !rtp.payload.length) return;
+			stats.audio();
 			let pcm;
 			try {
 				pcm = decoder.decode(rtp.payload);
@@ -283,7 +372,7 @@ function dial() {
 				controls = join(grant);
 				if (Object.keys(desired).length) controls.set(desired);
 			} else {
-				// With short-lived participant tokens the hub re-sends session.media at each token's
+				// With short-lived participant tokens the server re-sends session.media at each token's
 				// half-life: the leg's next redial presents the fresh token.
 				try {
 					video.session.refreshGrant(grant);
@@ -291,10 +380,11 @@ function dial() {
 					console.warn(`ltx-tap: token refresh refused: ${error.message}`);
 				}
 			}
+			// The session's own grant is the fallback until every region issues participant tokens (the
+			// page then always gets the viewer token).
 			const viewerToken = frame.sfu.viewer_token;
-			if (typeof viewerToken === "string" && viewerToken) {
-				event({ type: "viewer", grant: { ...grant, token: viewerToken }, expiresAt: frame.sfu.expires_at ?? null });
-			}
+			const pageToken = typeof viewerToken === "string" && viewerToken ? viewerToken : grant.token;
+			event({ type: "viewer", grant: { ...grant, token: pageToken }, expiresAt: frame.sfu.expires_at ?? null });
 		} else if (frame.type === "error") {
 			lastError = frame.error?.message ?? frame.message ?? JSON.stringify(frame);
 			if (frame.error?.code === "session_time_limit") finish("the LTX session reached its time limit", false);
