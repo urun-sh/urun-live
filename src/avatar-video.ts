@@ -18,11 +18,20 @@ const KIND_H264 = 4;
 const VIDEO_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "video");
 const TAP = path.join(VIDEO_DIR, "ltx-tap.mjs");
 
+/** A play-only token for the avatar's room (short-lived; the tap sends a fresh one at each refresh). */
+export interface AvatarViewerGrant {
+	url: string;
+	token: string;
+	gen: number;
+	room: string;
+}
+
 export type AvatarEvent =
 	| { type: "queued"; position: number | null; depth: number | null }
 	| { type: "live" }
 	| { type: "controls"; controls: Record<string, unknown> }
 	| { type: "status"; status: Record<string, unknown> }
+	| { type: "viewer"; grant: AvatarViewerGrant; expiresAt: number | null }
 	| { type: "ended"; reason: string; failed: boolean };
 
 export interface AvatarVideoHandlers {

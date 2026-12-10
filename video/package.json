@@ -4,8 +4,8 @@
   "description": "The /urun-live avatar video tap (node ltx-tap.mjs): joins an LTX realtime room and writes the avatar's H.264 video and voice. Install with npm ci --omit=optional.",
   "type": "module",
   "dependencies": {
-    "@urun-sh/core": "0.6.83",
-    "@urun-sh/openai": "0.6.83",
+    "@urun-sh/core": "0.6.84",
+    "@urun-sh/openai": "0.6.84",
     "lib0": "0.2.120",
     "opusscript": "0.1.1",
     "werift": "0.23.0",
