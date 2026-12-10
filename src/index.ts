@@ -329,6 +329,150 @@ export default function urunLive(pi: ExtensionAPI): void {
 				}
 			},
 		});
+		// Create mode: the agent directs shots on the call's video, cuts them into a program and exports ads.
+		const reply = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
+		const createOn = () => {
+			const create = controller.create;
+			if (!create) throw new Error("Create mode is off; turn it on with create_mode first.");
+			return create;
+		};
+		const failed = (what: string, error: unknown) => reply(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+		pi.registerTool({
+			name: "create_mode",
+			label: "Create mode",
+			description:
+				"On a uRun Live call, turn Create mode on or off. On: the call's video stops showing the avatar and renders the shots you queue with create_shot; each is recorded as a clip in a workspace (a folder under ./create/ named after `title`; the same title reopens it) that the caller sees as a strip under the stage. Off: the avatar comes back. Returns the workspace.",
+			parameters: Type.Object({
+				on: Type.Boolean(),
+				title: Type.Optional(Type.String({ description: 'The project, e.g. "Coastal Drive summer ad"; names the workspace folder.' })),
+			}),
+			loadMode: "essential",
+			approval: "read",
+			async execute(_id, params) {
+				try {
+					const create = controller.setCreate(params.on, params.title);
+					return reply(create ? `Create mode on.\n${create.describe()}` : "Create mode off; the avatar is back.");
+				} catch (error) {
+					return failed("Create mode unavailable", error);
+				}
+			},
+		});
+		pi.registerTool({
+			name: "create_shot",
+			label: "Create shot",
+			description:
+				"In Create mode, queue one shot: a 5-second LTX video clip rendered live on the call's stage, then recorded into the workspace and appended to the program. Shots render in order, about one every 5 s. Describe one continuous shot, concretely and visually, in present tense. For speech, put the exact words in `say` (12 words at most for 5 s); the video speaks them in its own voice. Without `say` the shot is silent of dialogue.",
+			parameters: Type.Object({
+				label: Type.String({ description: 'A short name for the strip: "Hook: the empty road".' }),
+				subject: Type.String({ description: "Who or what is on screen, with look and wardrobe." }),
+				scene: Type.String({ description: "Where: setting, light, time of day." }),
+				camera: Type.String({ description: 'Framing and move: "low wide tracking shot".' }),
+				action: Type.String({ description: "What happens in these 5 seconds." }),
+				style: Type.Optional(Type.String({ description: 'Look of the film: "warm 35mm, golden hour".' })),
+				sound: Type.Optional(Type.String({ description: "Ambient sound, without speech." })),
+				say: Type.Optional(Type.String({ description: "The exact line spoken on screen." })),
+			}),
+			loadMode: "essential",
+			approval: "read",
+			async execute(_id, params) {
+				try {
+					const create = createOn();
+					const { prompt } = composeLtxPrompt(
+						{ style: params.style ?? "", subject: params.subject, scene: params.scene, camera: params.camera, action: params.action, sound: params.sound ?? "", say: params.say ?? "" },
+						"character",
+					);
+					const id = create.shot(prompt, params.label);
+					return reply(`Queued ${id}; it records once it has streamed (about 9 s after it starts).\n${create.describe()}`);
+				} catch (error) {
+					return failed("Shot not queued", error);
+				}
+			},
+		});
+		pi.registerTool({
+			name: "create_edit",
+			label: "Create edit",
+			description:
+				"In Create mode, edit the program: move a clip to a 0-based position (`to`), trim it to `in`-`out` seconds of its own length, or delete it. The caller sees the change at once.",
+			parameters: Type.Object({
+				kind: Type.Union([Type.Literal("move"), Type.Literal("trim"), Type.Literal("delete")]),
+				clip: Type.String({ description: 'The clip id, e.g. "clip3".' }),
+				to: Type.Optional(Type.Integer({ minimum: 0 })),
+				in: Type.Optional(Type.Number({ minimum: 0 })),
+				out: Type.Optional(Type.Number({ minimum: 0 })),
+			}),
+			loadMode: "essential",
+			approval: "read",
+			async execute(_id, params) {
+				try {
+					const create = createOn();
+					const op = parseEditOp(params);
+					if (!op) return reply("Not an edit: move needs `to`, trim needs `in` and `out`.");
+					const result = create.edit(op);
+					return reply(result.ok ? create.describe() : `Refused: ${result.reason}`);
+				} catch (error) {
+					return failed("Edit failed", error);
+				}
+			},
+		});
+		pi.registerTool({
+			name: "create_overlay",
+			label: "Create overlay",
+			description:
+				'In Create mode, add or replace a graphic over the program from `start` for `seconds` (program time). Give `text` for a headline or call to action in bold white type, or `html` for a whole HyperFrames scene file: a <template> whose root has data-composition-id equal to `id` and whose script registers window.__timelines["<id>"] (a paused gsap timeline). Overlays show in exports. `remove: true` deletes overlay `id`.',
+			parameters: Type.Object({
+				id: Type.Optional(Type.String({ description: "Lowercase letters, digits and dashes; give an existing id to replace it." })),
+				label: Type.Optional(Type.String()),
+				start: Type.Optional(Type.Number({ minimum: 0 })),
+				seconds: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
+				text: Type.Optional(Type.String()),
+				place: Type.Optional(Type.Union([Type.Literal("top"), Type.Literal("center"), Type.Literal("bottom")])),
+				html: Type.Optional(Type.String()),
+				remove: Type.Optional(Type.Boolean()),
+			}),
+			loadMode: "essential",
+			approval: "read",
+			async execute(_id, params) {
+				try {
+					const create = createOn();
+					if (params.remove) {
+						if (!params.id) return reply("Which overlay? Give its `id`.");
+						return reply(create.removeOverlay(params.id) ? create.describe() : `No overlay ${params.id}.`);
+					}
+					if (params.start === undefined || params.seconds === undefined) return reply("An overlay needs `start` and `seconds`.");
+					const id = create.setOverlay({
+						id: params.id,
+						label: params.label ?? params.text?.slice(0, 40) ?? "Overlay",
+						start: params.start,
+						seconds: params.seconds,
+						text: params.text,
+						place: params.place,
+						html: params.html,
+					});
+					return reply(`Overlay ${id} set.\n${create.describe()}`);
+				} catch (error) {
+					return failed("Overlay not set", error);
+				}
+			},
+		});
+		pi.registerTool({
+			name: "create_export",
+			label: "Create export",
+			description:
+				'In Create mode, render the program with its overlays to an mp4: "9:16" (1080x1920, Reels/TikTok/Shorts), "1:1" (1080x1080, feed) or "16:9" (1920x1080). The video is cropped to fill the frame, so keep subjects centered for 9:16. Takes about 5 s per second of video; returns when done, and the caller can download it from the strip.',
+			parameters: Type.Object({ aspect: Type.Union([Type.Literal("9:16"), Type.Literal("1:1"), Type.Literal("16:9")]) }),
+			loadMode: "essential",
+			approval: "read",
+			async execute(_id, params) {
+				try {
+					const create = createOn();
+					const job = await create.export(params.aspect);
+					const file = create.workspace.exportFile(job.id);
+					return reply(job.state === "ready" ? `Exported ${job.id}: ${file} (${job.seconds?.toFixed(1)} s, ${((job.bytes ?? 0) / 1e6).toFixed(1)} MB).` : `Export ${job.id} failed: ${job.error}`);
+				} catch (error) {
+					return failed("Export failed", error);
+				}
+			},
+		});
 	}
 	// Using the browser or the computer keeps the share from idling off, and puts that one on the stage.
 	pi.on("tool_execution_start", event => {

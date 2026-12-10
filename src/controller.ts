@@ -15,13 +15,16 @@
  * voice at `session.start` (GPT-Live refuses a voice in `session.update`), so the call moves to a
  * new session in that voice, seeded with the call's transcript, and the bridge stays up.
  */
+import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
 import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarVideoProblem } from "./avatar-video";
-import { BridgeAudio, type CallState, type ShareState, type ShareTarget } from "./bridge-audio";
+import { BridgeAudio, type CallState, type CreateIn, type ShareState, type ShareTarget } from "./bridge-audio";
 import { type CameraStill, CameraStills } from "./camera-stills";
+import { CreateSession } from "./create/session";
+import { slugify } from "./create/workspace";
 import type { HumanInput } from "./human-input";
 import { liveWebSocketUrl, type UrunCredentials } from "./config";
 import { LiveConnection } from "./connection";
@@ -651,6 +654,7 @@ export class LiveController {
 			onStop: () => this.#guard(() => this.stop()),
 			onControl: human => this.#guard(() => this.setHumanControl(human)),
 			onInput: input => this.#guard(() => this.#humanInput(input)),
+			onCreate: frame => this.#guard(() => this.#onCreateFrame(frame)),
 			onAvatarDirect: (room, on) =>
 				this.#guard(() => {
 					if (room !== this.#avatarGrant?.grant.room) return;
