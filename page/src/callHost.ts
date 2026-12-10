@@ -1,0 +1,740 @@
+// In-page call to a bot through its call host over WS /voice/call, bridge schema v2. The socket carries
+// only JSON text: signaling and the bot's control frames, never media. `state` is the bot's ack of
+// mute / video-enable that the page renders from. `voices` lists the voices the bot can speak and
+// the one speaking; a `voice` pick is acked by the next `voices`. A bot that never sends `voices`
+// has no voice choice.
+//
+// Every media stream rides one WebRTC peer: the host sends `{type: "rtc.offer", sdp, iceServers,
+// camera}` and this page answers with `rtc.answer`. The bot's voice (Opus), its avatar (H.264) and
+// the mic ride it, and captions come on its "captions" data channel (or the socket when that
+// channel is full). `camera` is the mid of a transceiver the page sends its camera on (for the bot
+// to look at); with the camera off it sends nothing. `iceServers` carries the host's TURN relay, so the
+// peer connects from any network. A peer that does not connect within RTC_CONNECT_MS ends the call.
+// One whose path drops later keeps the socket and asks the host for an ICE restart (`rtc.restart`, which
+// the host answers with an `rtc.offer` carrying `restart: true`, then its new TURN relays as
+// `{type: "rtc.candidate", candidate}`), every RTC_RESTART_MS, and ends the call only after
+// RTC_RECOVER_MS without media. Ending the call, the page sends `{type: "rtc.report", reason,
+// stats}`, a getStats summary that the host logs.
+//
+// Screen share: the start frame says `screen: true`, so the host adds a second video track to its offer
+// whose stream id is "screen" (the bot's browser or desktop); it comes up as `screen-stream`, not
+// `video-stream`. `{type: "screen", on, title?, source?}` starts and stops the share.
+//
+// Control: `{type: "control", human}` takes the bot's shared screen (true) or gives it back; the bot
+// answers with `control {human, source?}`. While the caller has it, `input` frames drive it: points
+// are fractions of the shared video frame, keys are KeyboardEvent key/code with modifier bits
+// Alt 1, Ctrl 2, Meta 4, Shift 8; `browse` is the browser toolbar: `go` with the address bar's text,
+// `back`, `forward`, `reload`. Both ride only the peer's "control" data channel.
+//
+// Avatar direct: a bot on participant tokens also sends `avatar {url, token, gen, room, expiresAt}`
+// and `avatar-voice {on}`; the page then plays the avatar from its own room (avatarRoom.ts) instead of
+// the peer's avatar track, and answers `avatar-direct {room, on}`.
+//
+// Chat: `{type: "chat", id, text}` is the caller's typed message, on the socket (ordered and
+// reliable, never dropped like a full data channel). The bot echoes it as `chat {who: "you", id,
+// text}` once its agent has it, and posts its own (links, code) as `chat {who: "bot", text}`.
+//
+// Create mode (create/createTimeline.ts): `{type: "create", on}` turns it on or off; the bot answers
+// with `timeline`, its whole workspace, again after every change. `create-play {id}` asks for a
+// clip's or export's mp4, which arrives as `clip-data` chunks on the socket; `create-edit {version,
+// op}` and `create-export {aspect}` change the workspace, and a stale or bad edit is answered with
+// `create-refused`.
+
+import { type AvatarRoom, avatarGrantOf, joinAvatarRoom } from "./avatarRoom";
+import {
+  type CreateAspect,
+  type CreateEditOp,
+  type CreateMedia,
+  type CreateTimeline,
+  MediaAssembler,
+  timelineOf,
+} from "./create/createTimeline";
+
+const UNREACHABLE = "Could not reach the call host.";
+/** The bot looks at one camera still every 3 s, so a small, slow stream is plenty. */
+const CAMERA_W = 640;
+const CAMERA_H = 480;
+const CAMERA_FPS = 5;
+const CAMERA_BITRATE = 300_000;
+/** Covers a TURN allocation on a slow network; past it the call has no media. */
+const RTC_CONNECT_MS = 15_000;
+/** A disconnected path often comes back by itself; a failed one is restarted at once. */
+const RTC_DISCONNECTED_MS = 2000;
+/** Covers a restart's answer, the host's new TURN allocation and the checks over it. */
+const RTC_RESTART_MS = 10_000;
+/** Past this without media the call ends, though the socket still holds. */
+const RTC_RECOVER_MS = 30_000;
+/** The host takes no trickled candidates: the answer waits this long at most for the page's own. */
+const RTC_GATHER_MS = 2000;
+/** A report that cannot be read this fast is not worth holding the hang-up for. */
+const RTC_REPORT_MS = 1000;
+/** The bot cuts a longer message; the page cuts it first, so what it shows is what was sent. */
+export const CHAT_MAX_CHARS = 4000;
+/** The host passes the bot no larger frame from the page. */
+const CHAT_MAX_FRAME_BYTES = 16 * 1024;
+const SPEAKING_POLL_MS = 150;
+/** Mean power of received audio (audioLevel² ≈ 0.02²) above which the bot is speaking. */
+const SPEAKING_POWER = 0.0004;
+
+export type CallState = { mic: "on" | "muted"; camera: "on" | "off"; botVideo: "on" | "off" };
+
+/** One voice the bot can speak: `id` goes back in a `voice` pick, `label` and `hint` are shown. */
+export type CallVoice = { id: string; label: string; hint?: string };
+
+/** One tab of the bot's shared browser. */
+export type BrowserTab = { id: string; title: string; url: string };
+
+export type AgentState = "idle" | "working" | "paused";
+
+export type CallNotice =
+  | { type: "ready"; sessionId?: string }
+  | { type: "status"; text: string }
+  | { type: "transcript"; who: "you" | "bot"; text: string }
+  /** The bot's avatar as a WebRTC track while it flows; null when it stops. */
+  | { type: "video-stream"; stream: MediaStream | null }
+  /** The bot's shared screen as a WebRTC track while it flows; null when it stops. */
+  | { type: "screen-stream"; stream: MediaStream | null }
+  /** The bot starts (on) or stops sharing its screen; `title` names the page or window. */
+  | { type: "screen"; on: boolean; title?: string; source?: "browser" | "desktop" }
+  /** What the bot is actually sharing; both false until the first frame and whenever off. */
+  | { type: "share"; browser: boolean; computer: boolean }
+  /** Who drives the shared screen: the caller (human) or the bot. */
+  | { type: "control"; human: boolean; source?: "browser" | "desktop" }
+  /** A chat message: the bot's own, or the caller's echoed back (`id` from sendChat) once delivered. */
+  | { type: "chat"; who: "you" | "bot"; id?: string; text: string }
+  | { type: "state"; state: CallState }
+  | { type: "voices"; voices: CallVoice[]; voice: string }
+  | { type: "speaking"; speaking: boolean }
+  /** The bot's coding agent: working, paused from the call, or idle. */
+  | { type: "agent"; state: AgentState }
+  /** A line for the action log: a step the agent narrated, or its input on the shared browser. */
+  | { type: "activity"; kind: "step" | "action"; text: string }
+  /** The agent's pointer on the shared browser, 0-1 of the page; `click` when it pressed there. */
+  | { type: "pointer"; x: number; y: number; click: boolean }
+  /** The shared browser's tabs, the one on the stage (none when the browser is off), and its history. */
+  | { type: "tabs"; tabs: BrowserTab[]; shown?: string; back: boolean; forward: boolean }
+  /** The agent hands the caller a step on the shared screen (on), until they press Done (off). */
+  | { type: "handoff"; on: boolean; reason?: string }
+  /** Create mode's workspace, after every change. */
+  | { type: "create-timeline"; timeline: CreateTimeline }
+  /** A clip's or export's mp4, whole, once its last chunk is in. */
+  | ({ type: "create-media" } & CreateMedia)
+  /** The bot refused a Create edit or request (a stale version, a clip that is gone). */
+  | { type: "create-refused"; reason: string }
+  /** The browser holds audio until a tap: call resumeAudio() from a click handler. */
+  | { type: "audio-blocked" }
+  | { type: "ended"; reason: string };
+
+/** The caller's input on the bot's shared screen; `x`, `y` are 0..1 across the shared video frame. */
+export type HostInput =
+  | { kind: "pointer"; action: "down" | "up" | "move"; x: number; y: number; button: 0 | 1 | 2 }
+  | { kind: "wheel"; x: number; y: number; dx: number; dy: number }
+  | { kind: "key"; action: "down" | "up"; key: string; code: string; mods: number }
+  | { kind: "text"; text: string }
+  | { kind: "browse"; action: "go"; text: string }
+  | { kind: "browse"; action: "back" | "forward" | "reload" };
+
+export type CallHostOptions = {
+  hostUrl: string;
+  grant: string;
+  botId: string;
+  /** The host's pre-warmed bridge (POST /voice/prewarm); the start frame attaches to it. */
+  warmId?: string;
+  /** Shown when the host cannot be reached; says where calls work from. */
+  unreachable?: string;
+  onNotice: (notice: CallNotice) => void;
+};
+
+export type HostCall = {
+  mute(muted: boolean): void;
+  /** Camera on: resolves with the local stream for the self-view; off resolves null. */
+  setCamera(on: boolean): Promise<MediaStream | null>;
+  setBotVideo(on: boolean): void;
+  /** Ask the bot to speak in voice `id`; it answers with `voices` once the voice speaks. */
+  setVoice(id: string): void;
+  resumeAudio(): Promise<void>;
+  /** Ask the bot to turn its browser or computer share on or off; it answers with `share`. */
+  setShare(target: "browser" | "computer", on: boolean): void;
+  /** Take the bot's shared screen (true) or give it back; it answers with `control`. */
+  setControl(human: boolean): void;
+  /** The caller's input on the shared screen, while they have control. */
+  sendInput(input: HostInput): void;
+  /** Pause, resume or stop the bot's coding agent; it answers with `agent`. */
+  controlAgent(action: "pause" | "resume" | "stop"): void;
+  /** Put tab `id` of the shared browser on the stage. */
+  showTab(id: string): void;
+  /** The caller finished the step the agent handed them. */
+  handoffDone(): void;
+  /** Turn Create mode on or off; the bot answers with `create-timeline`. */
+  setCreate(on: boolean): void;
+  /** Ask for a ready clip's or export's mp4; it comes as `create-media`. */
+  fetchCreateMedia(id: string): void;
+  /** One edit of the workspace at `version`, the one the page shows. */
+  editCreate(version: number, op: CreateEditOp): void;
+  /** Render the program to an mp4 in `aspect`; it shows in the timeline's exports. */
+  exportCreate(aspect: CreateAspect): void;
+  /** Send a chat message; returns its id (echoed back in the `chat` notice once the bot has it), or
+   *  null when the call is not connected or the message is past what the host passes on. */
+  sendChat(text: string): string | null;
+  hangUp(): void;
+};
+
+/**
+ * Ask the host to call the bot into its bridge now, so it is already waiting when the page joins.
+ * Null when this host has no pre-warm (404/405) or cannot be reached: the start frame then calls
+ * the bot itself, as before.
+ */
+export async function prewarmCall(
+  hostUrl: string,
+  grant: string,
+  botId: string,
+): Promise<string | null> {
+  const response = await fetch(`${hostUrl.replace(/\/$/, "")}/voice/prewarm`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${grant}`, "content-type": "application/json" },
+    body: JSON.stringify({ botId }),
+  }).catch(() => null);
+  if (!response?.ok) return null;
+  const data = (await response.json().catch(() => ({}))) as { warmId?: unknown };
+  return typeof data.warmId === "string" && data.warmId ? data.warmId : null;
+}
+
+/** The offer's ICE servers, keeping only well-formed entries. */
+function iceServersOf(value: unknown): RTCIceServer[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (server): server is RTCIceServer =>
+      typeof server === "object" &&
+      server !== null &&
+      (typeof server.urls === "string" || Array.isArray(server.urls)),
+  );
+}
+
+export function startCall(options: CallHostOptions): HostCall {
+  const { hostUrl, grant, botId, warmId, onNotice, unreachable = UNREACHABLE } = options;
+  let ended = false;
+  let opened = false;
+  let stream: MediaStream | null = null;
+  let speaking = false;
+  let camera: MediaStream | null = null;
+  /** The mid of the peer's camera transceiver, from the host's offer. */
+  let cameraMid: string | null = null;
+  let peer: RTCPeerConnection | null = null;
+  let remoteAudio: HTMLAudioElement | null = null;
+  let levelTimer: ReturnType<typeof setInterval> | undefined;
+  /** The peer's "control" data channel: the caller's control and input frames, ordered. */
+  let controlChannel: RTCDataChannel | null = null;
+  /** When the peer's path dropped after it first connected; 0 while it holds. */
+  let lostAt = 0;
+  let restartTimer: ReturnType<typeof setTimeout> | undefined;
+  let restarts = 0;
+  /** The avatar's own room, while the bot's `avatar` frames let the page play it (avatarRoom.ts). */
+  let avatar: AvatarRoom | null = null;
+  /** The avatar room's video is on screen: the peer's avatar track stays off it. */
+  let avatarDirect = false;
+  let chatCount = 0;
+  /** Create mode's last workspace (a clip the next one sends without a thumb keeps this one's). */
+  let timeline: CreateTimeline | null = null;
+  const media = new MediaAssembler();
+
+  const socket = new WebSocket(`${hostUrl.replace(/^http/, "ws").replace(/\/$/, "")}/voice/call`);
+
+  function send(frame: object) {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
+  }
+
+  function sendControl(frame: object) {
+    if (controlChannel?.readyState === "open") controlChannel.send(JSON.stringify(frame));
+  }
+
+  function stopCamera() {
+    camera?.getTracks().forEach((track) => track.stop());
+    camera = null;
+    attachCamera();
+  }
+
+  function leaveAvatar() {
+    avatar?.leave();
+    avatar = null;
+  }
+
+  /** An `avatar` frame: join its room, or hand the joined room its fresh token. */
+  function onAvatar(frame: Record<string, unknown>) {
+    const next = avatarGrantOf(frame);
+    if (!next) return;
+    if (avatar?.room === next.room) return avatar.refresh(next);
+    leaveAvatar();
+    const room = joinAvatarRoom(next, {
+      onVideo: (stream) => onNotice({ type: "video-stream", stream }),
+      onDirect: (on) => {
+        if (avatar !== room) return;
+        avatarDirect = on;
+        send({ type: "avatar-direct", room: next.room, on });
+      },
+      onAudioBlocked: () => onNotice({ type: "audio-blocked" }),
+    });
+    avatar = room;
+  }
+
+  function end(reason: string) {
+    if (ended) return;
+    ended = true;
+    const pc = peer;
+    void reportEnd(pc, reason).finally(() => {
+      if (socket.readyState <= WebSocket.OPEN) socket.close(1000);
+      pc?.close();
+    });
+    clearTimeout(restartTimer);
+    stream?.getTracks().forEach((track) => track.stop());
+    stopCamera();
+    peer = null;
+    controlChannel = null;
+    leaveAvatar();
+    clearInterval(levelTimer);
+    if (remoteAudio) remoteAudio.srcObject = null;
+    remoteAudio = null;
+    onNotice({ type: "ended", reason });
+  }
+
+  /** Tells the host why the page ends the call and what its media looked like, for the host's log. */
+  async function reportEnd(pc: RTCPeerConnection | null, reason: string) {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    const stats = pc
+      ? await Promise.race([
+          mediaStats(pc),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), RTC_REPORT_MS)),
+        ]).catch(() => null)
+      : null;
+    send({ type: "rtc.report", reason, stats });
+  }
+
+  /** The path the media took and what each stream lost, from the peer's getStats. */
+  async function mediaStats(pc: RTCPeerConnection) {
+    const byId = new Map<string, Record<string, unknown>>();
+    (await pc.getStats()).forEach((entry: Record<string, unknown>) => byId.set(String(entry.id), entry));
+    const pick = (entry: Record<string, unknown> | undefined, keys: string[]) =>
+      Object.fromEntries(keys.filter((key) => entry?.[key] !== undefined).map((key) => [key, entry?.[key]]));
+    const summary: Record<string, unknown> = {
+      connection: pc.connectionState,
+      ice: pc.iceConnectionState,
+      restarts,
+      lostMs: lostAt ? Date.now() - lostAt : 0,
+    };
+    for (const entry of byId.values()) {
+      if (entry.type === "transport") {
+        const pair = byId.get(String(entry.selectedCandidatePairId));
+        summary.path = {
+          ...pick(pair, ["currentRoundTripTime", "bytesSent", "bytesReceived"]),
+          local: pick(byId.get(String(pair?.localCandidateId)), ["candidateType", "protocol", "relayProtocol"]),
+          remote: pick(byId.get(String(pair?.remoteCandidateId)), ["candidateType", "protocol"]),
+        };
+      } else if (entry.type === "inbound-rtp") {
+        summary[`in-${String(entry.kind)}-${String(entry.mid)}`] = pick(entry, [
+          "packetsReceived",
+          "packetsLost",
+          "jitter",
+          "concealedSamples",
+          "totalSamplesReceived",
+          "framesDecoded",
+          "freezeCount",
+          "totalFreezesDuration",
+        ]);
+      } else if (entry.type === "outbound-rtp") {
+        summary[`out-${String(entry.kind)}-${String(entry.mid)}`] = pick(entry, ["packetsSent", "framesEncoded"]);
+      }
+    }
+    return summary;
+  }
+
+  /** The path dropped after connecting: ask the host for an ICE restart until media is back, and end
+   *  the call only once RTC_RECOVER_MS pass without it. */
+  function mediaLost(pc: RTCPeerConnection) {
+    if (lostAt) return;
+    lostAt = Date.now();
+    const ask = () => {
+      if (pc !== peer || !lostAt) return;
+      if (Date.now() - lostAt >= RTC_RECOVER_MS) return end("The call's media connection failed.");
+      restarts += 1;
+      send({ type: "rtc.restart" });
+      restartTimer = setTimeout(ask, RTC_RESTART_MS);
+    };
+    restartTimer = setTimeout(ask, pc.connectionState === "failed" ? 0 : RTC_DISCONNECTED_MS);
+  }
+
+  function setSpeaking(next: boolean) {
+    if (next === speaking) return;
+    speaking = next;
+    onNotice({ type: "speaking", speaking: next });
+  }
+
+  /** The mic goes on the peer's audio sender, whichever of the two is ready second. */
+  function attachMic() {
+    const track = stream?.getAudioTracks()[0];
+    const audio = peer?.getTransceivers().find((t) => t.receiver.track.kind === "audio");
+    if (track && audio) void audio.sender.replaceTrack(track).catch(() => undefined);
+  }
+
+  /** The camera (or nothing, when it is off) goes on the peer's camera sender once it is negotiated. */
+  function attachCamera() {
+    const sender = peer?.getTransceivers().find((t) => cameraMid !== null && t.mid === cameraMid)?.sender;
+    if (!sender || !peer?.localDescription) return;
+    void sender
+      .replaceTrack(camera?.getVideoTracks()[0] ?? null)
+      .then(() => {
+        const params = sender.getParameters();
+        for (const encoding of params.encodings) {
+          encoding.maxBitrate = CAMERA_BITRATE;
+          encoding.maxFramerate = CAMERA_FPS;
+        }
+        return sender.setParameters(params);
+      })
+      .catch(() => undefined);
+  }
+
+  /** Speaking, for the avatar ring, from the received audio's power (and the avatar room's voice). */
+  function watchLevel(receiver: RTCRtpReceiver) {
+    let energy = 0;
+    let duration = 0;
+    levelTimer = setInterval(() => {
+      void receiver.getStats().then((stats) =>
+        stats.forEach((report: RTCInboundRtpStreamStats) => {
+          if (report.type !== "inbound-rtp" || report.totalSamplesDuration === undefined) return;
+          const total = report.totalAudioEnergy ?? 0;
+          const power = (total - energy) / (report.totalSamplesDuration - duration);
+          energy = total;
+          duration = report.totalSamplesDuration;
+          if (Number.isFinite(power)) setSpeaking(Math.max(power, avatar?.power() ?? 0) > SPEAKING_POWER);
+        }),
+      );
+    }, SPEAKING_POLL_MS);
+  }
+
+  async function answerRtc(sdp: string, iceServers: RTCIceServer[]) {
+    const pc = new RTCPeerConnection({ iceServers });
+    peer = pc;
+    const giveUp = setTimeout(() => end("Could not connect the call's media."), RTC_CONNECT_MS);
+    pc.ontrack = ({ track, receiver, streams }) => {
+      const media = new MediaStream([track]);
+      if (track.kind === "audio") {
+        remoteAudio = new Audio();
+        remoteAudio.srcObject = media;
+        remoteAudio.play().catch(() => onNotice({ type: "audio-blocked" }));
+        watchLevel(receiver);
+        return;
+      }
+      if (streams[0]?.id === "screen") {
+        const show = (stream: MediaStream | null) => onNotice({ type: "screen-stream", stream });
+        track.onunmute = () => show(media);
+        track.onmute = () => show(null);
+        track.onended = () => show(null);
+        return;
+      }
+      // While the avatar's own room plays, the peer's avatar track is idle and stays off screen.
+      track.onunmute = () => {
+        if (!avatarDirect) onNotice({ type: "video-stream", stream: media });
+      };
+      track.onmute = () => {
+        if (!avatarDirect) onNotice({ type: "video-stream", stream: null });
+      };
+    };
+    pc.ondatachannel = ({ channel }) => {
+      if (channel.label === "captions") channel.onmessage = (event) => onText(String(event.data));
+      else if (channel.label === "control") controlChannel = channel;
+    };
+    let connectedOnce = false;
+    pc.onconnectionstatechange = () => {
+      if (pc !== peer) return;
+      const state = pc.connectionState;
+      if (state === "connected") {
+        connectedOnce = true;
+        clearTimeout(giveUp);
+        clearTimeout(restartTimer);
+        lostAt = 0;
+      } else if (connectedOnce && (state === "disconnected" || state === "failed")) mediaLost(pc);
+      else if (state === "failed") end("The call's media connection failed.");
+    };
+    await pc.setRemoteDescription({ type: "offer", sdp });
+    const audio = pc.getTransceivers().find((t) => t.receiver.track.kind === "audio");
+    if (audio) audio.direction = "sendrecv";
+    const cameraSlot = pc.getTransceivers().find((t) => cameraMid !== null && t.mid === cameraMid);
+    if (cameraSlot) cameraSlot.direction = "sendonly";
+    attachMic();
+    await pc.setLocalDescription();
+    attachCamera();
+    await sendAnswer(pc);
+  }
+
+  /** The host's offer with fresh ICE credentials, after the page asked for a restart. */
+  async function answerRestart(pc: RTCPeerConnection, sdp: string) {
+    await pc.setRemoteDescription({ type: "offer", sdp });
+    await pc.setLocalDescription();
+    await sendAnswer(pc);
+  }
+
+  async function sendAnswer(pc: RTCPeerConnection) {
+    if (pc.iceGatheringState !== "complete") {
+      await new Promise<void>((resolve) => {
+        pc.onicegatheringstatechange = () => {
+          if (pc.iceGatheringState === "complete") resolve();
+        };
+        setTimeout(resolve, RTC_GATHER_MS);
+      });
+    }
+    if (pc === peer && pc.localDescription) send({ type: "rtc.answer", sdp: pc.localDescription.sdp });
+  }
+
+  async function startMic() {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+    });
+    if (ended) return end("Call ended.");
+    attachMic();
+  }
+
+  async function startCamera(): Promise<MediaStream> {
+    const media = await navigator.mediaDevices.getUserMedia({
+      video: {
+        width: { ideal: CAMERA_W },
+        height: { ideal: CAMERA_H },
+        frameRate: { max: CAMERA_FPS },
+        facingMode: "user",
+      },
+    });
+    if (ended) {
+      media.getTracks().forEach((track) => track.stop());
+      throw new Error("Call ended.");
+    }
+    camera = media;
+    attachCamera();
+    return media;
+  }
+
+  socket.onopen = () => {
+    opened = true;
+    if (typeof RTCPeerConnection !== "function") return end("This browser cannot make calls (no WebRTC).");
+    // `rtc` opens the leg on a host from before every call was WebRTC.
+    send({ type: "start", grant, botId, ...(warmId ? { warmId } : {}), rtc: true, screen: true });
+    startMic().catch((error: unknown) =>
+      end(`Could not start the microphone: ${error instanceof Error ? error.message : String(error)}`),
+    );
+  };
+  socket.onmessage = (event: MessageEvent<unknown>) => {
+    if (typeof event.data === "string") onText(event.data);
+  };
+
+  /** One JSON frame, from the socket or the peer's captions channel. */
+  function onText(data: string) {
+    let frame: Record<string, unknown>;
+    try {
+      frame = JSON.parse(data) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    switch (frame.type) {
+      case "rtc.offer":
+        if (typeof frame.sdp !== "string") return;
+        if (peer) {
+          // A refused restart offer is asked for again until RTC_RECOVER_MS runs out.
+          if (frame.restart === true) void answerRestart(peer, frame.sdp).catch(() => undefined);
+          return;
+        }
+        cameraMid = typeof frame.camera === "string" ? frame.camera : null;
+        return void answerRtc(frame.sdp, iceServersOf(frame.iceServers)).catch(() =>
+          end("Could not answer the call's media offer."),
+        );
+      case "rtc.candidate":
+        if (peer && frame.candidate && typeof frame.candidate === "object") {
+          void peer.addIceCandidate(frame.candidate as RTCIceCandidateInit).catch(() => undefined);
+        }
+        return;
+      case "ended":
+        return end(typeof frame.reason === "string" && frame.reason ? frame.reason : "Call ended.");
+      case "ready":
+        return onNotice({ type: "ready", sessionId: frame.sessionId as string | undefined });
+      case "status":
+        return onNotice({ type: "status", text: String(frame.text ?? "") });
+      case "transcript":
+        if (frame.who !== "you" && frame.who !== "bot") return;
+        return onNotice({ type: "transcript", who: frame.who, text: String(frame.text ?? "") });
+      case "screen":
+        return onNotice({
+          type: "screen",
+          on: frame.on === true,
+          ...(typeof frame.title === "string" && frame.title ? { title: frame.title } : {}),
+          ...(frame.source === "browser" || frame.source === "desktop" ? { source: frame.source } : {}),
+        });
+      case "share":
+        if (typeof frame.browser !== "boolean" || typeof frame.computer !== "boolean") return;
+        return onNotice({ type: "share", browser: frame.browser, computer: frame.computer });
+      case "control":
+        if (typeof frame.human !== "boolean") return;
+        return onNotice({
+          type: "control",
+          human: frame.human,
+          ...(frame.source === "browser" || frame.source === "desktop" ? { source: frame.source } : {}),
+        });
+      case "chat":
+        if ((frame.who !== "you" && frame.who !== "bot") || typeof frame.text !== "string") return;
+        return onNotice({
+          type: "chat",
+          who: frame.who,
+          ...(typeof frame.id === "string" ? { id: frame.id } : {}),
+          text: frame.text,
+        });
+      case "state": {
+        const botVideo = frame.botVideo === "on" || frame.botVideo === true ? "on" : "off";
+        if (botVideo === "off") leaveAvatar();
+        return onNotice({
+          type: "state",
+          state: {
+            // Values are "on"/"off"/"muted" in schema v2; a bot that sends booleans means the same.
+            mic: frame.mic === "muted" || frame.mic === false ? "muted" : "on",
+            camera: frame.camera === "on" || frame.camera === true ? "on" : "off",
+            botVideo,
+          },
+        });
+      }
+      case "avatar":
+        return onAvatar(frame);
+      case "avatar-voice":
+        if (typeof frame.on === "boolean") avatar?.setVoice(frame.on);
+        return;
+      case "voices": {
+        if (!Array.isArray(frame.voices) || typeof frame.voice !== "string") return;
+        const voices: CallVoice[] = [];
+        for (const entry of frame.voices as unknown[]) {
+          if (typeof entry !== "object" || entry === null) continue;
+          const { id, label, hint } = entry as Record<string, unknown>;
+          if (typeof id !== "string" || typeof label !== "string" || !id || !label) continue;
+          voices.push(typeof hint === "string" && hint ? { id, label, hint } : { id, label });
+        }
+        if (voices.length === 0) return;
+        return onNotice({ type: "voices", voices, voice: frame.voice });
+      }
+      case "agent":
+        if (frame.state !== "idle" && frame.state !== "working" && frame.state !== "paused") return;
+        return onNotice({ type: "agent", state: frame.state });
+      case "activity":
+        if ((frame.kind !== "step" && frame.kind !== "action") || typeof frame.text !== "string" || !frame.text) return;
+        return onNotice({ type: "activity", kind: frame.kind, text: frame.text });
+      case "pointer": {
+        const x = Number(frame.x);
+        const y = Number(frame.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        return onNotice({ type: "pointer", x, y, click: frame.click === true });
+      }
+      case "tabs": {
+        if (!Array.isArray(frame.tabs)) return;
+        const tabs: BrowserTab[] = [];
+        for (const entry of frame.tabs as unknown[]) {
+          if (typeof entry !== "object" || entry === null) continue;
+          const { id, title, url } = entry as Record<string, unknown>;
+          if (typeof id !== "string" || !id) continue;
+          tabs.push({ id, title: typeof title === "string" ? title : "", url: typeof url === "string" ? url : "" });
+        }
+        return onNotice({
+          type: "tabs",
+          tabs,
+          ...(typeof frame.shown === "string" ? { shown: frame.shown } : {}),
+          back: frame.back === true,
+          forward: frame.forward === true,
+        });
+      }
+      case "handoff":
+        return onNotice({
+          type: "handoff",
+          on: frame.on === true,
+          ...(typeof frame.reason === "string" && frame.reason ? { reason: frame.reason } : {}),
+        });
+      case "timeline": {
+        const next = timelineOf(frame, timeline);
+        if (!next) return;
+        timeline = next;
+        return onNotice({ type: "create-timeline", timeline: next });
+      }
+      case "clip-data": {
+        const whole = media.push(frame);
+        return whole ? onNotice({ type: "create-media", ...whole }) : undefined;
+      }
+      case "create-refused":
+        return onNotice({ type: "create-refused", reason: typeof frame.reason === "string" ? frame.reason : "" });
+      default:
+        return; // Unknown types are ignored (schema v2).
+    }
+  }
+  socket.onerror = () => {
+    if (!opened) end(unreachable);
+  };
+  socket.onclose = () => end(opened ? "Call ended." : unreachable);
+
+  return {
+    mute(next: boolean) {
+      // A disabled track sends silence.
+      stream?.getAudioTracks().forEach((track) => (track.enabled = !next));
+      send({ type: "mute", muted: next });
+    },
+    async setCamera(on: boolean) {
+      if (!on) {
+        stopCamera();
+        send({ type: "video-enable", who: "you", on: false });
+        return null;
+      }
+      if (camera) return camera;
+      const media = await startCamera();
+      send({ type: "video-enable", who: "you", on: true });
+      return media;
+    },
+    setBotVideo(on: boolean) {
+      send({ type: "video-enable", who: "bot", on });
+    },
+    setVoice(id: string) {
+      send({ type: "voice", voice: id });
+    },
+    setShare(target: "browser" | "computer", on: boolean) {
+      send({ type: "share", target, on });
+    },
+    setControl(human: boolean) {
+      sendControl({ type: "control", human });
+    },
+    sendInput(input: HostInput) {
+      sendControl({ type: "input", ...input });
+    },
+    controlAgent(action: "pause" | "resume" | "stop") {
+      send({ type: "agent", action });
+    },
+    showTab(id: string) {
+      send({ type: "tab", id });
+    },
+    handoffDone() {
+      send({ type: "handoff-done" });
+    },
+    setCreate(on: boolean) {
+      send({ type: "create", on });
+    },
+    fetchCreateMedia(id: string) {
+      send({ type: "create-play", id });
+    },
+    editCreate(version: number, op: CreateEditOp) {
+      send({ type: "create-edit", version, op });
+    },
+    exportCreate(aspect: CreateAspect) {
+      send({ type: "create-export", aspect });
+    },
+    sendChat(text: string) {
+      if (socket.readyState !== WebSocket.OPEN) return null;
+      const id = `chat-${chatCount + 1}`;
+      const frame = JSON.stringify({ type: "chat", id, text: text.slice(0, CHAT_MAX_CHARS) });
+      if (new TextEncoder().encode(frame).length > CHAT_MAX_FRAME_BYTES) return null;
+      chatCount += 1;
+      socket.send(frame);
+      return id;
+    },
+    async resumeAudio() {
+      await Promise.all([remoteAudio?.play(), avatar?.resumeAudio()]);
+    },
+    hangUp() {
+      send({ type: "stop" });
+      end("You hung up.");
+    },
+  };
+}

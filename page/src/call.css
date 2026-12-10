@@ -1,0 +1,1390 @@
+/* The full-screen call page (/call/<token>): Meet-like, phone first. */
+html,
+body {
+  margin: 0;
+  background: #202124;
+}
+
+.oc-room {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: #202124;
+  color: #e8eaed;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.oc-gone {
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  padding: 24px;
+}
+.oc-gone h1 {
+  font-size: 22px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+.oc-gone p {
+  color: #9aa0a6;
+  margin: 0;
+}
+
+.oc-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: max(14px, env(safe-area-inset-top)) 16px 24px;
+  background: linear-gradient(#202124cc, #20212400);
+}
+.oc-name {
+  font-size: 18px;
+  font-weight: 600;
+}
+.oc-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #bdc1c6;
+}
+.oc-conn i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #fbbc04;
+}
+.oc-conn[data-phase="live"] i {
+  background: #34a853;
+}
+.oc-conn[data-phase="ended"] i {
+  background: #ea4335;
+}
+
+.oc-stage {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 8px;
+  border-radius: 16px;
+  background: #3c4043;
+  overflow: hidden;
+}
+.oc-botvideo {
+  width: 100%;
+  height: 100%;
+  /* The avatar is 16:9; show the whole frame on a portrait phone rather than crop the face. */
+  object-fit: contain;
+  background: #000;
+}
+.oc-avatar {
+  width: 128px;
+  height: 128px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #5f6368;
+  font-size: 56px;
+  font-weight: 600;
+  color: #fff;
+  box-shadow: 0 0 0 0 #8ab4f8;
+  transition: box-shadow 120ms ease-out;
+}
+.oc-avatar[data-speaking="true"] {
+  box-shadow: 0 0 0 10px #8ab4f866;
+}
+.oc-note {
+  position: absolute;
+  top: 88px;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #00000080;
+  font-size: 13px;
+}
+.oc-ended {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  text-align: center;
+  background: #202124e6;
+}
+.oc-ended p {
+  margin: 0;
+  font-size: 18px;
+}
+.oc-ended small {
+  color: #9aa0a6;
+  font-size: 14px;
+}
+.oc-self {
+  position: absolute;
+  z-index: 2;
+  right: 16px;
+  bottom: calc(104px + env(safe-area-inset-bottom));
+  width: 96px;
+  height: 136px;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #5f6368;
+  box-shadow: 0 2px 8px #0008;
+  font-size: 13px;
+}
+/* The self-view drags to any corner (useCornerDrag), clear of the header and the controls. */
+.oc-self[data-corner] {
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+.oc-self[data-dragging="true"] {
+  cursor: grabbing;
+}
+.oc-self[data-corner$="left"] {
+  right: auto;
+  left: 16px;
+}
+.oc-self[data-corner^="top"] {
+  bottom: auto;
+  top: calc(max(14px, env(safe-area-inset-top)) + 64px);
+}
+.oc-self video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+.oc-selfmuted {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  padding: 3px;
+  border-radius: 50%;
+  background: #ea4335;
+  color: #fff;
+}
+
+.oc-captions {
+  position: absolute;
+  z-index: 2;
+  left: 16px;
+  right: 128px;
+  bottom: calc(104px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.oc-captions p {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #000000b3;
+  font-size: 15px;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.oc-captions b {
+  color: #8ab4f8;
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+/* Chat: over the whole call on a phone, a panel beside it on a wide screen (below). */
+.oc-chat {
+  position: fixed;
+  z-index: 6;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  background: #202124;
+  color: #e8eaed;
+}
+.oc-chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 8px 8px 16px;
+}
+.oc-chat-head b {
+  font-size: 16px;
+  font-weight: 600;
+}
+.oc-chat-close {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  color: #e8eaed;
+  cursor: pointer;
+}
+.oc-chat-close:hover,
+.oc-chat-close:focus-visible {
+  background: #3c4043;
+  outline: none;
+}
+.oc-chat-close svg,
+.oc-chat-submit svg {
+  width: 20px;
+  height: 20px;
+}
+.oc-chat-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: 8px 16px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.oc-chat-empty {
+  margin: auto 0;
+  color: #9aa0a6;
+  font-size: 13px;
+  text-align: center;
+}
+.oc-chat-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: #9aa0a6;
+  font-size: 12px;
+}
+.oc-chat-meta b {
+  color: #e8eaed;
+  font-size: 13px;
+  font-weight: 600;
+}
+.oc-chat-msg p {
+  margin: 4px 0 0;
+  font-size: 14px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.oc-chat-msg[data-state="sending"] p {
+  color: #9aa0a6;
+}
+.oc-chat-msg[data-state="failed"] .oc-chat-meta {
+  color: #ea4335;
+}
+.oc-chat-msg a {
+  color: #8ab4f8;
+}
+.oc-chat-send {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px 12px max(12px, env(safe-area-inset-bottom));
+}
+/* 16px keeps iOS from zooming the page when the field takes focus. */
+.oc-chat-send textarea {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  max-height: 120px;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 22px;
+  resize: none;
+  background: #3c4043;
+  color: #e8eaed;
+  font: inherit;
+  font-size: 16px;
+  line-height: 20px;
+}
+.oc-chat-send textarea::placeholder {
+  color: #9aa0a6;
+}
+.oc-chat-send textarea:focus-visible {
+  outline: 2px solid #8ab4f8;
+}
+.oc-chat-submit {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #8ab4f8;
+  color: #202124;
+  cursor: pointer;
+}
+.oc-chat-submit:disabled {
+  background: none;
+  color: #9aa0a6;
+  cursor: default;
+}
+.oc-chatbtn {
+  position: relative;
+}
+.oc-badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: #8ab4f8;
+  color: #202124;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.oc-controls {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  padding: 12px 12px max(16px, env(safe-area-inset-bottom));
+}
+.oc-btn {
+  width: 52px;
+  height: 52px;
+  border: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #3c4043;
+  color: #e8eaed;
+  cursor: pointer;
+}
+.oc-btn svg {
+  width: 24px;
+  height: 24px;
+}
+.oc-btn[data-kind="toggle"][data-off="false"] {
+  background: #8ab4f8;
+  color: #202124;
+}
+.oc-btn[data-kind="alert"][data-off="true"] {
+  background: #ea4335;
+  color: #fff;
+}
+.oc-hangup {
+  width: 68px;
+  border-radius: 26px;
+  background: #ea4335;
+  color: #fff;
+}
+.oc-btn[data-open="true"] {
+  background: #8ab4f8;
+  color: #202124;
+}
+.oc-btn:disabled {
+  cursor: progress;
+  color: #9aa0a6;
+}
+
+/* The voice menu rises 6px above its button, centred on it. */
+.oc-voicewrap {
+  position: relative;
+}
+.oc-voices {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  translate: -50% 0;
+  z-index: 4;
+  width: 264px;
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid #3c4043;
+  background: #202124;
+  box-shadow: 0 2px 8px #0008;
+  animation: oc-fade 160ms ease-out;
+}
+.oc-voice {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: none;
+  color: #e8eaed;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.oc-voice:hover,
+.oc-voice:focus-visible {
+  background: #3c4043;
+  outline: none;
+}
+.oc-voice b {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+}
+.oc-voice small {
+  display: block;
+  color: #bdc1c6;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.oc-voice svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: #8ab4f8;
+}
+@keyframes oc-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes oc-rise {
+  from {
+    translate: 0 24px;
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oc-voices {
+    animation: none;
+  }
+  .oc-screenstage[data-zoomed="false"] .oc-zoom {
+    transition: none;
+  }
+}
+
+/* Phones, as in Meet: a full-bleed stage, the captions and chat toggles up in the header, the voice
+   menu as a bottom sheet, and a control bar whose buttons shrink together (never under 40px) so seven
+   fit a 360px screen with no sideways scroll. */
+@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) {
+  .oc-top {
+    padding-right: 128px;
+  }
+  .oc-stage {
+    margin: 0;
+    border-radius: 0;
+  }
+  .oc-controls {
+    align-items: center;
+    gap: 8px;
+    padding-inline: 8px;
+  }
+  .oc-controls > .oc-btn,
+  .oc-voicewrap {
+    flex: 0 1 48px;
+    min-width: 40px;
+    height: auto;
+    aspect-ratio: 1;
+  }
+  .oc-voicewrap > .oc-btn {
+    width: 100%;
+    height: 100%;
+  }
+  .oc-controls > .oc-hangup {
+    flex-basis: 60px;
+    align-self: stretch;
+    aspect-ratio: auto;
+  }
+  .oc-controls > .oc-cc {
+    position: absolute;
+    z-index: 4;
+    top: max(10px, env(safe-area-inset-top));
+    right: max(12px, env(safe-area-inset-right));
+    width: 48px;
+    height: 48px;
+  }
+  .oc-controls > .oc-chatbtn {
+    position: absolute;
+    z-index: 4;
+    top: max(10px, env(safe-area-inset-top));
+    right: calc(max(12px, env(safe-area-inset-right)) + 56px);
+    width: 48px;
+    height: 48px;
+  }
+  .oc-voices {
+    position: fixed;
+    left: max(0px, calc(50% - 240px));
+    right: max(0px, calc(50% - 240px));
+    bottom: 0;
+    translate: none;
+    width: auto;
+    max-height: 70vh;
+    padding: 8px 8px max(8px, env(safe-area-inset-bottom));
+    border-width: 1px 1px 0;
+    border-radius: 16px 16px 0 0;
+    animation-name: oc-rise;
+  }
+  .oc-captions p {
+    font-size: 16px;
+  }
+  .oc-film {
+    padding: 8px;
+  }
+  .oc-stop-share,
+  .oc-take-control,
+  .oc-keyboard {
+    min-height: 40px;
+  }
+  .oc-keyboard {
+    min-width: 40px;
+  }
+}
+
+.oc-unlock {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border: 0;
+  background: #202124d9;
+  color: #fff;
+  font: inherit;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+/* Presenting: the bot's shared screen fills the stage, the bot's tile and the self-view sit in a
+   filmstrip under it (a column beside it on wide screens). */
+.oc-present {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: calc(max(14px, env(safe-area-inset-top)) + 46px);
+}
+.oc-screenstage {
+  background: #000;
+  /* The stage pinches and pans the screen itself (ZoomStage), so the page never zooms instead. */
+  touch-action: none;
+}
+.oc-screen {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+.oc-zoom {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  /* The cursor overlay sizes itself to the screen's letterboxed box from this. */
+  container-type: size;
+}
+.oc-screenstage[data-zoomed="false"] .oc-zoom {
+  transition: transform 160ms ease-out;
+}
+/* The stage's top bar: what is shown on the left (cut short first), its buttons on the right. */
+.oc-stage-bar {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.oc-presenting {
+  /* Its padding counts in its width, so it stops short of the buttons. */
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #000000b3;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.oc-presenting span {
+  margin-left: 6px;
+  color: #bdc1c6;
+}
+.oc-presenting span::before {
+  content: "· ";
+}
+.oc-stage-actions {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.oc-stop-share,
+.oc-take-control,
+.oc-keyboard {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.oc-stop-share {
+  background: #ea4335;
+  color: #fff;
+}
+.oc-stop-share:hover {
+  background: #d33426;
+}
+.oc-take-control {
+  background: #8ab4f8;
+  color: #202124;
+}
+.oc-take-control:hover {
+  background: #aecbfa;
+}
+.oc-take-control[data-driving="true"] {
+  background: #e8eaed;
+}
+.oc-keyboard {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  background: #000000b3;
+  color: #fff;
+}
+.oc-keyboard svg {
+  width: 20px;
+  height: 20px;
+}
+/* A mouse and keyboard drive the screen as they are; only a touch screen needs the Keyboard button. */
+@media (hover: hover) and (pointer: fine) {
+  .oc-keyboard {
+    display: none;
+  }
+}
+/* Driving: a blue frame round the screen, as Meet marks a remote-controlled tab. */
+.oc-screenstage[data-driving="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid #8ab4f8;
+  border-radius: inherit;
+  pointer-events: none;
+}
+/* The field the phone's keyboard types into: on the page so it can take focus, never seen. Its 16px
+   font keeps iOS from zooming the page when it does. */
+.oc-typing {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  font-size: 16px;
+  pointer-events: none;
+}
+
+/* The bot's coding agent: its state with Pause/Resume and Stop, top right (under the stage bar). */
+.oc-agent {
+  position: absolute;
+  z-index: 1;
+  top: 72px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 999px;
+  background: #000000b3;
+  font-size: 13px;
+}
+.oc-screenstage .oc-agent {
+  top: 60px;
+}
+.oc-agent span::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #81c995;
+}
+.oc-agent[data-state="paused"] span::before {
+  background: #fdd663;
+}
+.oc-agent button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #3c4043;
+  color: #e8eaed;
+  cursor: pointer;
+}
+.oc-agent button:hover {
+  background: #5f6368;
+}
+.oc-agent svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* The action log: the agent's last few steps and inputs, top left, under the presenting label. */
+.oc-log {
+  position: absolute;
+  z-index: 1;
+  top: 72px;
+  left: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: min(60%, 420px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  pointer-events: none;
+}
+.oc-screenstage .oc-log {
+  top: 60px;
+}
+.oc-log li {
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #000000b3;
+  font-size: 12px;
+  line-height: 1.4;
+  animation: oc-fade 160ms ease-out;
+}
+.oc-log li[data-kind="action"] {
+  color: #bdc1c6;
+}
+
+/* The agent hands the caller a step: in the presenting label's place until they press Done or give
+   back control. */
+.oc-handoff {
+  position: absolute;
+  z-index: 1;
+  top: 72px;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  max-width: calc(100% - 16px);
+  padding: 6px 6px 6px 14px;
+  border-radius: 22px;
+  background: #8ab4f8;
+  color: #202124;
+  font-size: 13px;
+}
+.oc-stage-bar .oc-handoff {
+  position: static;
+  min-width: 0;
+}
+/* Up to two lines: the reason is what the caller has to do. */
+.oc-handoff p {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.oc-handoff button {
+  flex: none;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #202124;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.oc-handoff ~ .oc-log {
+  top: 128px;
+}
+
+/* The agent's pointer on the shared browser, over the screen's 16:9 box; it never takes a tap. */
+.oc-screenmap {
+  position: absolute;
+  inset: 0;
+  width: min(100cqw, 100cqh * 16 / 9);
+  height: min(100cqh, 100cqw * 9 / 16);
+  margin: auto;
+  pointer-events: none;
+}
+.oc-cursor {
+  position: absolute;
+  transition:
+    left 80ms linear,
+    top 80ms linear;
+}
+.oc-cursor svg {
+  position: absolute;
+  top: -1px;
+  left: -1px;
+  width: 22px;
+  height: 22px;
+  fill: #8ab4f8;
+  stroke: #202124;
+  stroke-width: 1.5px;
+  filter: drop-shadow(0 1px 2px #00000080);
+}
+.oc-cursor i {
+  position: absolute;
+  top: -18px;
+  left: -18px;
+  width: 36px;
+  height: 36px;
+  border: 2px solid #8ab4f8;
+  border-radius: 50%;
+  box-sizing: border-box;
+  opacity: 0;
+  animation: oc-ripple 600ms ease-out;
+}
+@keyframes oc-ripple {
+  from {
+    scale: 0.2;
+    opacity: 1;
+  }
+}
+
+/* The shared browser's tabs, and a toolbar with its address bar, above the screen. */
+.oc-presentmain {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.oc-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 8px;
+  /* Above the header's fade, which overlaps the top of the stage. */
+  position: relative;
+  z-index: 3;
+}
+.oc-tablist {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.oc-tab {
+  flex: 0 1 200px;
+  min-width: 80px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #3c4043;
+  color: #bdc1c6;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.oc-tab[aria-current="page"] {
+  background: #5f6368;
+  color: #fff;
+}
+.oc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.oc-toolbar button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: #e8eaed;
+  cursor: pointer;
+}
+.oc-toolbar button:hover:not(:disabled) {
+  background: #3c4043;
+}
+.oc-toolbar button:disabled {
+  color: #5f6368;
+  cursor: default;
+}
+.oc-toolbar button svg {
+  width: 20px;
+  height: 20px;
+}
+.oc-url {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: #3c4043;
+  color: #e8eaed;
+  cursor: text;
+}
+.oc-url:focus-within {
+  background: #202124;
+  box-shadow: inset 0 0 0 2px #8ab4f8;
+}
+.oc-url svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: #bdc1c6;
+}
+.oc-url input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.oc-url input::placeholder {
+  color: #9aa0a6;
+}
+@media (max-width: 600px) {
+  /* 16px keeps iOS from zooming the page when the address bar takes focus. */
+  .oc-url input {
+    font-size: 16px;
+  }
+}
+.oc-film {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  padding: 0 8px;
+  overflow-x: auto;
+}
+.oc-film .oc-tile,
+.oc-film .oc-self {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  flex: none;
+  width: 144px;
+  height: 81px;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #3c4043;
+  box-shadow: none;
+}
+.oc-tile .oc-avatar {
+  width: 48px;
+  height: 48px;
+  font-size: 22px;
+}
+.oc-tile .oc-avatar[data-speaking="true"] {
+  box-shadow: 0 0 0 4px #8ab4f866;
+}
+.oc-room[data-presenting="true"] .oc-captions {
+  right: 16px;
+  bottom: calc(104px + 89px + env(safe-area-inset-bottom));
+}
+
+/* Create mode: the clip strip sits between the stage and the controls, so what floats above the
+   controls (captions, the self-view in a bottom corner) rises by its height. */
+.oc-room {
+  --oc-create-h: 176px;
+}
+.oc-room[data-create="true"] .oc-captions,
+.oc-room[data-create="true"][data-presenting="false"] .oc-self:not([data-corner^="top"]) {
+  margin-bottom: var(--oc-create-h);
+}
+.oc-create {
+  box-sizing: border-box;
+  flex: none;
+  height: var(--oc-create-h);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 8px;
+  padding: 8px 10px;
+  border-radius: 16px;
+  background: #2d2f31;
+  font-size: 13px;
+  overflow-y: auto;
+}
+.oc-create button,
+.oc-monitor button,
+.oc-monitor a {
+  flex: none;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: #3c4043;
+  color: #e8eaed;
+  font: inherit;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+}
+.oc-create button:hover:not(:disabled),
+.oc-monitor button:hover,
+.oc-monitor a:hover {
+  background: #5f6368;
+}
+.oc-create button:disabled {
+  color: #9aa0a6;
+  cursor: default;
+}
+/* A row that does not fit a phone scrolls sideways rather than wrap. */
+.oc-create-head,
+.oc-create-clip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.oc-create-clip {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.oc-create-head b,
+.oc-create-clip b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-create-head > span,
+.oc-create-clip > span {
+  color: #9aa0a6;
+  white-space: nowrap;
+}
+.oc-create-exports {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+.oc-create-strip {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-x: auto;
+}
+.oc-create .oc-create-tile {
+  position: relative;
+  width: 112px;
+  height: 63px;
+  padding: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #3c4043;
+}
+.oc-create-tile[aria-pressed="true"] {
+  outline: 2px solid #8ab4f8;
+  outline-offset: -2px;
+}
+.oc-create-tile img,
+.oc-create-tile i {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.oc-create-tile[data-state="recording"] i {
+  background: linear-gradient(90deg, #3c4043, #5f6368, #3c4043) 0 0 / 200% 100%;
+  animation: oc-recording 1.2s linear infinite;
+}
+.oc-create-tile[data-state="failed"] {
+  outline: 1px solid #ea4335;
+  outline-offset: -1px;
+}
+@keyframes oc-recording {
+  to {
+    background-position: -200% 0;
+  }
+}
+.oc-create-tile span,
+.oc-create-tile small {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  text-shadow: 0 1px 2px #000;
+}
+.oc-create-tile span {
+  top: 3px;
+  font-size: 11px;
+}
+.oc-create-tile small {
+  bottom: 3px;
+  font-size: 10px;
+}
+.oc-create-empty {
+  color: #9aa0a6;
+  padding: 20px 0;
+}
+.oc-create-trim {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.oc-create-trim input {
+  width: 56px;
+  margin-left: 4px;
+  padding: 2px 4px;
+  border: 1px solid #5f6368;
+  border-radius: 6px;
+  background: #202124;
+  color: inherit;
+  font: inherit;
+}
+.oc-create .oc-create-delete {
+  background: #5c2b29;
+}
+.oc-create-exportlist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.oc-create-exportlist [data-state="failed"] span {
+  color: #f28b82;
+}
+.oc-create-exportlist span {
+  color: #9aa0a6;
+}
+/* The monitor covers the stage: the video letterboxed, its bar along the bottom. */
+.oc-monitor {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+}
+.oc-monitor video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.oc-monitor > p {
+  color: #9aa0a6;
+}
+/* Above the self-view (z-index 2), which may sit in the stage's bottom corner. */
+.oc-monitor-bar {
+  position: absolute;
+  z-index: 3;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: #303134e6;
+  font-size: 13px;
+}
+.oc-monitor-bar input {
+  flex: 1;
+  min-width: 0;
+  accent-color: #8ab4f8;
+}
+.oc-monitor-bar b {
+  margin-right: auto;
+}
+/* An export's video has its own controls along its bottom edge: it stops above the bar. */
+.oc-monitor[aria-label="Export"] video {
+  align-self: flex-start;
+  height: calc(100% - 60px);
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .oc-room {
+    --oc-create-h: 128px;
+  }
+}
+/* A phone has room for the title and the buttons, not the program's length. */
+@media (max-width: 600px) {
+  .oc-create-head > span:not(.oc-create-exports) {
+    display: none;
+  }
+}
+/* Captions keep clear of wherever the self-view sits. */
+@media (max-width: 899px), (max-height: 500px) {
+  .oc-room[data-presenting="false"][data-self="bottom-left"] .oc-captions {
+    left: 128px;
+    right: 16px;
+  }
+  .oc-room[data-presenting="false"][data-self^="top"] .oc-captions {
+    right: 16px;
+  }
+}
+
+@media (min-width: 900px) {
+  .oc-self {
+    width: 240px;
+    height: 150px;
+  }
+  .oc-captions {
+    left: 20%;
+    right: 20%;
+    text-align: center;
+  }
+  .oc-present {
+    flex-direction: row;
+  }
+  .oc-film {
+    flex-direction: column;
+    padding: 8px 8px 8px 0;
+    overflow-x: visible;
+    overflow-y: auto;
+  }
+  .oc-film .oc-tile,
+  .oc-film .oc-self {
+    width: 240px;
+    height: 135px;
+  }
+  .oc-room[data-presenting="true"] .oc-captions {
+    left: 10%;
+    right: calc(256px + 10%);
+    bottom: calc(104px + env(safe-area-inset-bottom));
+  }
+}
+
+/* A wide screen (not a phone on its side): the chat is a panel on the right, and the call shrinks
+   beside it. */
+@media (min-width: 900px) and (min-height: 501px) {
+  .oc-room[data-chat="true"] {
+    right: 360px;
+  }
+  .oc-chat {
+    inset: 8px 8px 8px auto;
+    width: 352px;
+    padding: 0;
+    border-radius: 16px;
+    background: #3c4043;
+  }
+  .oc-chat-close:hover,
+  .oc-chat-close:focus-visible {
+    background: #5f6368;
+  }
+  .oc-chat-send textarea {
+    background: #202124;
+    font-size: 14px;
+  }
+}
+
+/* A phone on its side: a slimmer header and bar, a landscape self-view, the filmstrip in a column
+   beside the screen, and room for the notch on either side. Last, so it wins over min-width: 900px. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .oc-top {
+    padding: max(8px, env(safe-area-inset-top)) 128px 16px max(16px, env(safe-area-inset-left));
+  }
+  .oc-name {
+    font-size: 16px;
+  }
+  .oc-note {
+    top: 56px;
+  }
+  .oc-controls {
+    padding: 6px 8px max(8px, env(safe-area-inset-bottom));
+  }
+  .oc-self {
+    right: max(16px, env(safe-area-inset-right));
+    bottom: calc(72px + env(safe-area-inset-bottom));
+    width: 136px;
+    height: 96px;
+  }
+  .oc-self[data-corner$="left"] {
+    left: max(16px, env(safe-area-inset-left));
+  }
+  .oc-self[data-corner^="top"] {
+    top: calc(max(8px, env(safe-area-inset-top)) + 48px);
+  }
+  /* Centred, and clear of a self-view in either bottom corner (16px + 136px + 16px). */
+  .oc-captions,
+  .oc-room[data-presenting="false"][data-self] .oc-captions {
+    left: 168px;
+    right: 168px;
+    bottom: calc(72px + env(safe-area-inset-bottom));
+    text-align: center;
+  }
+  .oc-present {
+    flex-direction: row;
+    /* Below the header and its captions toggle (10px + 48px). */
+    padding-top: calc(max(8px, env(safe-area-inset-top)) + 52px);
+  }
+  .oc-film {
+    flex-direction: column;
+    padding: 0 max(8px, env(safe-area-inset-right)) 8px 8px;
+    overflow-x: visible;
+    overflow-y: auto;
+  }
+  .oc-film .oc-tile,
+  .oc-film .oc-self {
+    width: 144px;
+    height: 81px;
+  }
+  .oc-room[data-presenting="true"] .oc-captions {
+    left: 10%;
+    right: calc(160px + 10%);
+    bottom: calc(72px + env(safe-area-inset-bottom));
+  }
+}

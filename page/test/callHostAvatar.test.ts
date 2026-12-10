@@ -1,0 +1,149 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { CallNotice } from "../src/callHost";
+
+type TrackHandler = (track: unknown) => void;
+type FakeRoom = {
+  grant: Record<string, unknown>;
+  tracks: Map<string, TrackHandler>;
+  negotiated: unknown[];
+  refreshed: unknown[];
+  disconnected: boolean;
+};
+
+const { rooms } = vi.hoisted(() => ({ rooms: [] as FakeRoom[] }));
+vi.mock("@urun-sh/openai/realtime-video", () => ({
+  joinRealtimeVideo: (grant: Record<string, unknown>) => {
+    const room: FakeRoom = { grant, tracks: new Map(), negotiated: [], refreshed: [], disconnected: false };
+    rooms.push(room);
+    return {
+      session: {
+        negotiateMediaTransport: (options: unknown) => room.negotiated.push(options),
+        refreshGrant: (next: unknown) => room.refreshed.push(next),
+        onPhase: () => () => {},
+      },
+      stream: (name: string) => ({
+        on: (_event: string, handler: TrackHandler) => {
+          room.tracks.set(name, handler);
+          return () => room.tracks.delete(name);
+        },
+      }),
+      disconnect: () => {
+        room.disconnected = true;
+      },
+    };
+  },
+}));
+
+import { startCall } from "../src/callHost";
+
+class FakeSocket {
+  static last: FakeSocket;
+  static readonly OPEN = 1;
+  readyState = 0;
+  sent: Record<string, unknown>[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor(readonly url: string) {
+    FakeSocket.last = this;
+  }
+  send(data: string) {
+    this.sent.push(JSON.parse(data));
+  }
+  close() {
+    this.readyState = 3;
+  }
+  receive(frame: object) {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+}
+
+class FakeMediaStream {
+  constructor(readonly tracks: unknown[] = []) {}
+  getTracks() {
+    return this.tracks;
+  }
+  getAudioTracks() {
+    return [];
+  }
+}
+
+const grant = { url: "https://sfu.lax.example", token: "viewer-1", gen: 4, room: "ltx-member" };
+const videoTrack = { kind: "video", muted: false, addEventListener() {} };
+let notices: CallNotice[];
+
+function openCall() {
+  notices = [];
+  startCall({ hostUrl: "https://host", grant: "g", botId: "b", onNotice: (notice) => notices.push(notice) });
+  const socket = FakeSocket.last;
+  socket.readyState = FakeSocket.OPEN;
+  socket.onopen?.();
+  return socket;
+}
+
+const directFrames = (socket: FakeSocket) => socket.sent.filter((frame) => frame.type === "avatar-direct");
+
+beforeEach(() => {
+  rooms.length = 0;
+  vi.stubGlobal("WebSocket", FakeSocket);
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  vi.stubGlobal("RTCPeerConnection", function RTCPeerConnection() {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: () => new Promise(() => {}) } });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("callHost avatar direct", () => {
+  it("plays the avatar's room over WebRTC and tells the bot once its video plays", () => {
+    const socket = openCall();
+
+    socket.receive({ type: "avatar", ...grant, expiresAt: 1_900_000_000 });
+    expect(rooms).toHaveLength(1);
+    expect(rooms[0].grant).toEqual(grant);
+    expect(rooms[0].negotiated).toEqual([{ allowWebTransport: false }]);
+    expect(directFrames(socket)).toEqual([]);
+
+    rooms[0].tracks.get("video")?.(videoTrack);
+    expect(notices.findLast((notice) => notice.type === "video-stream")).toEqual({
+      type: "video-stream",
+      stream: new FakeMediaStream([videoTrack]),
+    });
+    expect(directFrames(socket)).toEqual([{ type: "avatar-direct", room: "ltx-member", on: true }]);
+  });
+
+  it("hands a refreshed token for the same room to the joined leg instead of rejoining", () => {
+    const socket = openCall();
+    socket.receive({ type: "avatar", ...grant, expiresAt: 1 });
+
+    socket.receive({ type: "avatar", ...grant, token: "viewer-2", expiresAt: 2 });
+
+    expect(rooms).toHaveLength(1);
+    expect(rooms[0].refreshed).toEqual([{ ...grant, token: "viewer-2" }]);
+    expect(rooms[0].disconnected).toBe(false);
+  });
+
+  it("leaves the room when the bot's video goes off, and gives the avatar back to the bridge", () => {
+    const socket = openCall();
+    socket.receive({ type: "avatar", ...grant, expiresAt: 1 });
+    rooms[0].tracks.get("video")?.(videoTrack);
+
+    socket.receive({ type: "state", mic: "on", camera: "off", botVideo: "off" });
+
+    expect(rooms[0].disconnected).toBe(true);
+    expect(notices.findLast((notice) => notice.type === "video-stream")).toEqual({ type: "video-stream", stream: null });
+    expect(directFrames(socket).at(-1)).toEqual({ type: "avatar-direct", room: "ltx-member", on: false });
+  });
+
+  it("ignores a malformed avatar frame", () => {
+    const socket = openCall();
+
+    socket.receive({ type: "avatar", url: "https://sfu.lax.example", token: "", gen: 4, room: "ltx-member" });
+
+    expect(rooms).toEqual([]);
+  });
+});
