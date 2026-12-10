@@ -18,7 +18,8 @@ const KIND_H264 = 4;
 const VIDEO_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "video");
 const TAP = path.join(VIDEO_DIR, "ltx-tap.mjs");
 
-/** A play-only token for the avatar's room (short-lived; the tap sends a fresh one at each refresh). */
+/** The token a page plays the avatar's room with: play-only and short-lived with participant tokens
+ *  (the tap sends a fresh one at each refresh), else the session's own grant. */
 export interface AvatarViewerGrant {
 	url: string;
 	token: string;
@@ -94,7 +95,9 @@ export class AvatarVideo {
 				URUN_LTX_URL: realtimeUrl(credentials.baseUrl),
 				URUN_LTX_MODEL: LTX_MODEL,
 			},
-			stdio: ["pipe", "pipe", "ignore"],
+			// The tap's logs (its media stats among them) go to omp's stderr when a call host pipes it;
+			// on a terminal they would draw over the TUI.
+			stdio: ["pipe", "pipe", process.stderr.isTTY ? "ignore" : "inherit"],
 		});
 		const video = new AvatarVideo(child);
 		const reader = new FrameReader();

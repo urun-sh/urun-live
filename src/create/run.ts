@@ -31,7 +31,9 @@ export function run(bin: string, args: string[], options: RunOptions = {}): Prom
 		if (code === 0) resolve(out);
 		else {
 			const why = signal ? `was killed (${signal})` : `exited ${code}`;
-			reject(new Error(`${bin} ${why}: ${(err || out).trim().split("\n").slice(-3).join(" ")}`));
+			// npx's update notices and HyperFrames' machine-readable lines come last and hide the error.
+			const lines = (err || out).split("\n").filter(line => line.trim() && !/^(npm (notice|warn)|@hf-)/.test(line.trim()));
+			reject(new Error(`${bin} ${why}: ${lines.slice(-3).join(" ").trim()}`));
 		}
 	});
 	if (options.input && child.stdin) {

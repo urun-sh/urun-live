@@ -334,6 +334,10 @@ export default function urunLive(pi: ExtensionAPI): void {
 		if (message.role !== "assistant" || message.stopReason !== "toolUse") return;
 		controller.onAssistantProgress(messageText(message.content));
 	});
+	pi.on("agent_start", (_event, ctx) => {
+		controller.bind(ctx);
+		controller.onAgentStart();
+	});
 	// The final answer is spoken back and closes the delegation.
 	pi.on("agent_end", (event, ctx) => {
 		controller.bind(ctx);
@@ -356,11 +360,48 @@ export default function urunLive(pi: ExtensionAPI): void {
 			async execute(_id, params) {
 				const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
 				try {
-					const now = await controller.setShare(params.target, params.on);
+					const now = await controller.setShare(params.target, params.on, "the agent");
 					const browser = now.browser ? `browser on: use the browser tool's open with app: "${now.cdpUrl}"` : "browser off";
 					return text(`${browser}; computer ${now.computer ? "on: the computer helpers in eval drive the shared desktop; computer.apps.list() lists its apps and computer.apps.open(name) starts one (the helpers load a moment after this call; if `computer` is not defined yet, wait a second and retry)" : "off"}.`);
 				} catch (error) {
 					return text(`Screen share unavailable: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			},
+		});
+		pi.registerTool({
+			name: "post_call_chat",
+			label: "Call chat",
+			description:
+				"On a uRun Live video call, post a message in the call's text chat, which the caller reads and copies from (links open in their browser). Use it for links, URLs, code, commands, file paths and exact strings that read badly aloud; then say only that it is in the chat.",
+			parameters: Type.Object({ text: Type.String({ description: "The message, exactly as the caller should read and copy it." }) }),
+			loadMode: "essential",
+			approval: "read",
+			async execute(_id, params) {
+				const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
+				try {
+					controller.postChat(params.text);
+					return text("Posted in the call chat.");
+				} catch (error) {
+					return text(`Call chat unavailable: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			},
+		});
+		pi.registerTool({
+			name: "ask_caller_to_take_over",
+			label: "Ask the caller",
+			description:
+				"On a uRun Live call with a screen share on, hand the caller one step on the shared browser or computer that needs their own hands: a CAPTCHA, a sign-in or password, a 2FA code or passkey, a payment. Their call shows `reason` with Take control and Done, and the voice asks them. Returns once they press Done (or after 10 minutes); check the screen, then go on.",
+			parameters: Type.Object({
+				reason: Type.String({ description: 'What the caller should do, in a few words: "solve the CAPTCHA", "sign in to GitHub".' }),
+			}),
+			loadMode: "essential",
+			approval: "read",
+			async execute(_id, params, signal) {
+				const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
+				try {
+					return text(await controller.askCaller(params.reason, signal));
+				} catch (error) {
+					return text(`Could not ask the caller: ${error instanceof Error ? error.message : String(error)}`);
 				}
 			},
 		});
@@ -509,11 +550,13 @@ export default function urunLive(pi: ExtensionAPI): void {
 			},
 		});
 	}
-	// Using the browser or the computer keeps the share from idling off, and puts that one on the stage.
+	// Using the browser (the tool, or `browser.` in eval) or the computer keeps the share from idling off, and puts that one on the stage.
 	pi.on("tool_execution_start", event => {
 		const code = (event.args as { code?: unknown } | undefined)?.code;
-		if (event.toolName === "browser") controller.onShareUse("browser");
-		else if (event.toolName === "eval" && typeof code === "string" && /\bcomputer\s*\./.test(code)) controller.onShareUse("computer");
+		const evalCode = event.toolName === "eval" && typeof code === "string" ? code : "";
+		controller.onAgentTool(event.toolName, evalCode);
+		if (event.toolName === "browser" || /\bbrowser\s*\./.test(evalCode)) controller.onShareUse("browser");
+		if (/\bcomputer\s*\./.test(evalCode)) controller.onShareUse("computer");
 	});
 	// While the caller drives the shared screen, the agent's browser and computer wait for it back.
 	pi.on("tool_call", event => {

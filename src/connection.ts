@@ -6,6 +6,8 @@ const START_TIMEOUT_MS = 90_000;
 
 type HeaderWebSocket = new (url: string, init: { headers: Record<string, string> }) => WebSocket;
 
+export type MediaEvent = Extract<ServerEvent, { type: "session.media" }>;
+
 export interface ConnectionHandlers {
 	/** Every server event after `session.started`. */
 	onEvent(event: ServerEvent): void;
@@ -25,6 +27,8 @@ export class LiveConnection {
 	#socket: WebSocket;
 	#closed = false;
 	sessionId = "";
+	/** The session's room, from its latest `session.media`: it lands before `connect` resolves to a caller. */
+	media: MediaEvent | undefined;
 
 	private constructor(socket: WebSocket) {
 		this.#socket = socket;
@@ -50,6 +54,7 @@ export class LiveConnection {
 			const raw = typeof data === "string" ? data : Buffer.from(data as ArrayBuffer).toString("utf8");
 			const event = parseServerEvent(raw);
 			if (!event) return;
+			if (event.type === "session.media") connection.media = event;
 			if (!isStarted) {
 				if (event.type === "session.queued") options.onQueued?.(event.position, event.depth);
 				else if (event.type === "session.started") {

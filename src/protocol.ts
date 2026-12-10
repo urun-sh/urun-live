@@ -12,6 +12,14 @@ export const LIVE_SESSIONS_PATH = "/v1/live/sessions";
 
 export type ContextChannel = "commentary" | "thinking" | "instructions";
 
+/** A token for one SFU room (`session.media`'s `sfu`): what `Session.attachGrant` joins with. */
+export interface RoomGrant {
+	url: string;
+	token: string;
+	gen: number;
+	room: string;
+}
+
 export type ServerEvent =
 	| { type: "session.queued"; position: number | null; depth: number | null; waitedMs: number }
 	| { type: "session.started"; sessionId: string }
@@ -22,6 +30,13 @@ export type ServerEvent =
 	| { type: "session.delegation.created"; id: string; target: string; offsetMs: number }
 	| { type: "session.usage.updated"; seconds: number }
 	| { type: "session.closed"; reason: string }
+	/**
+	 * The session's SFU room, right after `session.started` and again before each short-lived token
+	 * expires. `grant.token` is the dialer's own (the agent token with participant tokens, else the
+	 * session grant); `viewerToken` the play-only one a page joins with (the grant's token without
+	 * participant tokens). `expiresAt` in epoch seconds, null for a grant that does not expire.
+	 */
+	| { type: "session.media"; grant: RoomGrant; viewerToken: string; expiresAt: number | null }
 	| { type: "error"; code: string; message: string; errorType: string }
 	| { type: "other"; wireType: string };
 
@@ -81,6 +96,15 @@ export function parseServerEvent(raw: string): ServerEvent | undefined {
 			return { type: "session.usage.updated", seconds: isRecord(parsed.usage) ? num(parsed.usage.seconds) : 0 };
 		case "session.closed":
 			return { type: "session.closed", reason: str(parsed.reason) };
+		case "session.media": {
+			const sfu = isRecord(parsed.sfu) ? parsed.sfu : {};
+			const { url, token, gen, room } = sfu;
+			if (typeof url !== "string" || !url || typeof token !== "string" || !token || typeof room !== "string" || !room) return undefined;
+			if (typeof gen !== "number" || !Number.isInteger(gen) || gen < 0) return undefined;
+			const viewerToken = typeof sfu.viewer_token === "string" && sfu.viewer_token ? sfu.viewer_token : token;
+			const expiresAt = typeof sfu.expires_at === "number" && Number.isFinite(sfu.expires_at) ? sfu.expires_at : null;
+			return { type: "session.media", grant: { url, token, gen, room }, viewerToken, expiresAt };
+		}
 		case "error": {
 			const error = isRecord(parsed.error) ? parsed.error : {};
 			return {

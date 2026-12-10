@@ -7,8 +7,10 @@
  *     score finds its first frame within CUT_SEARCH_MS of the shot's `streaming` status. With no cut
  *     there (the stream was idle, or the scenes look alike) it is the first frame after a gap, else
  *     the keyframe nearest the status plus FALLBACK_LAG_MS (frames trail the status by 0.7-1.1 s).
- *   - end: the generator's shot length later by arrival time, or the next scene cut if that comes
- *     first (the runtime starts the next shot as soon as it is denoised, which can cut this one short).
+ *   - end: the generator's shot length in frames later (a gap of lost frames counts as the frames it
+ *     held; see frameSlots), or the next scene cut if that comes first (the runtime starts the next
+ *     shot as soon as it is denoised, which can cut this one short). Frames, not arrival time: the
+ *     stream arrives in bursts after a stall, so a span of arrival time can hold a few frames more.
  *
  * Frames lost on the way (the tap drops a frame it cannot reassemble, most around a cut's large
  * keyframe) leave gaps in arrival time; the clip holds the frame before a gap for its length, so the
@@ -103,22 +105,30 @@ export function shotSpan(
 	}
 	// The next shot's cut ends this one; one within the first half second is the same cut seen twice.
 	const next = cuts.map(offset => from + offset).find(i => i > start + fps / 2);
-	let end = start;
-	while (end < frames.length && end !== next && frames[end].t < frames[start].t + shotMs - 20) end++;
-	return end > start ? { start, end } : undefined;
+	const shotFrames = Math.round((shotMs * fps) / 1000);
+	let end = start + 1;
+	let slot = 0;
+	while (end < frames.length && end !== next) {
+		slot += slotStep(frames[end].t - frames[end - 1].t, fps);
+		if (slot >= shotFrames) break;
+		end++;
+	}
+	return { start, end };
 }
 
 /**
- * The output frame slot (at `fps`) of each frame from `start` to `end`: one after the last, or more
- * across an arrival gap of frames lost on the way. Jitter under a frame and a half is not a gap.
+ * Output frame slots from one frame to the next: one, or more across an arrival gap of frames lost on
+ * the way. Jitter under a frame and a half is not a gap.
  */
-export function frameSlots(frames: readonly { t: number }[], start: number, end: number, fps: number): number[] {
+function slotStep(gapMs: number, fps: number): number {
 	const frameMs = 1000 / fps;
+	return gapMs > frameMs * 1.5 ? Math.round(gapMs / frameMs) : 1;
+}
+
+/** The output frame slot (at `fps`) of each frame from `start` to `end` (slotStep after the one before). */
+export function frameSlots(frames: readonly { t: number }[], start: number, end: number, fps: number): number[] {
 	const slots = [0];
-	for (let i = start + 1; i < end; i++) {
-		const gap = frames[i].t - frames[i - 1].t;
-		slots.push(slots[slots.length - 1] + (gap > frameMs * 1.5 ? Math.round(gap / frameMs) : 1));
-	}
+	for (let i = start + 1; i < end; i++) slots.push(slots[slots.length - 1] + slotStep(frames[i].t - frames[i - 1].t, fps));
 	return slots;
 }
 

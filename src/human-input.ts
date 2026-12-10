@@ -8,6 +8,9 @@
  *   input {kind:"key", action:"down"|"up", key, code, mods} KeyboardEvent's key and code; mods
  *                                                           Alt 1, Ctrl 2, Meta 4, Shift 8 (CDP's)
  *   input {kind:"text", text}                               typed as is (a paste, a phone keyboard)
+ *   input {kind:"browse", action:"go", text}                the browser's address bar: a URL, a host
+ *                                                           (localhost:3000), or words to search
+ *   input {kind:"browse", action:"back"|"forward"|"reload"} its toolbar buttons
  */
 import { SCREEN_HEIGHT, SCREEN_WIDTH } from "./screen";
 import { keysymOf, X11Input } from "./x11-input";
@@ -26,7 +29,9 @@ export type HumanInput =
 	| { kind: "pointer"; action: "down" | "up" | "move"; x: number; y: number; button: 0 | 1 | 2 }
 	| { kind: "wheel"; x: number; y: number; dx: number; dy: number }
 	| { kind: "key"; action: "down" | "up"; key: string; code: string; mods: number }
-	| { kind: "text"; text: string };
+	| { kind: "text"; text: string }
+	| { kind: "browse"; action: "go"; url: string }
+	| { kind: "browse"; action: "back" | "forward" | "reload" };
 
 function fraction(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : undefined;
@@ -61,8 +66,33 @@ export function parseHumanInput(frame: Record<string, unknown>): HumanInput | un
 		}
 		case "text":
 			return typeof frame.text === "string" && frame.text && frame.text.length <= MAX_INPUT_TEXT ? { kind: "text", text: frame.text } : undefined;
+		case "browse": {
+			if (frame.action === "back" || frame.action === "forward" || frame.action === "reload") return { kind: "browse", action: frame.action };
+			const url = frame.action === "go" && typeof frame.text === "string" && frame.text.length <= MAX_INPUT_TEXT ? addressUrl(frame.text) : undefined;
+			return url ? { kind: "browse", action: "go", url } : undefined;
+		}
 		default:
 			return undefined;
+	}
+}
+
+const LOCAL_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[[0-9a-f:]+\])(?::\d{1,5})?(?:[/?#]|$)/i;
+const WEB_HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d{1,5})?(?:[/?#]|$)/i;
+
+/** What typing `text` in a browser's address bar opens: an http(s) URL as is, a bare host over https
+ *  (http for localhost and loopback addresses), anything else as a web search. Never another scheme
+ *  (file:, chrome:, javascript:), so the caller cannot open the bot's own files. */
+export function addressUrl(text: string): string | undefined {
+	const typed = text.trim();
+	if (!typed) return undefined;
+	const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(typed)?.[1]?.toLowerCase();
+	const href = scheme ? typed : LOCAL_HOST.test(typed) ? `http://${typed}` : !/\s/.test(typed) && WEB_HOST.test(typed) ? `https://${typed}` : undefined;
+	if (href === undefined) return `https://www.google.com/search?q=${encodeURIComponent(typed)}`;
+	try {
+		const url = new URL(href);
+		return url.protocol === "http:" || url.protocol === "https:" ? url.href : undefined;
+	} catch {
+		return undefined;
 	}
 }
 
@@ -167,6 +197,8 @@ export class BrowserInputMapper {
 			}
 			case "text":
 				return [{ method: "Input.insertText", params: { text: input.text } }];
+			case "browse":
+				return [];
 		}
 	}
 }
@@ -222,6 +254,9 @@ export class DesktopInput {
 			}
 			case "text":
 				await x11.type(input.text);
+				return;
+			case "browse":
+				return;
 		}
 	}
 

@@ -8,6 +8,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { findChromium } from "../screen";
 import { run } from "./run";
 import { ASPECTS, type Aspect, programClips, type Workspace } from "./workspace";
 
@@ -140,8 +141,12 @@ ${layers.join("\n")}
 /** Renders a composed project to `out` and checks the file is the canvas and length it should be. */
 export async function renderExport(project: ComposedExport, out: string): Promise<void> {
 	const tmp = `${out}.tmp.mp4`;
+	// HyperFrames refuses its own Chrome download under a home other accounts can write, so it renders
+	// with the Chromium the call's browser share uses.
+	const chrome = process.env.HYPERFRAMES_BROWSER_PATH || findChromium();
 	await run("npx", ["--yes", `hyperframes@${HYPERFRAMES_VERSION}`, "render", "--quality", "delivery", "-o", tmp], {
 		cwd: project.dir,
+		env: chrome ? { ...process.env, HYPERFRAMES_BROWSER_PATH: chrome } : undefined,
 		timeoutMs: RENDER_TIMEOUT_MS,
 	});
 	const probe = JSON.parse(
