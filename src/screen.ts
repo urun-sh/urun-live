@@ -25,7 +25,7 @@ export const SCREEN_FPS = 15;
 const H264_KBPS = 4000;
 const H264_MAX_KBPS = 6000;
 /** Chromium prints its DevTools endpoint within this long, or the browser share fails. A cold
- *  Chromium on a network home (zerofs) has taken over 15 s to page in. */
+ *  Chromium on a network filesystem has taken over 15 s to page in. */
 const LAUNCH_TIMEOUT_MS = 60_000;
 /** A start tab with no screencast frame this long after the attach gets one screenshot instead. */
 const FIRST_FRAME_MS = 300;
@@ -74,22 +74,22 @@ export function findChromium(env: NodeJS.ProcessEnv = process.env): string | und
 	return undefined;
 }
 
-/** Finished pod-local copies of Chromium installs (copyChromium), by the install's binary. */
+/** Finished local copies of Chromium installs (copyChromium), by the install's binary. */
 const localCopies = new Map<string, string>();
 const copying = new Map<string, Promise<string | undefined>>();
 
-/** The pod-local copy of `chrome`, once copyChromium finished it. */
+/** The local copy of `chrome`, once copyChromium finished it. */
 export function localChromium(chrome: string): string | undefined {
 	return localCopies.get(chrome);
 }
 
 /**
- * Copies `chrome`'s install directory to the pod's local disk (the OS temp dir), once per install
- * and pod: bots' homes are a network filesystem (zerofs) that pages a cold Chromium in at about
- * 27 MB/s, over 15 s for one launch, while a local copy launches in about a second. It runs at
- * call start, a file copy only (no Chromium runs until the browser is turned on), and every bot on
- * the pod reuses it. Resolves to the local binary, or undefined when the copy failed (the install
- * itself still launches).
+ * Copies `chrome`'s install directory to local disk (the OS temp dir), once per install and
+ * machine: on a network filesystem a cold Chromium can page in at about 27 MB/s, over 15 s for one
+ * launch, while a local copy launches in about a second. It runs at call start, a file copy only
+ * (no Chromium runs until the browser is turned on), and every bot on the machine reuses it.
+ * Resolves to the local binary, or undefined when the copy failed (the install itself still
+ * launches).
  */
 export function copyChromium(chrome: string): Promise<string | undefined> {
 	let copy = copying.get(chrome);
@@ -125,7 +125,7 @@ async function copyInstall(chrome: string): Promise<string> {
 		await fs.promises.rename(staging, target);
 	} catch (error) {
 		await fs.promises.rm(staging, { recursive: true, force: true });
-		// Another bot on the pod finished the same copy first.
+		// Another bot on the machine finished the same copy first.
 		if (!fs.existsSync(local)) throw error;
 	}
 	return local;

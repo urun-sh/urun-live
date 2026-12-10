@@ -1,8 +1,8 @@
 /**
  * The avatar's video stream: runs `video/ltx-tap.mjs` under node (WebRTC and Opus decoding stay out
  * of omp's process) and turns its stdout into H.264 access units (passed through from LTX), the avatar's voice
- * (PCM16 mono 24 kHz) and runtime events. Its dependencies live in `video/node_modules` (factory-apply runs
- * `npm ci --omit=optional` there); without them the voice call works and only video refuses to start.
+ * (PCM16 mono 24 kHz) and runtime events. Its dependencies live in `video/node_modules` (`npm ci
+ * --omit=optional` there); without them the voice call works and only video refuses to start.
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";

@@ -1,12 +1,12 @@
 /**
- * The bot's video avatar (item 3832): the LTX playground's avatar setup (`./ltxDirector.ts`, platform
- * codebase/packages/garden/src/ltxDirector.ts vendored whole, speaker "avatar") driven by the voice session's own
- * speech instead of a text-only voice line. The GPT-Live session keeps speaking with its own voice;
+ * The bot's video avatar: the LTX playground's avatar setup (`./ltxDirector.ts`, speaker "avatar")
+ * driven by the voice session's own
+ * speech instead of a text-only voice line. The realtime session keeps speaking with its own voice;
  * its output transcript becomes the avatar's SAY, a clip's worth of words at a time, on the LTX
  * runtime's chunk clock. No React, no SDK, no clock of its own: the caller feeds transcript deltas
  * and the runtime's `status` doc, and writes the returned patches to its `controls` doc.
  *
- * Runtime contract (urun-sh/examples ltx-realtime README, Live semantics):
+ * Runtime contract (the ltx-realtime runtime's Live semantics):
  *   - each clip is `frames` frames at 24 fps (65 = 2.7 s or 121 = 5.04 s); `controls` is read at the
  *     top of each clip. A shorter clip renders sooner, so the avatar starts speaking sooner.
  *   - `ref: "avatar"` + `mode: "loop"`: every clip starts and ends on the avatar's still

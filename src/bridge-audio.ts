@@ -1,11 +1,11 @@
 /**
- * A call over a bridge WebSocket instead of a local microphone/speaker: Orca pipes an admin.urun.sh
- * page's call to this loopback socket. Bridge schema v2 (item 3832, the contract Orca's /voice/call
- * passes verbatim): every media stream rides the page's WebRTC leg at Orca, never JSON. Orca asks
+ * A call over a bridge WebSocket instead of a local microphone/speaker: a call host pipes a call
+ * page's audio to this loopback socket. Bridge schema v2: every media stream rides the page's
+ * WebRTC leg at the host, never JSON. The host asks
  * `media {video:"h264", camera?:"h264"}` when the call attaches, and the ack names what this side
  * takes. Until the ack, binary frames are untagged PCM16 mono 24 kHz both ways; after it binary
- * frames to Orca carry a tag byte: 0 PCM, 1 one Annex-B H.264 access unit of the avatar, 2 one of the
- * bot's shared screen. With camera, Orca sends `media-tags`, and its binary frames after it carry a
+ * frames to the host carry a tag byte: 0 PCM, 1 one Annex-B H.264 access unit of the avatar, 2 one of the
+ * bot's shared screen. With camera, the host sends `media-tags`, and its binary frames after it carry a
  * tag byte too: 0 the caller's mic PCM, 4 one access unit of the caller's camera (decoded here to
  * stills for the model). Every other frame is JSON text, and an unknown type is ignored.
  *   in:  mute {muted} | video-enable {who, on} | voice {voice} | media {video:"h264", camera?} |
@@ -23,7 +23,7 @@
 import { type HumanInput, parseHumanInput } from "./human-input";
 import type { VoiceOption } from "./voices";
 
-/** Orca waits for the bridge; we refuse to wait longer than this for the socket to open. */
+/** The host waits for the bridge; we refuse to wait longer than this for the socket to open. */
 const OPEN_TIMEOUT_MS = 10_000;
 /** Bot video is dropped while this much is still queued on the socket (about 2 s of the avatar). */
 const MAX_VIDEO_BACKLOG = 2 * 1024 * 1024;
@@ -33,7 +33,7 @@ const TAG_SCREEN = Uint8Array.of(2);
 const TAG_IN_PCM = 0;
 const TAG_IN_CAMERA = 4;
 
-/** What Orca's `media` ask offers beyond H.264 video. */
+/** What the host's `media` ask offers beyond H.264 video. */
 export interface MediaAsk {
 	/** The caller's camera can come as H.264 access units. */
 	camera: boolean;
@@ -55,7 +55,7 @@ export interface BridgeHandlers {
 	onVideoEnable(who: "you" | "bot", on: boolean): void;
 	/** The caller picked the bot's voice (an id from the `voices` frame). */
 	onVoice(voice: string): void;
-	/** Orca asks for H.264 video and tagged binary frames; answer with `ackMedia`. */
+	/** The host asks for H.264 video and tagged binary frames; answer with `ackMedia`. */
 	onMedia(ask: MediaAsk): void;
 	/** The caller turned the shared browser or the call desktop on or off. */
 	onShare(target: ShareTarget, on: boolean): void;
@@ -92,7 +92,7 @@ export class BridgeAudio {
 	#socket: WebSocket;
 	#ended = false;
 	#tagged = false;
-	/** Orca's binary frames carry a tag byte (from its `media-tags`). */
+	/** The host's binary frames carry a tag byte (from its `media-tags`). */
 	#tagsIn = false;
 
 	private constructor(socket: WebSocket) {
@@ -172,7 +172,7 @@ export class BridgeAudio {
 		return !this.#ended && this.#socket.readyState === WebSocket.OPEN;
 	}
 
-	/** Acks Orca's `media` ask with all of it this side takes; binary frames after the ack are tagged. */
+	/** Acks the host's `media` ask with all of it this side takes; binary frames after the ack are tagged. */
 	ackMedia(ask: MediaAsk): void {
 		this.send({ type: "media", video: "h264", ...(ask.camera ? { camera: "h264" } : {}) });
 		this.#tagged = true;

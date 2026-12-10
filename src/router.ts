@@ -1,7 +1,7 @@
 /**
  * Voice routing hook. A spoken request normally becomes a coding-agent turn. Before that, it is
  * offered on omp's shared event bus as `urun-live:request`; an extension that owns the request
- * (orca-bot-chat: "ask CEO ...") calls `claim()` synchronously, then answers through the returned
+ * (for example one that routes "ask Alice ..." to a teammate) calls `claim()` synchronously, then answers through the returned
  * responder. A claimed request never reaches the coding agent. With no listener, or none claiming,
  * nothing changes.
  */

@@ -1,15 +1,12 @@
 /**
- * uRun GPT-Live wire protocol (`GET /v1/live/sessions`, the public OpenAI GPT-Live dialect).
- *
- * Source of truth: urun-sh/hub `src/app/gpt-live.ts` (upgrade + first-frame model resolution) and
- * urun-sh/urun-python `urun/core/streaming/gpt_live.py` (the member-side `session.*` adapter).
+ * uRun realtime wire protocol (`GET /v1/live/sessions`, the public OpenAI GPT-Live dialect).
  */
 
-/** Default model: the hub serves the default voice agent only; a model suffix is refused (`model_not_available`). */
+/** Default model: the server serves the default voice agent only; a model suffix is refused (`model_not_available`). */
 export const DEFAULT_MODEL = "voice-agent";
-/** The only audio format the hub bridge speaks: mono PCM16 at 24 kHz. */
+/** The only audio format the server speaks: mono PCM16 at 24 kHz. */
 export const SAMPLE_RATE = 24_000;
-/** Per-append cap the member enforces on `session.*.append` content (`_MAX_CONTEXT_CHARS`). */
+/** Per-append cap the voice agent enforces on `session.*.append` content. */
 export const MAX_APPEND_CHARS = 2_000;
 export const LIVE_SESSIONS_PATH = "/v1/live/sessions";
 
@@ -108,7 +105,7 @@ export interface MessageItem {
 export interface SessionConfig {
 	model: string;
 	instructions: string;
-	/** `audio.output.voice`; fixed for the session's life (the member refuses it in `session.update`). */
+	/** `audio.output.voice`; fixed for the session's life (`session.update` refuses it). */
 	voice?: string;
 	/** History the session starts with: the call so far when a voice pick restarts the session. */
 	input?: readonly MessageItem[];
@@ -148,9 +145,8 @@ export function userTextItem(text: string): string {
 
 /**
  * A still from the caller's camera as a user image item (GPT-Live's `input_image`, a data URL). The
- * public surface has no video input, so the call sends periodic stills; the voice agent's member
- * puts the latest one on the brain's next turn (urun-sh/examples#2413, qwen-voice-sense `add_item`;
- * before that member roll it takes the item and ignores it).
+ * public surface has no video input, so the call sends periodic stills; the voice agent puts the
+ * latest one on its next turn (an older voice agent takes the item and ignores it).
  */
 export function userImageItem(mime: string, base64: string): string {
 	return JSON.stringify({
@@ -167,7 +163,7 @@ export function inputMute(muted: boolean): string {
 	return JSON.stringify({ type: muted ? "session.input_audio.mute" : "session.input_audio.unmute" });
 }
 
-/** Splits `text` into pieces the member accepts per append, preferring whitespace boundaries. */
+/** Splits `text` into pieces the voice agent accepts per append, preferring whitespace boundaries. */
 export function chunkText(text: string, limit: number = MAX_APPEND_CHARS): string[] {
 	const chunks: string[] = [];
 	let rest = text.trim();

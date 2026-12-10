@@ -1,6 +1,6 @@
 /**
- * Live voice controller: owns the uRun GPT-Live connection, the audio (microphone/speaker, or a
- * bridge socket for Orca's admin.urun.sh calls), the bot's avatar video, and the mapping between
+ * Live voice controller: owns the uRun realtime connection, the audio (microphone/speaker, or a
+ * bridge socket for a call host's calls), the bot's avatar video, and the mapping between
  * voice delegations and omp/Pi agent turns.
  *
  *   user speech --> session.input_transcript.delta (accumulated)
@@ -11,7 +11,7 @@
  *   bot audio --> the bridge; while the avatar speaks, its own voice goes instead (in step with its lips)
  *
  * Video rides beside the voice session and never restarts it: the GPT-Live session id is the same
- * before, during and after video on/off. A voice pick does restart it: the member fixes a session's
+ * before, during and after video on/off. A voice pick does restart it: the voice agent fixes a session's
  * voice at `session.start` (GPT-Live refuses a voice in `session.update`), so the call moves to a
  * new session in that voice, seeded with the call's transcript, and the bridge stays up.
  */
@@ -143,7 +143,7 @@ export class LiveController {
 	#cameraSentTs = -1;
 	#cameraStills = 0;
 	#stillTimer: ReturnType<typeof setInterval> | undefined;
-	/** The caller's voice pick; undefined = the member's default voice. */
+	/** The caller's voice pick; undefined = the voice agent's default voice. */
 	#voice: string | undefined;
 	#switchingVoice = false;
 	/** Open delegation ids announced by a session a voice pick replaced: the new session never announced them. */
@@ -373,7 +373,7 @@ export class LiveController {
 
 	/**
 	 * Turns the bot's avatar video on or off. The voice session is untouched: video is a second
-	 * stream (an LTX realtime pool member) driven by the session's own speech.
+	 * stream (an LTX realtime runtime) driven by the session's own speech.
 	 */
 	setVideo(on: boolean): void {
 		if (!on) {
@@ -679,7 +679,7 @@ export class LiveController {
 	 * set_screen_share. Nothing runs until one is on. The two are independent: each target's changes
 	 * run in order on their own queue (a browser launch never waits on the desktop), and turning one
 	 * off leaves the other running; the stage shows the one turned on or used last. Then
-	 * `share {browser, computer}` tells the page, and Orca turns omp's computer helpers on or off
+	 * `share {browser, computer}` tells the page, and the call host turns omp's computer helpers on or off
 	 * with it. Resolves with the state now; rejects when no call is live or the host cannot run it.
 	 */
 	setShare(target: ShareTarget, on: boolean): Promise<ShareState & { cdpUrl?: string }> {
@@ -796,7 +796,7 @@ export class LiveController {
 		const started = Date.now();
 		this.#browserStarting = true;
 		try {
-			// The pod-local copy when it is ready (copyChromium, at call start); else the install itself.
+			// The local copy when it is ready (copyChromium, at call start); else the install itself.
 			await screen.startBrowser(localChromium(chrome) ?? chrome);
 		} catch (error) {
 			this.#browserStarting = false;
@@ -839,7 +839,7 @@ export class LiveController {
 		return this.#shareResult();
 	}
 
-	/** Records a change of what the call shares and tells the page (and through it Orca). */
+	/** Records a change of what the call shares and tells the page (and through it the call host). */
 	#setShared(bridge: BridgeAudio, change: Partial<ShareState>): void {
 		this.#share = { ...this.#share, ...change };
 		this.#dropIdleScreen();
