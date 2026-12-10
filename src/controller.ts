@@ -15,13 +15,16 @@
  * voice at `session.start` (GPT-Live refuses a voice in `session.update`), so the call moves to a
  * new session in that voice, seeded with the call's transcript, and the bridge stays up.
  */
+import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
 import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarVideoProblem } from "./avatar-video";
-import { BridgeAudio, type CallState, type ShareState, type ShareTarget } from "./bridge-audio";
+import { BridgeAudio, type CallState, type CreateIn, type ShareState, type ShareTarget } from "./bridge-audio";
 import { type CameraStill, CameraStills } from "./camera-stills";
+import { CreateSession } from "./create/session";
+import { slugify } from "./create/workspace";
 import type { HumanInput } from "./human-input";
 import { liveWebSocketUrl, type UrunCredentials } from "./config";
 import { LiveConnection } from "./connection";
@@ -141,6 +144,8 @@ export class LiveController {
 	#avatarGrant: { grant: AvatarViewerGrant; expiresAt: number | null } | undefined;
 	/** The page plays the avatar's room itself: the avatar's video and voice stay off the bridge. */
 	#avatarDirect = false;
+	/** Create mode: the video session renders the agent's shots into a workspace instead of the avatar. */
+	#create: CreateSession | undefined;
 	#cameraOn = false;
 	#camera: CameraStill | undefined;
 	#cameraFeed: CameraStills | undefined;
@@ -420,6 +425,84 @@ export class LiveController {
 		if (patch) this.#video?.set(patch);
 	}
 
+	/** Create mode's workspace while it is on. */
+	get create(): CreateSession | undefined {
+		return this.#create;
+	}
+
+	/**
+	 * Turns Create mode on or off (the caller's Create toggle or the agent's create_mode). On: the call's
+	 * video session (started if it is off) stops playing the avatar and renders the agent's shots, each
+	 * recorded into the workspace `<cwd>/create/<slug of title>/` (reopened if it exists). Off: the
+	 * avatar takes the video back, cutting to its look. The voice keeps speaking through it all.
+	 */
+	setCreate(on: boolean, title?: string): CreateSession | undefined {
+		if (!on) {
+			this.#endCreate(true);
+			return undefined;
+		}
+		if (this.#create) {
+			this.#create.sendTimeline();
+			return this.#create;
+		}
+		if (!this.#video?.running) this.setVideo(true);
+		const counters = this.#director?.counters ?? { cut: 0, turn: 0 };
+		// The shots' own audio stays off the call: the voice session's TTS is the call's voice. A page
+		// playing the avatar's room mutes its voice; the avatar's next reply unmutes it.
+		this.#director = undefined;
+		this.#replyTiming = undefined;
+		this.#avatarVoice = false;
+		this.#cutAvatarVoice(true);
+		const name = title?.trim() || `Create ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
+		const create = new CreateSession(path.join(process.cwd(), "create", slugify(name)), name, {
+			writeControls: patch => this.#video?.set({ ...patch }),
+			send: frame => {
+				if (this.#bridgeReady) this.#bridge?.send(frame);
+			},
+			note: text => {
+				if (this.active) this.#connection?.send(contextAppend("commentary", text, null));
+				this.#pi.sendMessage({ customType: "urun-live-create", content: [{ type: "text", text }], display: true }, { deliverAs: "nextTurn" });
+			},
+		});
+		create.generator.setControls(counters);
+		this.#create = create;
+		create.sendTimeline();
+		this.#sendState();
+		return create;
+	}
+
+	/** Create mode ends; with `restore` the avatar takes the running video back. */
+	#endCreate(restore: boolean): void {
+		const create = this.#create;
+		if (!create) return;
+		this.#create = undefined;
+		create.stop();
+		const video = this.#video;
+		if (!restore || !video?.running) return;
+		const director = new AvatarDirector(this.#avatarLook, this.#clipFrames);
+		director.setControls(create.generator.counters);
+		this.#director = director;
+		video.set(director.baseline());
+	}
+
+	#onCreateFrame(frame: CreateIn): void {
+		if (frame.type === "create") {
+			try {
+				this.setCreate(frame.on);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				this.#status(`create mode unavailable: ${message}`);
+				this.#notify(`uRun Live create mode: ${message}`, "warning");
+			}
+			return;
+		}
+		const create = this.#create;
+		if (!create) return;
+		if (frame.type === "create-play") void create.play(frame.id);
+		else if (frame.type === "create-edit") create.edit(frame.op, frame.version);
+		else void create.export(frame.aspect);
+	}
+
 	stop(): void {
 		const connection = this.#connection;
 		this.#connection = undefined;
@@ -651,6 +734,7 @@ export class LiveController {
 			onStop: () => this.#guard(() => this.stop()),
 			onControl: human => this.#guard(() => this.setHumanControl(human)),
 			onInput: input => this.#guard(() => this.#humanInput(input)),
+			onCreate: frame => this.#guard(() => this.#onCreateFrame(frame)),
 			onAvatarDirect: (room, on) =>
 				this.#guard(() => {
 					if (room !== this.#avatarGrant?.grant.room) return;
@@ -996,8 +1080,10 @@ export class LiveController {
 	}
 
 	#onAvatarH264(video: AvatarVideo, accessUnit: Uint8Array): void {
+		if (video !== this.#video) return;
+		this.#create?.recorder.pushH264(accessUnit);
 		const bridge = this.#bridge;
-		if (video !== this.#video || !bridge || !this.#bridgeReady) return;
+		if (!bridge || !this.#bridgeReady) return;
 		// A page that plays the room itself has the frame already: count it without sending it.
 		this.#countAvatarFrame(this.#avatarDirect || bridge.sendH264(accessUnit));
 	}
@@ -1018,6 +1104,10 @@ export class LiveController {
 	 *  page itself, when the page plays the room). */
 	#onAvatarAudio(video: AvatarVideo, pcm: Uint8Array): void {
 		if (video !== this.#video) return;
+		if (this.#create) {
+			this.#create.recorder.pushAudio(pcm);
+			return;
+		}
 		this.#avatarVoice = true;
 		if (this.#bridgeReady && !this.#avatarVoiceCut && !this.#avatarDirect) this.#bridge?.sendAudio(pcm);
 	}
@@ -1045,6 +1135,7 @@ export class LiveController {
 				return;
 			case "controls":
 				director?.setControls(event.controls);
+				this.#create?.generator.setControls(event.controls);
 				return;
 			case "status": {
 				const timing = this.#replyTiming;
@@ -1058,6 +1149,7 @@ export class LiveController {
 					else if (timing.chunk === undefined ? ours && phase === "streaming" : chunk > timing.chunk) this.#onReplyClipOut(timing.at);
 				}
 				if (director) this.#setControls(director.status(event.status));
+				this.#create?.generator.status(event.status);
 				return;
 			}
 			case "viewer":
@@ -1066,6 +1158,7 @@ export class LiveController {
 				this.#sendAvatarGrant();
 				return;
 			case "ended":
+				this.#endCreate(false);
 				this.#video = undefined;
 				this.#director = undefined;
 				this.#avatarGrant = undefined;
@@ -1078,6 +1171,7 @@ export class LiveController {
 	}
 
 	#stopVideo(): void {
+		this.#endCreate(false);
 		const video = this.#video;
 		this.#video = undefined;
 		this.#director = undefined;

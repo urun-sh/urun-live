@@ -10,12 +10,15 @@
  * stills for the model). Every other frame is JSON text, and an unknown type is ignored.
  *   in:  mute {muted} | video-enable {who, on} | voice {voice} | media {video:"h264", camera?} |
  *        media-tags | share {target:"browser"|"computer", on} | control {human} |
- *        input {kind, ...} (human-input.ts) | avatar-direct {room, on} | stop
+ *        input {kind, ...} (human-input.ts) | avatar-direct {room, on} | stop |
+ *        create {on} | create-play {id} | create-edit {version, op} | create-export {aspect}
  *   out: status | ready {sessionId} | transcript {who, text} |
  *        state {mic, camera, botVideo} | voices {voices: [{id, label, hint?}], voice} |
  *        share {browser, computer} | screen {on, title, source} | control {human, source?} |
  *        media {video:"h264", camera?:"h264"} | avatar {url, token, gen, room, expiresAt} |
- *        avatar-voice {on} | ended {reason}
+ *        avatar-voice {on} | ended {reason} |
+ *        timeline {on, version, title, clips, program, overlays, exports, seconds} |
+ *        clip-data {id, kind:"clip"|"export", seq, last, b64} | create-refused {version, reason}
  * `voices` follows `ready` and answers every `voice` pick with the voice now speaking. `control`
  * {human:true} is the caller taking the shared screen (the agent's browser and computer pause), and
  * {human:false} giving it back; the bot answers each, and sends {human:false} after `ready`, so the
@@ -26,8 +29,19 @@
  * voice for that room stop riding the bridge, and `avatar-voice {on}` mutes and unmutes the room's
  * voice on the page (off at a barge-in, on at the next reply). `avatar-direct {on:false}` (the page's
  * join failed or ended) puts them back on the bridge. A page that ignores `avatar` changes nothing.
+ * Create mode (`create/session.ts`): `create {on}` is the caller's Create toggle; omp answers with
+ * `timeline`, the whole workspace, sent again after every change (clips with state "recording",
+ * "ready" or "failed", seconds, in, out and a thumb data URL; `program` the clip ids in order).
+ * `create-play {id}` asks for a ready clip's or export's mp4, which comes as `clip-data` frames of at
+ * most 160 KiB before base64 (the call host may close the bridge on a frame over 256 KiB), `last` on
+ * the final one. `create-edit` carries the `version` the page saw and one op ({kind:"move", clip, to} |
+ * {kind:"trim", clip, in, out} | {kind:"delete", clip}); a stale version or a bad op is answered
+ * with `create-refused`, then a fresh `timeline`.
+ * `create-export {aspect:"16:9"|"1:1"|"9:16"}` renders the program to an mp4.
  */
 import type { AvatarViewerGrant } from "./avatar-video";
+import type { CreateFrame } from "./create/session";
+import { type Aspect, type EditOp, isAspect, parseEditOp } from "./create/workspace";
 import { type HumanInput, parseHumanInput } from "./human-input";
 import type { VoiceOption } from "./voices";
 
@@ -74,9 +88,17 @@ export interface BridgeHandlers {
 	/** The page plays the avatar's room `room` itself (true), or stopped or failed to (false). */
 	onAvatarDirect(room: string, on: boolean): void;
 	onStop(): void;
+	/** A Create mode frame from the page. */
+	onCreate(frame: CreateIn): void;
 	/** The socket closed (either side); not called after a local `end()`. */
 	onClose(): void;
 }
+
+export type CreateIn =
+	| { type: "create"; on: boolean }
+	| { type: "create-play"; id: string }
+	| { type: "create-edit"; version: number; op: EditOp }
+	| { type: "create-export"; aspect: Aspect };
 
 export type ShareTarget = "browser" | "computer";
 
@@ -98,7 +120,8 @@ export type BridgeEvent =
 	| { type: "control"; human: boolean; source?: "browser" | "desktop" }
 	| ({ type: "avatar"; expiresAt: number | null } & AvatarViewerGrant)
 	| { type: "avatar-voice"; on: boolean }
-	| { type: "ended"; reason: string };
+	| { type: "ended"; reason: string }
+	| CreateFrame;
 
 export class BridgeAudio {
 	#socket: WebSocket;
@@ -163,6 +186,12 @@ export class BridgeAudio {
 			} else if (record.type === "avatar-direct" && typeof record.room === "string" && typeof record.on === "boolean") {
 				handlers.onAvatarDirect(record.room, record.on);
 			} else if (record.type === "stop") handlers.onStop();
+			else if (record.type === "create" && typeof record.on === "boolean") handlers.onCreate({ type: "create", on: record.on });
+			else if (record.type === "create-play" && typeof record.id === "string") handlers.onCreate({ type: "create-play", id: record.id });
+			else if (record.type === "create-edit" && Number.isInteger(record.version)) {
+				const op = parseEditOp(record.op);
+				if (op) handlers.onCreate({ type: "create-edit", version: record.version as number, op });
+			} else if (record.type === "create-export" && isAspect(record.aspect)) handlers.onCreate({ type: "create-export", aspect: record.aspect });
 		});
 		socket.addEventListener("error", () => {
 			// The close event that follows reports the failure.
