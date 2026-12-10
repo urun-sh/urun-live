@@ -33,8 +33,22 @@
 // Chat: `{type: "chat", id, text}` is the caller's typed message, on the socket (ordered and
 // reliable, never dropped like a full data channel). The bot echoes it as `chat {who: "you", id,
 // text}` once its agent has it, and posts its own (links, code) as `chat {who: "bot", text}`.
+//
+// Create mode (create/createTimeline.ts): `{type: "create", on}` turns it on or off; the bot answers
+// with `timeline`, its whole workspace, again after every change. `create-play {id}` asks for a
+// clip's or export's mp4, which arrives as `clip-data` chunks on the socket; `create-edit {version,
+// op}` and `create-export {aspect}` change the workspace, and a stale or bad edit is answered with
+// `create-refused`.
 
 import { type AvatarRoom, avatarGrantOf, joinAvatarRoom } from "./avatarRoom";
+import {
+  type CreateAspect,
+  type CreateEditOp,
+  type CreateMedia,
+  type CreateTimeline,
+  MediaAssembler,
+  timelineOf,
+} from "./create/createTimeline";
 
 const UNREACHABLE = "Could not reach the call host.";
 /** The bot looks at one camera still every 3 s, so a small, slow stream is plenty. */
@@ -101,6 +115,12 @@ export type CallNotice =
   | { type: "tabs"; tabs: BrowserTab[]; shown?: string; back: boolean; forward: boolean }
   /** The agent hands the caller a step on the shared screen (on), until they press Done (off). */
   | { type: "handoff"; on: boolean; reason?: string }
+  /** Create mode's workspace, after every change. */
+  | { type: "create-timeline"; timeline: CreateTimeline }
+  /** A clip's or export's mp4, whole, once its last chunk is in. */
+  | ({ type: "create-media" } & CreateMedia)
+  /** The bot refused a Create edit or request (a stale version, a clip that is gone). */
+  | { type: "create-refused"; reason: string }
   /** The browser holds audio until a tap: call resumeAudio() from a click handler. */
   | { type: "audio-blocked" }
   | { type: "ended"; reason: string };
@@ -145,6 +165,14 @@ export type HostCall = {
   showTab(id: string): void;
   /** The caller finished the step the agent handed them. */
   handoffDone(): void;
+  /** Turn Create mode on or off; the bot answers with `create-timeline`. */
+  setCreate(on: boolean): void;
+  /** Ask for a ready clip's or export's mp4; it comes as `create-media`. */
+  fetchCreateMedia(id: string): void;
+  /** One edit of the workspace at `version`, the one the page shows. */
+  editCreate(version: number, op: CreateEditOp): void;
+  /** Render the program to an mp4 in `aspect`; it shows in the timeline's exports. */
+  exportCreate(aspect: CreateAspect): void;
   /** Send a chat message; returns its id (echoed back in the `chat` notice once the bot has it), or
    *  null when the call is not connected or the message is past what the host passes on. */
   sendChat(text: string): string | null;
@@ -205,6 +233,9 @@ export function startCall(options: CallHostOptions): HostCall {
   /** The avatar room's video is on screen: the peer's avatar track stays off it. */
   let avatarDirect = false;
   let chatCount = 0;
+  /** Create mode's last workspace (a clip the next one sends without a thumb keeps this one's). */
+  let timeline: CreateTimeline | null = null;
+  const media = new MediaAssembler();
 
   const socket = new WebSocket(`${hostUrl.replace(/^http/, "ws").replace(/\/$/, "")}/voice/call`);
 
@@ -615,6 +646,18 @@ export function startCall(options: CallHostOptions): HostCall {
           on: frame.on === true,
           ...(typeof frame.reason === "string" && frame.reason ? { reason: frame.reason } : {}),
         });
+      case "timeline": {
+        const next = timelineOf(frame, timeline);
+        if (!next) return;
+        timeline = next;
+        return onNotice({ type: "create-timeline", timeline: next });
+      }
+      case "clip-data": {
+        const whole = media.push(frame);
+        return whole ? onNotice({ type: "create-media", ...whole }) : undefined;
+      }
+      case "create-refused":
+        return onNotice({ type: "create-refused", reason: typeof frame.reason === "string" ? frame.reason : "" });
       default:
         return; // Unknown types are ignored (schema v2).
     }
@@ -664,6 +707,18 @@ export function startCall(options: CallHostOptions): HostCall {
     },
     handoffDone() {
       send({ type: "handoff-done" });
+    },
+    setCreate(on: boolean) {
+      send({ type: "create", on });
+    },
+    fetchCreateMedia(id: string) {
+      send({ type: "create-play", id });
+    },
+    editCreate(version: number, op: CreateEditOp) {
+      send({ type: "create-edit", version, op });
+    },
+    exportCreate(aspect: CreateAspect) {
+      send({ type: "create-export", aspect });
     },
     sendChat(text: string) {
       if (socket.readyState !== WebSocket.OPEN) return null;

@@ -11,6 +11,9 @@ import {
 
 import { chatText } from "./callChatText";
 import { useControlKeyboard, useControlPointer } from "./callScreenControl";
+import { CreateStrip } from "./create/CreateStrip";
+import type { CreateTimeline } from "./create/createTimeline";
+import { type MonitorSource, ProgramMonitor } from "./create/ProgramMonitor";
 import {
   CHAT_MAX_CHARS,
   prewarmCall,
@@ -72,6 +75,11 @@ const LOG_LINE_MS = 12_000;
  * for the bot's agent, and the bot posts links and exact strings that read badly aloud. Links open in
  * a new tab. Bot messages that arrive while the panel is closed count on the Chat button, and the
  * panel stays readable after the call ends, so a link can still be copied.
+ *
+ * Create asks the bot for Create mode: it renders the shots its agent writes on the bot's video, and
+ * each lands as a clip in a strip under the stage (create/CreateStrip.tsx), where the caller reorders,
+ * trims, deletes and exports. Play runs the program, or an export, on the stage (ProgramMonitor) until
+ * Live; the files come from the bot over the call's socket as they are asked for.
  */
 export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }: CallRoomProps) {
   const [phase, setPhase] = useState<Phase>("connecting");
@@ -108,6 +116,14 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   /** What the caller is typing in the browser's address bar; null shows the tab's URL. */
   const [address, setAddress] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<string | null>(null);
+  /** Create mode's workspace, from the bot; its strip shows while `on`. */
+  const [create, setCreate] = useState<CreateTimeline | null>(null);
+  /** Clip and export files the bot sent, as object URLs by id; `requested` are on their way. */
+  const [createMedia, setCreateMedia] = useState<Record<string, string>>({});
+  const createUrls = useRef(new Map<string, string>());
+  const requested = useRef(new Set<string>());
+  /** What the stage plays instead of the bot's video; a new `key` starts it over. */
+  const [monitor, setMonitor] = useState<{ source: MonitorSource; key: number } | null>(null);
   const call = useRef<HostCall | null>(null);
   const voiceWrap = useRef<HTMLDivElement | null>(null);
   const selfDrag = useCornerDrag();
@@ -177,6 +193,24 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         return setTabs({ list: notice.tabs, shown: notice.shown, back: notice.back, forward: notice.forward });
       case "handoff":
         return setHandoff(notice.on ? (notice.reason ?? "a step on the shared screen") : null);
+      case "create-timeline":
+        if (!notice.timeline.on) setMonitor(null);
+        return setCreate(notice.timeline);
+      case "create-media": {
+        if (createUrls.current.has(notice.id)) return;
+        const url = URL.createObjectURL(notice.blob);
+        createUrls.current.set(notice.id, url);
+        return setCreateMedia((current) => ({ ...current, [notice.id]: url }));
+      }
+      case "create-refused": {
+        // A refused file request may be asked for again.
+        for (const id of requested.current) if (!createUrls.current.has(id)) requested.current.delete(id);
+        const id = ++logSeq.current;
+        const refusal = { id, kind: "action" as const, text: `Refused: ${notice.reason}` };
+        setLog((current) => [...current, refusal].slice(-LOG_LINES));
+        setTimeout(() => setLog((current) => current.filter((line) => line.id !== id)), LOG_LINE_MS);
+        return;
+      }
       case "audio-blocked":
         return setAudioBlocked(true);
       case "ended":
@@ -196,6 +230,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         setHandoff(null);
         setAudioBlocked(false);
         setVoiceMenu(false);
+        setMonitor(null);
         // No echo before the end: the bot may never have had it.
         setChat((current) =>
           current.map((message) => (message.state === "sending" ? { ...message, state: "failed" } : message)),
@@ -218,9 +253,16 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   useEffect(
     () => () => {
       call.current?.hangUp();
+      for (const url of createUrls.current.values()) URL.revokeObjectURL(url);
     },
     [],
   );
+
+  const requestMedia = useCallback((id: string) => {
+    if (requested.current.has(id)) return;
+    requested.current.add(id);
+    call.current?.fetchCreateMedia(id);
+  }, []);
 
   useEffect(() => {
     if (phase !== "live") return;
@@ -323,7 +365,10 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const elapsed = liveSince ? Math.max(0, Math.floor((now - liveSince) / 1000)) : 0;
   const clock = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
   const botVideoOn = shown.botVideo === "on" && botStream !== null;
-  const presenting = screen.on && screenStream !== null;
+  const createOn = inCall && create?.on === true;
+  const monitoring = createOn && create && monitor ? { timeline: create, ...monitor } : null;
+  // The monitor plays on the stage: a shared screen steps aside until Live.
+  const presenting = screen.on && screenStream !== null && !monitoring;
   const driving = presenting && control.human;
   const sendInput = useCallback((input: HostInput) => call.current?.sendInput(input), []);
   const typing = useCallback(() => typingField.current, []);
@@ -440,6 +485,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
       data-presenting={presenting}
       data-self={selfDrag.corner}
       data-chat={chatOpen}
+      data-create={createOn}
     >
       <header className="oc-top">
         <span className="oc-name">{botName}</span>
@@ -635,11 +681,31 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         <>
           <section className="oc-stage" aria-label={`${botName}'s video`}>
             {botTile}
+            {monitoring ? (
+              <ProgramMonitor
+                key={monitoring.key}
+                timeline={monitoring.timeline}
+                source={monitoring.source}
+                media={createMedia}
+                request={requestMedia}
+                onClose={() => setMonitor(null)}
+              />
+            ) : null}
             {stageNotes}
           </section>
           {selfTile}
         </>
       )}
+
+      {createOn && create ? (
+        <CreateStrip
+          timeline={create}
+          onPlay={(at) => setMonitor({ source: { kind: "program", at }, key: Date.now() })}
+          onEdit={(op) => call.current?.editCreate(create.version, op)}
+          onExport={(aspect) => call.current?.exportCreate(aspect)}
+          onOpenExport={(id) => setMonitor({ source: { kind: "export", id }, key: Date.now() })}
+        />
+      ) : null}
 
       {captions && inCall && lines.length > 0 ? (
         <div className="oc-captions" aria-live="polite">
@@ -699,6 +765,14 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
             slash={!share.computer}
             disabled={phase !== "live"}
             onClick={() => call.current?.setShare("computer", !share.computer)}
+          />
+          <Control
+            label={createOn ? "Create off" : "Create"}
+            off={!createOn}
+            path={MOVIE}
+            slash={false}
+            disabled={phase !== "live"}
+            onClick={() => call.current?.setCreate(!createOn)}
           />
           <Control
             label={unread > 0 ? `Chat, ${unread} new` : chatOpen ? "Close chat" : "Chat"}
@@ -1131,6 +1205,9 @@ const HANG_UP =
 const PAUSE = "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
 const PLAY = "M8 5v14l11-7z";
 const STOP = "M6 6h12v12H6z";
+/** A clapperboard. */
+const MOVIE =
+  "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z";
 const LOCK =
   "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z";
 const BACK = "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
