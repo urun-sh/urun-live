@@ -1,0 +1,16 @@
+{
+	"name": "@urun-sh/urun-live",
+	"version": "0.1.0",
+	"description": "Talk to your omp / Pi coding agent by voice through uRun's GPT-Live realtime surface.",
+	"type": "module",
+	"license": "MIT",
+	"repository": "github:urun-sh/urun-live",
+	"keywords": ["omp", "pi", "pi-package", "extension", "voice", "live", "urun"],
+	"files": ["src", "video/ltx-tap.mjs", "video/package.json", "video/package-lock.json", "LICENSE", "README.md"],
+	"omp": {
+		"extensions": ["./src/index.ts"]
+	},
+	"pi": {
+		"extensions": ["./src/index.ts"]
+	}
+}

@@ -1,0 +1,1106 @@
+/**
+ * Live voice controller: owns the uRun GPT-Live connection, the audio (microphone/speaker, or a
+ * bridge socket for Orca's admin.urun.sh calls), the bot's avatar video, and the mapping between
+ * voice delegations and omp/Pi agent turns.
+ *
+ *   user speech --> session.input_transcript.delta (accumulated)
+ *   session.delegation.created --> pi.sendUserMessage(request)        (starts or steers a turn)
+ *   agent_end final text       --> session.commentary.append (spoken) with the delegation id
+ *   assistant progress text    --> session.thinking.append  (quiet context)
+ *   bot speech (output transcript) --> LTX avatar prompts --> H.264 down the bridge
+ *   bot audio --> the bridge; while the avatar speaks, its own voice goes instead (in step with its lips)
+ *
+ * Video rides beside the voice session and never restarts it: the GPT-Live session id is the same
+ * before, during and after video on/off. A voice pick does restart it: the member fixes a session's
+ * voice at `session.start` (GPT-Live refuses a voice in `session.update`), so the call moves to a
+ * new session in that voice, seeded with the call's transcript, and the bridge stays up.
+ */
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
+import { REPLY_GAP_MS, voiced } from "./audio-sync";
+import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
+import { type AvatarEvent, AvatarVideo, avatarVideoProblem } from "./avatar-video";
+import { BridgeAudio, type CallState, type ShareState, type ShareTarget } from "./bridge-audio";
+import { type CameraStill, CameraStills } from "./camera-stills";
+import type { HumanInput } from "./human-input";
+import { liveWebSocketUrl, type UrunCredentials } from "./config";
+import { LiveConnection } from "./connection";
+import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
+import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
+import { copyChromium, findChromium, localChromium, ScreenShare, screenShareProblem } from "./screen";
+import {
+	chunkText,
+	contextAppend,
+	DEFAULT_MODEL,
+	inputAudioAppend,
+	inputMute,
+	type ServerEvent,
+	type SessionConfig,
+	TranscriptTracker,
+	transcriptItem,
+	userImageItem,
+	userTextItem,
+} from "./protocol";
+import { offerVoiceRequest, type VoiceResponder } from "./router";
+import { DEFAULT_VOICE, isVoice, VOICES } from "./voices";
+
+/** Wait after a delegation event for trailing transcript deltas before reading the request. */
+const SETTLE_MS = 700;
+const STATUS_KEY = "urun-live";
+/** One camera still goes to the voice session at most this often (GPT-Live has no video input). */
+export const CAMERA_STILL_MS = 3_000;
+/** User speech this long after the bot's last transcript is a barge-in: the avatar stops its reply. */
+const BARGE_IN_MS = 1_000;
+/** A share the coding agent has not used for this long, while it is idle, turns off. */
+const SHARE_IDLE_MS = 60_000;
+
+export interface Message {
+	role?: string;
+	content?: unknown;
+}
+
+/** Text of the last assistant message in `messages` (the coding agent's final answer). */
+export function lastAssistantText(messages: readonly Message[]): string {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (message?.role !== "assistant") continue;
+		const text = messageText(message.content);
+		if (text) return text;
+	}
+	return "";
+}
+
+export function messageText(content: unknown): string {
+	if (typeof content === "string") return content.trim();
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const part of content) {
+		if (typeof part !== "object" || part === null || !("type" in part) || part.type !== "text") continue;
+		if ("text" in part && typeof part.text === "string") parts.push(part.text);
+	}
+	return parts.join("\n").trim();
+}
+
+function sleep(ms: number): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	setTimeout(resolve, ms);
+	return promise;
+}
+
+/** Bridge socket that replaces the microphone and speaker; `by` is who is calling. */
+export interface BridgeTarget {
+	url: string;
+	by?: string;
+}
+
+export class LiveController {
+	#pi: ExtensionAPI;
+	#ctx: ExtensionContext | undefined;
+	#connection: LiveConnection | undefined;
+	#starting = false;
+	#mic = new Microphone();
+	#speaker = new Speaker();
+	#tracker = new TranscriptTracker();
+	/** Delegation ids announced by the server that still wait for an answer, oldest first. */
+	#open: string[] = [];
+	#micMuted = false;
+	#headphones = false;
+	#transcript: string[] = [];
+	#assistantLine = "";
+	#audioBytes = 0;
+	#micEnabled = true;
+	#bridge: BridgeAudio | undefined;
+	/** `ready` went down the bridge: video and state may follow. */
+	#bridgeReady = false;
+	#credentials: UrunCredentials | undefined;
+	#callStartedAt = 0;
+	#avatarLook = DEFAULT_AVATAR_LOOK;
+	#director: AvatarDirector | undefined;
+	#video: AvatarVideo | undefined;
+	/** The caller asked for bot video before the call was ready. */
+	#videoWanted = false;
+	#videoFrames = 0;
+	#videoFirstFrameAt = 0;
+	#videoDropped = 0;
+	#lastBotSpeechAt = 0;
+	/** The reply whose lips are being timed: when its first word arrived, and the runtime chunk that began on its words. */
+	#replyTiming: { at: number; chunk?: number } | undefined;
+	/** First bot word to that reply's lips on the avatar, per reply, newest last. */
+	#videoLatencies: number[] = [];
+	/** When the current reply's first audio arrived from the voice session; 0 once its avatar speaks. */
+	#replyAudioAt = 0;
+	#lastVoicedAudioAt = 0;
+	/** First bot audio to first speaking avatar frame, per reply, newest last. */
+	#audioLatencies: number[] = [];
+	#clipFrames: ClipFrames = DEFAULT_CLIP_FRAMES;
+	/** The avatar's voice reached us this video stream: it is the call's output instead of the session's TTS. */
+	#avatarVoice = false;
+	/** The caller barged in: the rest of the avatar's current reply is dropped until its next reply. */
+	#avatarVoiceCut = false;
+	#cameraOn = false;
+	#camera: CameraStill | undefined;
+	#cameraFeed: CameraStills | undefined;
+	#cameraSentTs = -1;
+	#cameraStills = 0;
+	#stillTimer: ReturnType<typeof setInterval> | undefined;
+	/** The caller's voice pick; undefined = the member's default voice. */
+	#voice: string | undefined;
+	#switchingVoice = false;
+	/** Open delegation ids announced by a session a voice pick replaced: the new session never announced them. */
+	#carried = new Set<string>();
+	/** The call's shared screen and its stream to the page; bridge calls only, while a share is on. */
+	#screen: ScreenShare | undefined;
+	/** The call's Xvfb desktop, while computer use is on: the share, Chromium and omp's computer helpers use it. */
+	#desktop: CallDesktop | undefined;
+	/** What the call shares now (`share {browser, computer}` on the bridge); both off until asked for. */
+	#share: ShareState = { browser: false, computer: false };
+	/** Share changes run one at a time per target, in order. */
+	#shareQueues: Record<ShareTarget, Promise<unknown>> = { browser: Promise.resolve(), computer: Promise.resolve() };
+	/** A browser launch is under way (the share stays up for it with nothing on yet). */
+	#browserStarting = false;
+	/** How long the call's last browser launch took, toggle to attachable. */
+	#browserLaunchMs: number | undefined;
+	#shareIdleTimer: ReturnType<typeof setTimeout> | undefined;
+	/** The caller drives the shared screen: their input lands on it, and the agent's browser and computer wait. */
+	#human = false;
+	/** The agent was mid-task when the caller took the screen, or tried to use it meanwhile: giving it back resumes it. */
+	#agentPaused = false;
+	/** Agent turns that giving the screen back started; their final answers are spoken session-wide (no delegation). */
+	#resumedTurns = 0;
+
+	constructor(pi: ExtensionAPI) {
+		this.#pi = pi;
+	}
+
+	bind(ctx: ExtensionContext): void {
+		this.#ctx = ctx;
+	}
+
+	get active(): boolean {
+		return this.#connection?.open === true;
+	}
+
+	get sessionId(): string | undefined {
+		return this.#connection?.sessionId || undefined;
+	}
+
+	get headphones(): boolean {
+		return this.#headphones;
+	}
+
+	set headphones(value: boolean) {
+		this.#headphones = value;
+	}
+
+	/** The look the avatar is prompted with (`/urun-live avatar <prompt>`). */
+	get avatarLook(): string {
+		return this.#avatarLook;
+	}
+
+	get videoOn(): boolean {
+		return this.#video?.running === true;
+	}
+
+	/** Frames per avatar clip (`/urun-live video clip 65|121`): shorter clips render sooner. */
+	get clipFrames(): ClipFrames {
+		return this.#clipFrames;
+	}
+
+	setClipFrames(frames: ClipFrames): void {
+		this.#clipFrames = frames;
+		this.#setControls(this.#director?.setFrames(frames));
+	}
+
+	/** Avatar frames sent this video stream, the rate they went at, frames dropped on a backed-up socket,
+	 *  first-bot-word and first-bot-audio to first speaking avatar frame per reply, and camera stills
+	 *  sent to the voice session. */
+	get videoStats(): {
+		frames: number;
+		fps: number;
+		dropped: number;
+		latenciesMs: readonly number[];
+		audioLatenciesMs: readonly number[];
+		cameraStills: number;
+	} {
+		const seconds = this.#videoFirstFrameAt ? (Date.now() - this.#videoFirstFrameAt) / 1000 : 0;
+		return {
+			frames: this.#videoFrames,
+			fps: seconds > 1 ? (this.#videoFrames - 1) / seconds : 0,
+			dropped: this.#videoDropped,
+			latenciesMs: this.#videoLatencies,
+			audioLatenciesMs: this.#audioLatencies,
+			cameraStills: this.#cameraStills,
+		};
+	}
+
+	/** Connects to uRun Live. `audio: false` runs without microphone or speaker; `bridge` carries audio over that socket instead. */
+	async start(
+		ctx: ExtensionContext,
+		credentials: UrunCredentials,
+		options: { audio: boolean; bridge?: BridgeTarget },
+	): Promise<void> {
+		if (this.#connection || this.#starting) throw new Error("A live session is already running; /urun-live stop first.");
+		this.bind(ctx);
+		if (options.audio) {
+			const problem = audioSetupProblem();
+			if (problem) throw new Error(problem);
+		}
+		this.#starting = true;
+		this.#micEnabled = options.audio;
+		this.#tracker = new TranscriptTracker();
+		this.#open = [];
+		this.#audioBytes = 0;
+		this.#transcript = [];
+		if (options.bridge) this.#micMuted = false;
+		this.#credentials = credentials;
+		this.#callStartedAt = Date.now();
+		this.#cameraOn = false;
+		this.#camera = undefined;
+		this.#cameraSentTs = -1;
+		this.#cameraStills = 0;
+		this.#videoWanted = false;
+		this.#voice = undefined;
+		this.#carried.clear();
+		this.#status("connecting…");
+		try {
+			if (options.bridge) this.#bridge = await this.#openBridge(options.bridge.url);
+			this.#connection = await this.#connect(credentials, { model: DEFAULT_MODEL, instructions: liveInstructions(Boolean(this.#bridge)) });
+			if (options.bridge && !this.#bridge) throw new Error("voice bridge closed while connecting");
+		} catch (error) {
+			this.#status(undefined);
+			this.#connection?.close();
+			this.#connection = undefined;
+			this.#endBridge(`uRun Live failed to start: ${error instanceof Error ? error.message : String(error)}`);
+			throw error;
+		} finally {
+			this.#starting = false;
+		}
+		if (this.#bridge) {
+			this.#bridge.send({ type: "ready", sessionId: this.sessionId ?? "" });
+			this.#bridgeReady = true;
+			this.#stillTimer = setInterval(() => this.#guard(() => this.#sendCameraStill()), CAMERA_STILL_MS);
+			this.#bridge.send({ type: "share", ...this.#share });
+			this.#bridge.send({ type: "control", human: false });
+			// The browser share launches Chromium only when turned on; its files are copied to local disk
+			// now, so that launch does not page Chromium in from a network home.
+			const chrome = findChromium();
+			if (chrome) void copyChromium(chrome);
+		}
+		this.#status(this.#idleStatus());
+		if (options.audio) this.#startMic();
+		if (this.#videoWanted) this.#setVideoFromCaller(true);
+		this.#sendState();
+		this.#sendVoices();
+	}
+
+	/** The voice the bot speaks: an id from `VOICES`. */
+	get voice(): string {
+		return this.#voice ?? DEFAULT_VOICE;
+	}
+
+	/**
+	 * The caller's voice pick. Mid-call it moves the call to a new GPT-Live session started with that
+	 * voice and seeded with the transcript so far; the bridge, mute, video and the coding agent's open
+	 * requests carry over. A voice outside `VOICES`, or a failed restart, keeps the current voice.
+	 * Either way the page is told the voice now speaking.
+	 */
+	async setVoice(voice: string): Promise<void> {
+		const old = this.#connection;
+		const credentials = this.#credentials;
+		if (!isVoice(voice) || voice === this.voice || this.#switchingVoice) {
+			this.#sendVoices();
+			return;
+		}
+		if (!old?.open || !credentials) {
+			this.#voice = voice;
+			return;
+		}
+		this.#switchingVoice = true;
+		this.#status("changing voice…");
+		try {
+			const next = await this.#connect(credentials, {
+				model: DEFAULT_MODEL,
+				instructions: liveInstructions(Boolean(this.#bridge)),
+				voice,
+				input: this.#transcript.map(line =>
+					line.startsWith("you: ") ? transcriptItem("user", line.slice(5)) : transcriptItem("assistant", line.slice(6)),
+				),
+			});
+			if (this.#connection !== old) {
+				// The call ended (or restarted) while the new session was starting.
+				next.close();
+				return;
+			}
+			this.#voice = voice;
+			for (const id of this.#open) this.#carried.add(id);
+			this.#connection = next;
+			if (this.#micMuted) next.send(inputMute(true));
+			old.close();
+			this.#status(this.#idleStatus());
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			this.#status(`voice unchanged: ${message}`);
+			this.#notify(`uRun Live voice change failed: ${message}`, "warning");
+		} finally {
+			this.#switchingVoice = false;
+			this.#sendVoices();
+		}
+	}
+
+	/** Opens one GPT-Live session; its events count only while it is the call's session. */
+	async #connect(credentials: UrunCredentials, config: SessionConfig): Promise<LiveConnection> {
+		let connection: LiveConnection | undefined;
+		connection = await LiveConnection.connect(
+			{
+				url: liveWebSocketUrl(credentials.baseUrl),
+				apiKey: credentials.apiKey,
+				config,
+				onQueued: (position, depth) => this.#status(`queued ${position ?? "?"}/${depth ?? "?"}…`),
+			},
+			{
+				onEvent: event =>
+					this.#guard(() => {
+						if (connection === this.#connection) this.#onEvent(event);
+					}),
+				onClose: (code, reason) =>
+					this.#guard(() => {
+						if (connection === this.#connection) this.#onClosed(code, reason);
+					}),
+			},
+		);
+		return connection;
+	}
+
+	/**
+	 * Turns the bot's avatar video on or off. The voice session is untouched: video is a second
+	 * stream (an LTX realtime pool member) driven by the session's own speech.
+	 */
+	setVideo(on: boolean): void {
+		if (!on) {
+			this.#stopVideo();
+			this.#sendState();
+			return;
+		}
+		if (this.#video?.running) return;
+		const credentials = this.#credentials;
+		if (!this.active || !credentials) throw new Error("No live session; start a call first.");
+		const problem = avatarVideoProblem();
+		if (problem) throw new Error(problem);
+		const director = new AvatarDirector(this.#avatarLook, this.#clipFrames);
+		this.#director = director;
+		this.#videoFrames = 0;
+		this.#videoFirstFrameAt = 0;
+		this.#videoDropped = 0;
+		this.#videoLatencies = [];
+		this.#audioLatencies = [];
+		this.#replyTiming = undefined;
+		this.#replyAudioAt = 0;
+		this.#avatarVoice = false;
+		this.#avatarVoiceCut = false;
+		const video = AvatarVideo.start(credentials, {
+			onH264: accessUnit => this.#guard(() => this.#onAvatarH264(video, accessUnit)),
+			onAudio: pcm => this.#guard(() => this.#onAvatarAudio(video, pcm)),
+			onEvent: event => this.#guard(() => this.#onAvatarEvent(video, event)),
+		});
+		this.#video = video;
+		video.set(director.baseline());
+		this.#status("avatar video starting…");
+		this.#sendState();
+	}
+
+	/** Sets the avatar's look and scene; a running avatar cuts to it at its next clip. */
+	setAvatarLook(look: string): void {
+		this.#avatarLook = look;
+		const patch = this.#director?.setLook(look);
+		if (patch) this.#video?.set(patch);
+	}
+
+	stop(): void {
+		const connection = this.#connection;
+		this.#connection = undefined;
+		this.#mic.stop();
+		this.#speaker.stop();
+		this.#stopVideo();
+		this.#endBridge("stopped");
+		connection?.close();
+		this.#open = [];
+		this.#status(undefined);
+		this.#ctx?.ui.setWidget(STATUS_KEY, undefined);
+	}
+
+	/** Injects typed user speech (no microphone), e.g. `/urun-live say …`. */
+	say(text: string): void {
+		this.#requireConnection().send(userTextItem(text));
+	}
+
+	/** Sends one PCM16 mono 24 kHz chunk of user audio to the session. */
+	sendAudio(pcm: Uint8Array): void {
+		this.#requireConnection().send(inputAudioAppend(pcm));
+	}
+
+	/** Streams an audio file to the session as if it were spoken, in real time, then trailing silence. */
+	async playFile(file: string, signal?: AbortSignal): Promise<void> {
+		const connection = this.#requireConnection();
+		const pcm = await decodeAudioFile(file);
+		const silence = Buffer.alloc(CHUNK_BYTES * 20);
+		for (const audio of [pcm, silence]) {
+			for (let offset = 0; offset < audio.length; offset += CHUNK_BYTES) {
+				if (signal?.aborted || !connection.open) return;
+				this.sendAudio(audio.subarray(offset, offset + CHUNK_BYTES));
+				await sleep(100);
+			}
+		}
+	}
+
+	setMuted(muted: boolean): void {
+		this.#micMuted = muted;
+		this.#connection?.send(inputMute(muted));
+		this.#status(muted ? "muted" : "listening");
+		this.#sendState();
+	}
+
+	/** Transcript lines shown to the user, newest last. */
+	get transcript(): readonly string[] {
+		return this.#transcript;
+	}
+
+	/** Audio bytes of assistant speech received this call. */
+	get audioBytesReceived(): number {
+		return this.#audioBytes;
+	}
+
+	/** Open delegation ids that are still waiting for an answer. */
+	get openDelegations(): readonly string[] {
+		return this.#open;
+	}
+
+	/** Progress text of the coding agent (assistant text before tool calls): quiet context for the voice model. */
+	onAssistantProgress(text: string): void {
+		const id = this.#open[0];
+		if (!id || !this.active || !text) return;
+		this.#think(id, text);
+	}
+
+	/** The coding agent finished: speak its final message and close the oldest open delegation. */
+	onAgentFinished(text: string): void {
+		this.#armShareIdle();
+		const id = this.#open.shift();
+		const resumed = !id && this.#resumedTurns > 0;
+		if (resumed) this.#resumedTurns -= 1;
+		if (!this.active || (!id && !resumed)) return;
+		const body = agentFinalMessage(text || "The coding agent finished without a written summary.");
+		if (id) this.#speak(id, body);
+		else for (const chunk of chunkText(body)) this.#connection?.send(contextAppend("commentary", chunk, null));
+	}
+
+	/** Spoken context for delegation `id`. One a replaced session announced goes session-wide. */
+	#speak(id: string, text: string): void {
+		const target = this.#carried.delete(id) ? null : id;
+		for (const chunk of chunkText(text)) this.#connection?.send(contextAppend("commentary", chunk, target));
+	}
+
+	/** Quiet context for delegation `id`; dropped for one a replaced session announced, since a
+	 *  session-wide thinking line reaches the model as something the caller typed. */
+	#think(id: string, text: string): void {
+		if (this.#carried.has(id)) return;
+		for (const chunk of chunkText(text)) this.#connection?.send(contextAppend("thinking", chunk, id));
+	}
+
+	#requireConnection(): LiveConnection {
+		if (!this.#connection?.open) throw new Error("No live session; run /urun-live start first.");
+		return this.#connection;
+	}
+
+	#onEvent(event: ServerEvent): void {
+		switch (event.type) {
+			case "session.input_transcript.delta":
+				this.#tracker.addInput(event.delta);
+				this.#pushLine("you", event.delta);
+				this.#bridge?.send({ type: "transcript", who: "you", text: event.delta });
+				if (this.#director && Date.now() - this.#lastBotSpeechAt > BARGE_IN_MS) {
+					this.#setControls(this.#director.userSpeech());
+					this.#avatarVoiceCut = true;
+					this.#replyAudioAt = 0;
+				}
+				break;
+			case "session.output_transcript.delta":
+				this.#pushLine("urun", event.delta);
+				this.#bridge?.send({ type: "transcript", who: "bot", text: event.delta });
+				this.#lastBotSpeechAt = Date.now();
+				if (this.#director) this.#onBotSpeech(this.#director, event.delta);
+				break;
+			case "session.output_audio.delta": {
+				const pcm = Buffer.from(event.audio, "base64");
+				this.#audioBytes += pcm.length;
+				const isVoiced = voiced(pcm);
+				this.#onBotAudio(isVoiced);
+				if (this.#bridge && this.#video?.running && this.#avatarVoice) break;
+				if (this.#bridge) this.#bridge.sendAudio(pcm);
+				else if (this.#micEnabled) this.#speaker.write(pcm, error => this.#fail(error));
+				break;
+			}
+			case "session.delegation.created":
+				this.#open.push(event.id);
+				setTimeout(() => this.#guard(() => this.#dispatch(event.id)), SETTLE_MS);
+				break;
+			case "error":
+				this.#notify(`uRun Live error ${event.code}: ${event.message}`, "error");
+				break;
+			default:
+				break;
+		}
+	}
+
+	/** Turns the pending speech into an agent turn, unless another extension claims the request. */
+	#dispatch(delegationId: string): void {
+		const ctx = this.#ctx;
+		if (!ctx || !this.active) return;
+		const request = this.#tracker.take();
+		if (!request) {
+			this.#notify("Voice delegation arrived without a transcript; nothing to run.", "warning");
+			const id = this.#open.shift();
+			if (id) this.#speak(id, "I did not catch a request to run.");
+			return;
+		}
+		const claimed = offerVoiceRequest(
+			(channel, data) => this.#pi.events.emit(channel, data),
+			request,
+			() => this.#responder(delegationId),
+		);
+		if (claimed) {
+			// The claimer answers this delegation itself; the coding agent's FIFO must not consume its id.
+			this.#open = this.#open.filter(id => id !== delegationId);
+			this.#status("waiting for an answer…");
+			return;
+		}
+		this.#status("working…");
+		this.#pi.sendUserMessage(voiceRequestPrompt(request, this.#bridge ? { browser: this.#screen?.cdpUrl, computer: this.#share.computer } : undefined), ctx.isIdle() ? undefined : { deliverAs: "steer" });
+	}
+
+	/** Speaks into delegation `id` on behalf of whoever claimed its request. */
+	#responder(id: string): VoiceResponder {
+		return {
+			progress: text => {
+				if (!this.active) return;
+				this.#think(id, text);
+			},
+			answer: text => {
+				if (!this.active) return;
+				this.#speak(id, claimedAnswerMessage(text));
+				this.#status(this.#idleStatus());
+			},
+		};
+	}
+
+	#startMic(): void {
+		this.#mic.start(
+			pcm => {
+				const connection = this.#connection;
+				if (!connection || this.#micMuted) return;
+				// Without headphones, send silence while the assistant is audible so it does not hear itself.
+				const gated = !this.#headphones && this.#speaker.active;
+				connection.send(inputAudioAppend(gated ? new Uint8Array(pcm.length) : pcm));
+			},
+			error => this.#fail(error),
+		);
+	}
+
+	/** Opens the bridge socket: its audio feeds the session (no echo gate; the browser cancels echo). */
+	#openBridge(url: string): Promise<BridgeAudio> {
+		const hangUp = (): void => {
+			this.#bridge = undefined;
+			if (this.active) this.#notify("uRun Live voice call ended by the caller.", "info");
+			this.stop();
+		};
+		return BridgeAudio.open(url, {
+			onAudio: pcm => {
+				if (!this.#micMuted) this.#connection?.send(inputAudioAppend(pcm));
+			},
+			onMute: muted => this.#guard(() => this.setMuted(muted)),
+			// The camera is on from its video-enable; frames alone do not turn it on (the page renders from state).
+			// The decoder runs through camera off and on: the camera's track resumes without a keyframe.
+			onCamera: accessUnit =>
+				this.#guard(() => {
+					this.#cameraFeed ??= new CameraStills(still => {
+						if (this.#cameraOn) this.#camera = still;
+					});
+					this.#cameraFeed.push(accessUnit);
+				}),
+			onVideoEnable: (who, on) =>
+				this.#guard(() => {
+					if (who === "you") {
+						this.#cameraOn = on;
+						if (!on) this.#camera = undefined;
+						this.#sendState();
+					} else if (!this.#bridgeReady) this.#videoWanted = on;
+					else this.#setVideoFromCaller(on);
+				}),
+			// setVoice reports its own failures (status + the voices frame); it never rejects.
+			onVoice: voice => void this.setVoice(voice),
+			onMedia: ask => this.#guard(() => this.#bridge?.ackMedia(ask)),
+			onShare: (target, on) => {
+				this.setShare(target, on).catch((error: unknown) => {
+					this.#notify(`uRun Live ${target} share: ${error instanceof Error ? error.message : String(error)}`, "warning");
+				});
+			},
+			onStop: () => this.#guard(() => this.stop()),
+			onControl: human => this.#guard(() => this.setHumanControl(human)),
+			onInput: input => this.#guard(() => this.#humanInput(input)),
+			onClose: () => this.#guard(hangUp),
+		});
+	}
+
+	/** Sends `ended` to the browser and closes the bridge, if there is one. */
+	#endBridge(reason: string): void {
+		const bridge = this.#bridge;
+		this.#bridge = undefined;
+		this.#bridgeReady = false;
+		clearInterval(this.#stillTimer);
+		this.#stillTimer = undefined;
+		this.#stopCamera();
+		clearTimeout(this.#shareIdleTimer);
+		this.#shareIdleTimer = undefined;
+		this.#human = false;
+		this.#agentPaused = false;
+		this.#screen?.stop();
+		this.#screen = undefined;
+		this.#share = { browser: false, computer: false };
+		this.#stopDesktop();
+		bridge?.end(reason);
+	}
+
+	/** Shared-screen stats for `/urun-live status`, or undefined without a share this call. */
+	get screenStats(): { on: boolean; captured: number; sent: number; fps: number; browserLaunchMs?: number } | undefined {
+		return this.#screen ? { on: this.#screen.on, ...this.#screen.stats, browserLaunchMs: this.#browserLaunchMs } : undefined;
+	}
+
+	/**
+	 * Turns the call's shared browser or desktop on or off: the caller's toggle or the coding agent's
+	 * set_screen_share. Nothing runs until one is on. The two are independent: each target's changes
+	 * run in order on their own queue (a browser launch never waits on the desktop), and turning one
+	 * off leaves the other running; the stage shows the one turned on or used last. Then
+	 * `share {browser, computer}` tells the page, and Orca turns omp's computer helpers on or off
+	 * with it. Resolves with the state now; rejects when no call is live or the host cannot run it.
+	 */
+	setShare(target: ShareTarget, on: boolean): Promise<ShareState & { cdpUrl?: string }> {
+		const run = this.#shareQueues[target].then(() => (target === "browser" ? this.#applyBrowser(on) : this.#applyComputer(on)));
+		this.#shareQueues[target] = run.catch(() => {});
+		return run;
+	}
+
+	/** The coding agent used the browser or the computer: the share is not idle, and that one is shown. */
+	onShareUse(target: ShareTarget): void {
+		clearTimeout(this.#shareIdleTimer);
+		this.#shareIdleTimer = undefined;
+		this.#screen?.show(target === "computer" ? "desktop" : "browser");
+	}
+
+	get humanControl(): boolean {
+		return this.#human;
+	}
+
+	/**
+	 * The caller takes the shared screen (`on`) or gives it back. While they hold it, their input
+	 * lands on the shown source and the agent's browser and computer calls are refused
+	 * (blockedByHuman); a busy agent is told at once. Giving it back sends the agent a screenshot of
+	 * the screen: a turn when the agent was paused, else context for its next one. Every change, and
+	 * a take with no share on (refused), answers the page with `control {human, source}`.
+	 */
+	setHumanControl(on: boolean): void {
+		const bridge = this.#bridge;
+		if (!bridge || !this.#bridgeReady) return;
+		const screen = this.#screen?.on ? this.#screen : undefined;
+		if (on && !screen) {
+			bridge.send({ type: "control", human: false });
+			return;
+		}
+		if (on === this.#human) {
+			bridge.send({ type: "control", human: on, source: screen?.shown });
+			return;
+		}
+		this.#human = on;
+		bridge.send({ type: "control", human: on, source: screen?.shown });
+		const ctx = this.#ctx;
+		if (on) {
+			clearTimeout(this.#shareIdleTimer);
+			this.#shareIdleTimer = undefined;
+			this.#agentPaused = !!ctx && !ctx.isIdle();
+			if (this.#agentPaused) void this.#pi.sendUserMessage(HUMAN_TOOK_CONTROL, { deliverAs: "aside" }).catch(() => {});
+			return;
+		}
+		const paused = this.#agentPaused;
+		this.#agentPaused = false;
+		this.#armShareIdle();
+		void this.#handBack(screen, paused).catch((error: unknown) => {
+			this.#notify(`uRun Live: handing the screen back failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+		});
+	}
+
+	/** Why the agent's tool call must wait (the caller drives the shared screen), or undefined to run it. */
+	blockedByHuman(toolName: string, input: Record<string, unknown>): string | undefined {
+		if (!this.#human) return undefined;
+		const code = typeof input.code === "string" ? input.code : "";
+		const usesScreen =
+			toolName === "browser" || toolName === "computer" || toolName === "set_screen_share" || (toolName === "eval" && /\b(computer|browser)\s*\./.test(code));
+		if (!usesScreen) return undefined;
+		this.#agentPaused = true;
+		return HUMAN_CONTROL_BLOCK;
+	}
+
+	#humanInput(input: HumanInput): void {
+		if (this.#human) this.#screen?.input(input);
+	}
+
+	async #handBack(screen: ScreenShare | undefined, paused: boolean): Promise<void> {
+		const shown = screen?.shown;
+		const shot = await screen?.snapshot().catch(() => undefined);
+		// The caller took the screen again while the still was taken: the agent stays paused.
+		if (this.#human) {
+			this.#agentPaused ||= paused;
+			return;
+		}
+		const text = humanGaveBackMessage(shot ? shown : undefined, paused);
+		const content = shot ? [{ type: "text" as const, text }, { type: "image" as const, data: shot, mimeType: "image/jpeg" }] : [{ type: "text" as const, text }];
+		if (!paused) {
+			this.#pi.sendMessage({ customType: "urun-live-control", content, display: true }, { deliverAs: "nextTurn" });
+			return;
+		}
+		const ctx = this.#ctx;
+		const idle = !ctx || ctx.isIdle();
+		if (idle) this.#resumedTurns += 1;
+		await this.#pi.sendUserMessage(content, idle ? undefined : { deliverAs: "aside" });
+	}
+
+	#liveBridge(): BridgeAudio {
+		if (!this.#bridge || !this.#bridgeReady) throw new Error("no call is live");
+		return this.#bridge;
+	}
+
+	#shareResult(): ShareState & { cdpUrl?: string } {
+		return { ...this.#share, cdpUrl: this.#screen?.cdpUrl };
+	}
+
+	async #applyBrowser(on: boolean): Promise<ShareState & { cdpUrl?: string }> {
+		const bridge = this.#liveBridge();
+		if (on === this.#share.browser) return this.#shareResult();
+		if (!on) {
+			this.#screen?.stopBrowser();
+			this.#setShared(bridge, { browser: false });
+			return this.#shareResult();
+		}
+		const problem = screenShareProblem();
+		if (problem) throw new Error(problem);
+		const chrome = findChromium();
+		if (!chrome) throw new Error("no Chromium for the shared screen");
+		const screen = this.#ensureScreen(bridge);
+		const started = Date.now();
+		this.#browserStarting = true;
+		try {
+			// The pod-local copy when it is ready (copyChromium, at call start); else the install itself.
+			await screen.startBrowser(localChromium(chrome) ?? chrome);
+		} catch (error) {
+			this.#browserStarting = false;
+			if (this.#screen === screen) {
+				screen.stopBrowser();
+				this.#dropIdleScreen();
+			}
+			throw error;
+		}
+		this.#browserStarting = false;
+		if (this.#bridge !== bridge || this.#screen !== screen) throw new Error("the call ended");
+		this.#browserLaunchMs = Date.now() - started;
+		this.#setShared(bridge, { browser: true });
+		return this.#shareResult();
+	}
+
+	async #applyComputer(on: boolean): Promise<ShareState & { cdpUrl?: string }> {
+		const bridge = this.#liveBridge();
+		if (on === this.#share.computer) return this.#shareResult();
+		if (!on) {
+			this.#screen?.setDisplay(undefined);
+			this.#stopDesktop();
+			this.#setShared(bridge, { computer: false });
+			return this.#shareResult();
+		}
+		const problem = desktopProblem();
+		if (problem) throw new Error(problem);
+		const desktop = await CallDesktop.start();
+		if (!desktop) throw new Error("no Xvfb for the call desktop");
+		if (this.#bridge !== bridge) {
+			desktop.stop();
+			throw new Error("the call ended");
+		}
+		this.#desktop = desktop;
+		// omp's computer helpers find the display through DISPLAY.
+		await useDisplay(desktop.display);
+		if (this.#bridge !== bridge || this.#desktop !== desktop) throw new Error("the call ended");
+		this.#ensureScreen(bridge).setDisplay(desktop.display);
+		this.#setShared(bridge, { computer: true });
+		return this.#shareResult();
+	}
+
+	/** Records a change of what the call shares and tells the page (and through it Orca). */
+	#setShared(bridge: BridgeAudio, change: Partial<ShareState>): void {
+		this.#share = { ...this.#share, ...change };
+		this.#dropIdleScreen();
+		bridge.send({ type: "share", ...this.#share });
+		// Control ends with the share: nothing is left to drive.
+		if (this.#human && !this.#screen?.on) this.setHumanControl(false);
+		this.#armShareIdle();
+	}
+
+	/** The share's encoder and sources go once nothing is on or starting. */
+	#dropIdleScreen(): void {
+		if (this.#share.browser || this.#share.computer || this.#browserStarting) return;
+		this.#screen?.stop();
+		this.#screen = undefined;
+	}
+
+	#ensureScreen(bridge: BridgeAudio): ScreenShare {
+		if (this.#screen) return this.#screen;
+		const share: ScreenShare = new ScreenShare(
+			{
+				state: state => {
+					if (this.#screen === share) bridge.send({ type: "screen", ...state });
+				},
+				h264: accessUnit => {
+					if (this.#screen === share) bridge.sendH264(accessUnit, "screen");
+				},
+				failed: (source, reason) =>
+					this.#guard(() => {
+						if (this.#screen !== share || this.#bridge !== bridge) return;
+						// Only the failed source goes off; the other keeps running.
+						if (source === "browser") {
+							share.stopBrowser();
+							this.#setShared(bridge, { browser: false });
+						} else {
+							share.setDisplay(undefined);
+							this.#stopDesktop();
+							this.#setShared(bridge, { computer: false });
+						}
+						this.#notify(`uRun Live ${source} share stopped: ${reason}`, "warning");
+					}),
+			},
+		);
+		this.#screen = share;
+		return share;
+	}
+
+	#stopDesktop(): void {
+		if (!this.#desktop) return;
+		this.#desktop.stop();
+		this.#desktop = undefined;
+		void useDisplay(undefined);
+	}
+
+	/** With a share on and the coding agent idle, everything turns off after SHARE_IDLE_MS unused. */
+	#armShareIdle(): void {
+		clearTimeout(this.#shareIdleTimer);
+		this.#shareIdleTimer = undefined;
+		if ((!this.#share.browser && !this.#share.computer) || this.#human) return;
+		this.#shareIdleTimer = setTimeout(() => {
+			this.#shareIdleTimer = undefined;
+			if (this.#ctx && !this.#ctx.isIdle()) return;
+			for (const target of ["browser", "computer"] as const) this.setShare(target, false).catch(() => {});
+		}, SHARE_IDLE_MS);
+	}
+
+	/** The caller's video-enable for the bot: a failure is said on the call and the state stays off. */
+	#setVideoFromCaller(on: boolean): void {
+		try {
+			this.setVideo(on);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			this.#status(`avatar video unavailable: ${message}`);
+			this.#notify(`uRun Live avatar video: ${message}`, "warning");
+			this.#sendState();
+		}
+	}
+
+	#stopCamera(): void {
+		this.#cameraFeed?.stop();
+		this.#cameraFeed = undefined;
+		this.#camera = undefined;
+	}
+
+	/** The latest camera frame, if it is new, goes to the voice session as a still. */
+	#sendCameraStill(): void {
+		const frame = this.#camera;
+		if (!this.#cameraOn || !frame || frame.ts === this.#cameraSentTs || !this.active) return;
+		this.#cameraSentTs = frame.ts;
+		this.#connection?.send(userImageItem(frame.mime, frame.data));
+		this.#cameraStills += 1;
+	}
+
+	#sendState(): void {
+		if (!this.#bridgeReady) return;
+		const state: CallState = {
+			mic: this.#micMuted ? "muted" : "on",
+			camera: this.#cameraOn ? "on" : "off",
+			botVideo: this.#video?.running ? "on" : "off",
+		};
+		this.#bridge?.send({ type: "state", ...state });
+	}
+
+	/** The voices the page can pick and the one speaking (after `ready`, and after every pick). */
+	#sendVoices(): void {
+		if (!this.#bridgeReady) return;
+		this.#bridge?.send({ type: "voices", voices: VOICES, voice: this.voice });
+	}
+
+	#setControls(patch: ControlsPatch | undefined): void {
+		if (patch) this.#video?.set(patch);
+	}
+
+	/** Bot speech drives the avatar; a reply's first word starts timing its first speaking frame. */
+	#onBotSpeech(director: AvatarDirector, delta: string): void {
+		const wasSpeaking = director.speaking;
+		this.#setControls(director.botSpeech(delta));
+		if (!wasSpeaking && director.speaking) {
+			this.#replyTiming = { at: Date.now() };
+			this.#avatarVoiceCut = false;
+		}
+	}
+
+	/** The reply's first clip is denoised: its lips show `LIPS_AFTER_CLIP_OUT_MS` later. */
+	#onReplyClipOut(wordAt: number): void {
+		const lipsAt = Date.now() + LIPS_AFTER_CLIP_OUT_MS;
+		this.#replyTiming = undefined;
+		this.#videoLatencies.push(lipsAt - wordAt);
+		if (this.#videoLatencies.length > 20) this.#videoLatencies.shift();
+		if (this.#replyAudioAt) {
+			this.#audioLatencies.push(lipsAt - this.#replyAudioAt);
+			if (this.#audioLatencies.length > 20) this.#audioLatencies.shift();
+			this.#replyAudioAt = 0;
+		}
+	}
+
+	/** A reply's first voiced audio (after the session's silence) starts timing its lips on the avatar. */
+	#onBotAudio(isVoiced: boolean): void {
+		if (!isVoiced) return;
+		const now = Date.now();
+		if (this.#director && !this.#replyAudioAt && now - this.#lastVoicedAudioAt > REPLY_GAP_MS) this.#replyAudioAt = now;
+		this.#lastVoicedAudioAt = now;
+	}
+
+	#onAvatarH264(video: AvatarVideo, accessUnit: Uint8Array): void {
+		const bridge = this.#bridge;
+		if (video !== this.#video || !bridge || !this.#bridgeReady) return;
+		this.#countAvatarFrame(bridge.sendH264(accessUnit));
+	}
+
+	#countAvatarFrame(sent: boolean): void {
+		if (!sent) {
+			this.#videoDropped += 1;
+			return;
+		}
+		if (!this.#videoFirstFrameAt) {
+			this.#videoFirstFrameAt = Date.now();
+			this.#status(this.#idleStatus());
+		}
+		this.#videoFrames += 1;
+	}
+
+	/** The avatar's own voice replaces the session's TTS on the bridge from its first chunk on. */
+	#onAvatarAudio(video: AvatarVideo, pcm: Uint8Array): void {
+		if (video !== this.#video) return;
+		this.#avatarVoice = true;
+		if (this.#bridgeReady && !this.#avatarVoiceCut) this.#bridge?.sendAudio(pcm);
+	}
+
+	#onAvatarEvent(video: AvatarVideo, event: AvatarEvent): void {
+		if (video !== this.#video) return;
+		const director = this.#director;
+		switch (event.type) {
+			case "queued":
+				this.#status(`avatar video queued ${event.position ?? "?"}/${event.depth ?? "?"}…`);
+				return;
+			case "live":
+				return;
+			case "controls":
+				director?.setControls(event.controls);
+				return;
+			case "status": {
+				const timing = this.#replyTiming;
+				const { chunk, phase, prompt } = event.status;
+				if (timing && director && typeof chunk === "number") {
+					// The first chunk that began on this reply's words (a clip still playing the reply before it
+					// is not one). The runtime counts a chunk once it is denoised, and the status doc is a
+					// snapshot that can skip the brief "streaming" phase, so a higher count is the clip out.
+					const ours = typeof prompt === "string" && director.speaksReply(prompt);
+					if (timing.chunk === undefined && ours && phase === "denoising") timing.chunk = chunk;
+					else if (timing.chunk === undefined ? ours && phase === "streaming" : chunk > timing.chunk) this.#onReplyClipOut(timing.at);
+				}
+				if (director) this.#setControls(director.status(event.status));
+				return;
+			}
+			case "ended":
+				this.#video = undefined;
+				this.#director = undefined;
+				if (event.failed) this.#notify(`uRun Live avatar video ended: ${event.reason}`, "warning");
+				this.#status(event.failed ? `avatar video ended: ${event.reason}` : this.#idleStatus());
+				this.#sendState();
+				return;
+		}
+	}
+
+	#stopVideo(): void {
+		const video = this.#video;
+		this.#video = undefined;
+		this.#director = undefined;
+		this.#replyTiming = undefined;
+		this.#replyAudioAt = 0;
+		video?.stop();
+	}
+
+	#onClosed(code: number, reason: string): void {
+		if (!this.#connection) return;
+		this.#connection = undefined;
+		this.#mic.stop();
+		this.#speaker.stop();
+		this.#stopVideo();
+		this.#endBridge(`uRun Live ended (${code} ${reason || "closed"})`);
+		this.#status(undefined);
+		this.#notify(`uRun Live ended (${code} ${reason || "closed"}).`, code === 1000 ? "info" : "warning");
+	}
+
+	#fail(error: Error): void {
+		this.#notify(`uRun Live audio error: ${error.message}`, "error");
+		this.stop();
+	}
+
+	#pushLine(who: "you" | "urun", delta: string): void {
+		const last = this.#transcript.at(-1);
+		const prefix = `${who}: `;
+		if (last?.startsWith(prefix) && !last.endsWith(".") && !last.endsWith("?") && !last.endsWith("!")) {
+			this.#transcript[this.#transcript.length - 1] = last + delta;
+		} else {
+			this.#transcript.push(prefix + delta.trimStart());
+		}
+		if (this.#transcript.length > 40) this.#transcript.splice(0, this.#transcript.length - 40);
+		this.#ctx?.ui.setWidget(STATUS_KEY, this.#transcript.slice(-3));
+	}
+
+	#status(text: string | undefined): void {
+		this.#ctx?.ui.setStatus(STATUS_KEY, text ? `uRun Live: ${text}` : undefined);
+		if (text) this.#bridge?.send({ type: "status", text });
+	}
+
+	#idleStatus(): string {
+		if (this.#micMuted) return "muted";
+		return this.#micEnabled || this.#bridge ? "listening" : "connected (text mode)";
+	}
+
+	#notify(message: string, type: "info" | "warning" | "error"): void {
+		this.#ctx?.ui.notify(message, type);
+	}
+
+	/** Event callbacks run outside the host's error handling; an uncaught throw would kill the session. */
+	#guard(fn: () => void): void {
+		try {
+			fn();
+		} catch (error) {
+			this.#notify(`uRun Live: ${error instanceof Error ? error.message : String(error)}`, "error");
+		}
+	}
+}

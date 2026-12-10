@@ -1,0 +1,16 @@
+{
+  "name": "urun-live-video",
+  "private": true,
+  "description": "The /urun-live avatar video tap (node ltx-tap.mjs): joins an LTX realtime pool member and writes JPEG frames and the avatar's voice as PCM. factory-apply runs npm ci --omit=optional here.",
+  "type": "module",
+  "dependencies": {
+    "@urun-sh/core": "0.6.83",
+    "@urun-sh/openai": "0.6.83",
+    "lib0": "0.2.120",
+    "opusscript": "0.1.1",
+    "werift": "0.23.0",
+    "ws": "8.23.1",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33"
+  }
+}
