@@ -9,24 +9,45 @@ type FakeRoom = {
   tracks: Map<string, TrackHandler>;
   negotiated: unknown[];
   refreshed: unknown[];
+  /** Tracks published into the room, by stream name. */
+  attached: [string, unknown][];
+  /** What the room answers a mic publish with. */
+  attachResult: Promise<void>;
+  phase: (phase: { name: string }) => void;
   disconnected: boolean;
 };
 
 const { rooms } = vi.hoisted(() => ({ rooms: [] as FakeRoom[] }));
 vi.mock("@urun-sh/openai/realtime-video", () => ({
   joinRealtimeVideo: (grant: Record<string, unknown>) => {
-    const room: FakeRoom = { grant, tracks: new Map(), negotiated: [], refreshed: [], disconnected: false };
+    const room: FakeRoom = {
+      grant,
+      tracks: new Map(),
+      negotiated: [],
+      refreshed: [],
+      attached: [],
+      attachResult: Promise.resolve(),
+      phase: () => {},
+      disconnected: false,
+    };
     rooms.push(room);
     return {
       session: {
         negotiateMediaTransport: (options: unknown) => room.negotiated.push(options),
         refreshGrant: (next: unknown) => room.refreshed.push(next),
-        onPhase: () => () => {},
+        onPhase: (handler: (phase: { name: string }) => void) => {
+          room.phase = handler;
+          return () => {};
+        },
       },
       stream: (name: string) => ({
         on: (_event: string, handler: TrackHandler) => {
           room.tracks.set(name, handler);
           return () => room.tracks.delete(name);
+        },
+        attach: (track: unknown) => {
+          room.attached.push([name, track]);
+          return room.attachResult;
         },
       }),
       disconnect: () => {
@@ -62,17 +83,32 @@ class FakeSocket {
 }
 
 class FakeMediaStream {
-  constructor(readonly tracks: unknown[] = []) {}
+  constructor(readonly tracks: { kind: string }[] = []) {}
   getTracks() {
     return this.tracks;
   }
   getAudioTracks() {
-    return [];
+    return this.tracks.filter((track) => track.kind === "audio");
+  }
+}
+
+/** The page's audio elements: the session's voice is one of them. */
+class FakeAudio {
+  static all: FakeAudio[] = [];
+  muted = false;
+  srcObject: unknown = null;
+  constructor() {
+    FakeAudio.all.push(this);
+  }
+  play() {
+    return Promise.resolve();
   }
 }
 
 const grant = { url: "https://sfu.lax.example", token: "viewer-1", gen: 1, room: "voice-1" };
 const screenTrack = { kind: "video", muted: false, addEventListener() {} };
+const micTrack = { kind: "audio", enabled: true, stop() {} };
+const voiceTrack = { kind: "audio", muted: false };
 let notices: CallNotice[];
 
 function openCall() {
@@ -85,21 +121,28 @@ function openCall() {
 }
 
 const directFrames = (socket: FakeSocket) => socket.sent.filter((frame) => frame.type === "screen-direct");
+const voiceFrames = (socket: FakeSocket) => socket.sent.filter((frame) => frame.type === "voice-direct");
 const lastScreen = () => notices.findLast((notice) => notice.type === "screen-stream");
+/** The audio element playing the room's voice track. */
+const roomVoice = () => FakeAudio.all.find((audio) => (audio.srcObject as FakeMediaStream | null)?.tracks[0] === voiceTrack);
+/** The mic getUserMedia hands the page; awaiting it lets the page's own continuation run first. */
+const micStream = Promise.resolve(new FakeMediaStream([micTrack]));
 
 beforeEach(() => {
   rooms.length = 0;
+  FakeAudio.all = [];
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal("MediaStream", FakeMediaStream);
+  vi.stubGlobal("Audio", FakeAudio);
   vi.stubGlobal("RTCPeerConnection", function RTCPeerConnection() {});
-  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: () => new Promise(() => {}) } });
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: () => micStream } });
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("callHost screen direct", () => {
+describe("callHost session room: screen", () => {
   it("plays the bot's screen from the voice session's room over WebRTC and tells the bot once it plays", () => {
     const socket = openCall();
 
@@ -154,5 +197,56 @@ describe("callHost screen direct", () => {
     socket.receive({ type: "ended", reason: "bye" });
 
     expect(rooms[0].disconnected).toBe(true);
+  });
+});
+
+describe("callHost session room: voice", () => {
+  it("publishes the mic into the room and plays the session's voice there once the bot answers", async () => {
+    const socket = openCall();
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await micStream;
+    expect(rooms[0].attached).toEqual([["audio", micTrack]]);
+    await rooms[0].attachResult;
+    expect(voiceFrames(socket)).toEqual([]);
+
+    rooms[0].tracks.get("audio")?.(voiceTrack);
+    expect(voiceFrames(socket)).toEqual([{ type: "voice-direct", room: "voice-1", on: true }]);
+    // Muted until the bot stops relaying its voice and says so.
+    expect(roomVoice()?.muted).toBe(true);
+
+    socket.receive({ type: "session-voice", on: true });
+    expect(roomVoice()?.muted).toBe(false);
+    socket.receive({ type: "session-voice", on: false });
+    expect(roomVoice()?.muted).toBe(true);
+  });
+
+  it("hands the voice back to the bridge when the room's leg fails, and takes it again once it is live", async () => {
+    const socket = openCall();
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await micStream;
+    await rooms[0].attachResult;
+    rooms[0].tracks.get("audio")?.(voiceTrack);
+    socket.receive({ type: "session-voice", on: true });
+
+    rooms[0].phase({ name: "error" });
+    expect(voiceFrames(socket).at(-1)).toEqual({ type: "voice-direct", room: "voice-1", on: false });
+    expect(roomVoice()?.muted).toBe(true);
+    // A late answer to the old state does not unmute a voice the bot relays again.
+    socket.receive({ type: "session-voice", on: true });
+    expect(roomVoice()?.muted).toBe(true);
+
+    rooms[0].phase({ name: "live" });
+    expect(voiceFrames(socket).at(-1)).toEqual({ type: "voice-direct", room: "voice-1", on: true });
+  });
+
+  it("keeps the voice on the bridge when the room refuses the mic", async () => {
+    const socket = openCall();
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    rooms[0].attachResult = Promise.reject(new Error("refused"));
+    await micStream;
+    await rooms[0].attachResult.catch(() => undefined);
+
+    rooms[0].tracks.get("audio")?.(voiceTrack);
+    expect(voiceFrames(socket)).toEqual([]);
   });
 });

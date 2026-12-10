@@ -30,9 +30,11 @@
 // and `avatar-voice {on}`; the page then plays the avatar from its own room (avatarRoom.ts) instead of
 // the peer's avatar track, and answers `avatar-direct {room, on}`.
 //
-// Screen direct: a bot that publishes its shared screen into the voice session's own room sends
-// `room {url, token, gen, room, expiresAt}`; the page then plays the screen from that room
-// (screenRoom.ts) instead of the peer's screen track, and answers `screen-direct {room, on}`.
+// Session room: a bot whose voice session's own room takes a second connection sends `room {url,
+// token, gen, room, expiresAt}`; the page joins it (sessionRoom.ts), plays the bot's shared screen
+// from it instead of the peer's screen track (`screen-direct {room, on}`), and moves the voice there
+// too: the mic goes up and the session's voice comes down through the room instead of the peer
+// (`voice-direct {room, on}`, answered by `session-voice {on}`).
 //
 // Chat: `{type: "chat", id, text}` is the caller's typed message, on the socket (ordered and
 // reliable, never dropped like a full data channel). The bot echoes it as `chat {who: "you", id,
@@ -53,7 +55,7 @@ import {
   MediaAssembler,
   timelineOf,
 } from "./create/createTimeline";
-import { joinScreenRoom, type ScreenRoom } from "./screenRoom";
+import { joinSessionRoom, type SessionRoom } from "./sessionRoom";
 
 const UNREACHABLE = "Could not reach the call host.";
 /** The bot looks at one camera still every 3 s, so a small, slow stream is plenty. */
@@ -237,12 +239,14 @@ export function startCall(options: CallHostOptions): HostCall {
   let avatar: AvatarRoom | null = null;
   /** The avatar room's video is on screen: the peer's avatar track stays off it. */
   let avatarDirect = false;
-  /** The voice session's own room, while the bot's `room` frames let the page play the screen there (screenRoom.ts). */
-  let screenRoom: ScreenRoom | null = null;
+  /** The voice session's own room, while the bot's `room` frames let the page use it (sessionRoom.ts). */
+  let sessionRoom: SessionRoom | null = null;
   /** The room's screen is on screen: the peer's screen track stays off it. */
   let screenDirect = false;
   /** The peer's screen while it flows, shown again when the room stops playing it. */
   let peerScreen: MediaStream | null = null;
+  /** The mic and the session's voice run through the room: the peer carries neither. */
+  let voiceDirect = false;
   let chatCount = 0;
   /** Create mode's last workspace (a clip the next one sends without a thumb keeps this one's). */
   let timeline: CreateTimeline | null = null;
@@ -287,28 +291,36 @@ export function startCall(options: CallHostOptions): HostCall {
     avatar = room;
   }
 
-  function leaveScreenRoom() {
-    screenRoom?.leave();
-    screenRoom = null;
+  function leaveSessionRoom() {
+    sessionRoom?.leave();
+    sessionRoom = null;
   }
 
-  /** A `room` frame: join its room for the bot's screen, or hand the joined room its fresh token. */
+  /** A `room` frame: join its room for the bot's screen and voice, or hand the joined room its fresh token. */
   function onRoom(frame: Record<string, unknown>) {
     const next = roomGrantOf(frame);
     if (!next) return;
-    if (screenRoom?.room === next.room) return screenRoom.refresh(next);
-    leaveScreenRoom();
-    const room = joinScreenRoom(next, {
+    if (sessionRoom?.room === next.room) return sessionRoom.refresh(next);
+    leaveSessionRoom();
+    const room = joinSessionRoom(next, {
       onScreen: (stream) => onNotice({ type: "screen-stream", stream }),
-      onDirect: (on) => {
-        if (screenRoom !== room) return;
+      onScreenDirect: (on) => {
+        if (sessionRoom !== room) return;
         screenDirect = on;
         send({ type: "screen-direct", room: next.room, on });
         // The bridge carries the screen again: show the peer's while it flows.
         if (!on) onNotice({ type: "screen-stream", stream: peerScreen });
       },
+      onVoiceDirect: (on) => {
+        // A room left for a new one says off as it goes; the peer takes the mic back either way.
+        voiceDirect = on && sessionRoom === room;
+        attachMic();
+        send({ type: "voice-direct", room: next.room, on });
+      },
+      onAudioBlocked: () => onNotice({ type: "audio-blocked" }),
     });
-    screenRoom = room;
+    sessionRoom = room;
+    room.setMic(stream?.getAudioTracks()[0] ?? null);
   }
 
   function end(reason: string) {
@@ -325,7 +337,7 @@ export function startCall(options: CallHostOptions): HostCall {
     peer = null;
     controlChannel = null;
     leaveAvatar();
-    leaveScreenRoom();
+    leaveSessionRoom();
     clearInterval(levelTimer);
     if (remoteAudio) remoteAudio.srcObject = null;
     remoteAudio = null;
@@ -403,11 +415,12 @@ export function startCall(options: CallHostOptions): HostCall {
     onNotice({ type: "speaking", speaking: next });
   }
 
-  /** The mic goes on the peer's audio sender, whichever of the two is ready second. */
+  /** The mic goes on the peer's audio sender, whichever of the two is ready second, unless it runs
+   *  through the session room. */
   function attachMic() {
-    const track = stream?.getAudioTracks()[0];
+    const track = voiceDirect ? null : stream?.getAudioTracks()[0];
     const audio = peer?.getTransceivers().find((t) => t.receiver.track.kind === "audio");
-    if (track && audio) void audio.sender.replaceTrack(track).catch(() => undefined);
+    if (track !== undefined && audio) void audio.sender.replaceTrack(track).catch(() => undefined);
   }
 
   /** The camera (or nothing, when it is off) goes on the peer's camera sender once it is negotiated. */
@@ -439,7 +452,9 @@ export function startCall(options: CallHostOptions): HostCall {
           const power = (total - energy) / (report.totalSamplesDuration - duration);
           energy = total;
           duration = report.totalSamplesDuration;
-          if (Number.isFinite(power)) setSpeaking(Math.max(power, avatar?.power() ?? 0) > SPEAKING_POWER);
+          if (Number.isFinite(power)) {
+            setSpeaking(Math.max(power, avatar?.power() ?? 0, sessionRoom?.power() ?? 0) > SPEAKING_POWER);
+          }
         }),
       );
     }, SPEAKING_POLL_MS);
@@ -529,6 +544,7 @@ export function startCall(options: CallHostOptions): HostCall {
     });
     if (ended) return end("Call ended.");
     attachMic();
+    sessionRoom?.setMic(stream.getAudioTracks()[0] ?? null);
   }
 
   async function startCamera(): Promise<MediaStream> {
@@ -640,6 +656,9 @@ export function startCall(options: CallHostOptions): HostCall {
         return onRoom(frame);
       case "avatar-voice":
         if (typeof frame.on === "boolean") avatar?.setVoice(frame.on);
+        return;
+      case "session-voice":
+        if (typeof frame.on === "boolean") sessionRoom?.setVoice(frame.on);
         return;
       case "voices": {
         if (!Array.isArray(frame.voices) || typeof frame.voice !== "string") return;
@@ -772,7 +791,7 @@ export function startCall(options: CallHostOptions): HostCall {
       return id;
     },
     async resumeAudio() {
-      await Promise.all([remoteAudio?.play(), avatar?.resumeAudio()]);
+      await Promise.all([remoteAudio?.play(), avatar?.resumeAudio(), sessionRoom?.resumeAudio()]);
     },
     hangUp() {
       send({ type: "stop" });
