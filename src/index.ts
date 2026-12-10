@@ -14,7 +14,6 @@ import {
 	keyFilePath,
 	liveWebSocketUrl,
 	normalizeBaseUrl,
-	ORCA_KEY_FILE,
 	readKeyFile,
 	resolveCredentials,
 	type UrunCredentials,
@@ -31,7 +30,7 @@ const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|
   key              paste your uRun API key (masked prompt; also: URUN_API_KEY env var)
   start            start a voice session with microphone and speaker
   text             start a session without audio devices (drive with say/play)
-  bridge <ws-url> [by]  voice call whose audio comes from and goes to that socket (Orca's admin.urun.sh calls)
+  bridge <ws-url> [by]  voice call whose audio comes from and goes to that socket (a call host's loopback bridge)
   say <text>       type what you would say
   play <file>      stream an audio file as if spoken (needs ffmpeg)
   video on|off     the bot's LTX avatar video beside the voice call (same voice session); down the bridge, speaking in its own voice
@@ -80,7 +79,7 @@ export default function urunLive(pi: ExtensionAPI): void {
 		}
 	}
 
-	/** Orca's admin.urun.sh voice call: the page's audio arrives over the loopback socket at `args[0]`. */
+	/** A call host's voice call: the page's audio arrives over the loopback socket at `args[0]`. */
 	async function bridge(ctx: ExtensionContext, args: string[]): Promise<void> {
 		// Tolerate the contract's `<url>` notation being sent literally.
 		const url = (args[0] ?? "").replace(/^<(.*)>$/, "$1");
@@ -141,7 +140,7 @@ export default function urunLive(pi: ExtensionAPI): void {
 	function status(ctx: ExtensionContext): void {
 		const creds = resolveCredentials(agentDir);
 		const lines = [
-			`key: ${creds ? `set (${creds.source === "orca" ? ORCA_KEY_FILE : creds.source === "env" ? "URUN_API_KEY" : keyFilePath(agentDir)})` : "not set"}`,
+			`key: ${creds ? `set (${creds.source === "env" ? "URUN_API_KEY" : keyFilePath(agentDir)})` : "not set"}`,
 			`endpoint: ${creds ? liveWebSocketUrl(creds.baseUrl) : liveWebSocketUrl(DEFAULT_BASE_URL)}`,
 			`session: ${controller.active ? `live (${controller.sessionId}), open delegations ${controller.openDelegations.length}, assistant audio ${controller.audioBytesReceived} bytes` : "stopped"}`,
 			`video: ${videoLine()}`,

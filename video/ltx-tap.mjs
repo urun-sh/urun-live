@@ -1,8 +1,8 @@
-// The avatar video tap for /urun-live (item 3832): a child process the extension spawns with `node`,
+// The avatar video tap for /urun-live: a child process the extension spawns with `node`,
 // so WebRTC (werift) and Opus decoding never run inside omp. It dials the LTX realtime pool the way
-// the console's LTX playground does (admin-panel src/urun/ltxPoolSession.ts): the realtime WS is the
-// pool hold, `session.media` names the member's SFU room, and the viewer leg joins it over WebRTC
-// (WebTransport off, item 3803). The room's "video" track (H.264 at the runtime's own resolution and
+// the LTX playground does: the realtime WS is the
+// pool hold, `session.media` names the SFU room, and the viewer leg joins it over WebRTC
+// (WebTransport off). The room's "video" track (H.264 at the runtime's own resolution and
 // 24 fps) passes through untouched: its RTP is put back in sequence order (a retransmitted packet
 // takes its place in the frame it was lost from) and reassembled into Annex-B access units, starting
 // at the first keyframe. A hole that stays open past REORDER_WAIT_MS is skipped and the units restart
@@ -38,9 +38,9 @@ const VIDEO_LAG_MS = 42;
 const REORDER_WAIT_MS = 1_000;
 /** The bridge's audio rate; Opus decodes to it directly. */
 const PCM_RATE = 24_000;
-/** The hub drops an admitted dial whose client is silent past its liveness deadline (300 s). */
+/** The server drops an admitted dial whose client is silent past its liveness deadline (300 s). */
 const PRESENCE_MS = 20_000;
-/** The hub sends session.media right after session.created. */
+/** The server sends session.media right after session.created. */
 const MEDIA_WAIT_MS = 10_000;
 /** A media join that fails before the first frame (a WebRTC setup that never comes up) dials again. */
 const MAX_REDIALS = 2;
@@ -152,7 +152,7 @@ function isKeyframe(accessUnit) {
 function join(grant) {
 	const joined = joinRealtimeVideo(grant, { orgId: "" });
 	video = joined;
-	// WebRTC only, as the playground (item 3803): claim the negotiation before attachGrant's default.
+	// WebRTC only, as the playground: claim the negotiation before attachGrant's default.
 	video.session.negotiateMediaTransport({ allowWebTransport: false });
 	video.session.onPhase(phase => {
 		if (video !== joined) return;
@@ -236,7 +236,7 @@ function join(grant) {
 }
 
 let controls;
-/** Every control written so far, merged: a redial's fresh member gets the current look in one write. */
+/** Every control written so far, merged: a redial's fresh runtime gets the current look in one write. */
 let desired = {};
 let framed = false;
 let redials = 0;
@@ -272,7 +272,7 @@ function dial() {
 			presence ??= setInterval(() => {
 				if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "session.presence" }));
 			}, PRESENCE_MS);
-			if (!controls) mediaTimer = setTimeout(() => finish("the pool member sent no media grant (session.media)", true), MEDIA_WAIT_MS);
+			if (!controls) mediaTimer = setTimeout(() => finish("the LTX runtime sent no media grant (session.media)", true), MEDIA_WAIT_MS);
 		} else if (frame.type === "session.media" && !controls) {
 			const grant = parseSessionMedia(frame);
 			if (!grant) return;
@@ -286,7 +286,7 @@ function dial() {
 	});
 	ws.on("close", (code, reason) => {
 		if (ended) return;
-		// A hub that bounds the wait ends an unadmitted dial with queue_timeout: stay in line.
+		// A server that bounds the wait ends an unadmitted dial with queue_timeout: stay in line.
 		if (!controls && code === 4000 && String(reason).startsWith("queue_timeout")) {
 			dial();
 			return;

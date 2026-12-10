@@ -1,7 +1,7 @@
 /** WebSocket transport for one uRun GPT-Live session. */
 import { parseServerEvent, type ServerEvent, type SessionConfig, sessionClose, sessionStart } from "./protocol";
 
-/** The hub drops a socket whose first frame is late (10 s); the queue wait for a voice slot is separate. */
+/** The server drops a socket whose first frame is late (10 s); the queue wait for a voice slot is separate. */
 const START_TIMEOUT_MS = 90_000;
 
 type HeaderWebSocket = new (url: string, init: { headers: Record<string, string> }) => WebSocket;

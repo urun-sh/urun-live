@@ -1,10 +1,8 @@
 /**
- * The voices a call can pick: only those the prod `voice-agent` member speaks. Each id is the
- * member's `audio.output.voice` string; each one returned audio in its own voice from prod
- * (inference.urun.sh, 2026-12-09, reply pitch per voice in urun-sh/factory's PR). `input` clones
- * the caller from their own last seconds of call audio (the member's qwen3 clone mouth, a rolling
- * 3 s window rebuilt at every reply). Kokoro voices are left out: the prod mouth is qwen3. The
- * member has no speed setting.
+ * The voices a call can pick: only those uRun's `voice-agent` model speaks. Each id is its
+ * `audio.output.voice` string; each one returned audio in its own voice (inference.urun.sh,
+ * 2026-12-09). `input` clones the caller from their own last seconds of call audio (a rolling
+ * 3 s window rebuilt at every reply). The model has no speed setting.
  */
 export interface VoiceOption {
 	id: string;
@@ -12,7 +10,7 @@ export interface VoiceOption {
 	hint?: string;
 }
 
-/** The member's default qwen3 design: what a session with no voice speaks. */
+/** The voice agent's default voice: what a session with no voice pick speaks. */
 export const DEFAULT_VOICE = "Graham";
 
 export const VOICES: readonly VoiceOption[] = [

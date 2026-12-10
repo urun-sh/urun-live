@@ -1,7 +1,7 @@
 /**
  * The call's desktop: one Xvfb display per bridge call, so omp's `computer` helpers (X11 backend,
  * XTest input) have a screen to drive and the caller watches it (ffmpeg x11grab in screen.ts). On
- * it runs the host's desktop session, when the host has one (the orca-server image's XFCE, with its
+ * it runs the host's desktop session, when the host has one (for example XFCE with its
  * apps); without one the display stays bare. Both start with the computer share and stop with it.
  * The call's Chromium stays headless, off it: the browser and the desktop are separate shares.
  */

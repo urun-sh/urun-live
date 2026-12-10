@@ -1,5 +1,5 @@
 /**
- * The caller's camera as stills for the voice session: Orca forwards the camera's WebRTC track as
+ * The caller's camera as stills for the voice session: the call host forwards the camera's WebRTC track as
  * H.264 access units, one ffmpeg decodes them, and every decoded frame comes back as a JPEG. The
  * controller keeps the newest and sends one at most every CAMERA_STILL_MS.
  */

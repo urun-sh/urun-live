@@ -1,7 +1,7 @@
 // THE LTX VOICE DIRECTOR — the pure logic behind the LTX playground's voice
-// input (staff only). The voice agent streams text in a line protocol (reused
-// from the qwen-avatar shot contract, urun-sh/examples
-// qwen-avatar/backend/qwen_avatar_runtime/persona.py); this module merges
+// input. The voice agent streams text in a line protocol (reused
+// from the qwen-avatar shot contract, qwen-avatar's
+// persona.py); this module merges
 // those lines into one scene, schedules timed shots on the runtime's chunk
 // clock and composes the prompt the playground writes to the `controls` doc
 // (the typed prompt's own path). No React, no SDK, no clock of its own: the
@@ -61,8 +61,8 @@
 export const LTX_FPS = 24;
 
 /**
- * What the realtime tab offers, in one place: prod ltx-realtime v0.1.56's own
- * bounds (examples ltx-realtime/backend/app.py main: `CFG.clip_frames_bounds`
+ * What the realtime tab offers, in one place: ltx-realtime v0.1.56's own
+ * bounds (`clip_frames_bounds`
  * = (121, 121), `chunk_frames` 121, 960x544 at 24 fps). A 193-frame decode asks
  * the decode GPU for one 52.7 GB allocation and OOMs, so 121 is also the
  * longest clip. Every frame / chunk option the tab shows is derived from this:
@@ -75,7 +75,7 @@ export const LTX_REALTIME_LIMITS: Readonly<{
   width: number;
   height: number;
   fps: number;
-  /** Whether the pod accepts the control doc's `mode` (examples#2381, v0.1.57; v0.1.56
+  /** Whether the runtime accepts the control doc's `mode` (v0.1.57; v0.1.56
    * has none). While false the mode selector is hidden and nothing is sent. */
   acceptsMode: boolean;
 }> = {
@@ -95,11 +95,11 @@ export const LTX_CONTINUATION_MODES = ["clips", "loop", "rolling"] as const;
 export type LtxContinuationMode = (typeof LTX_CONTINUATION_MODES)[number];
 export const LTX_DEFAULT_MODE: LtxContinuationMode = "clips";
 
-/** The chunk length `rolling` starts at (8k + 1). The pod's bounds still apply, so it
+/** The chunk length `rolling` starts at (8k + 1). The runtime's bounds still apply, so it
  * runs at `minFrames` until they admit 65. */
 export const LTX_ROLLING_FRAMES = 65;
 
-/** The clip length a mode defaults to, inside the pod's bounds. */
+/** The clip length a mode defaults to, inside the runtime's bounds. */
 export const ltxModeFrames = (
   mode: LtxContinuationMode,
   limits: Pick<typeof LTX_REALTIME_LIMITS, "minFrames" | "maxFrames" | "defaultFrames"> = LTX_REALTIME_LIMITS,
@@ -109,13 +109,13 @@ export const ltxModeFrames = (
     : limits.defaultFrames;
 
 /** The control-doc keys a mode pick writes: `mode` and the mode's default `frames`, or nothing
- * while the pod does not accept `mode`. */
+ * while the runtime does not accept `mode`. */
 export const ltxModePatch = (
   mode: LtxContinuationMode,
   limits: typeof LTX_REALTIME_LIMITS = LTX_REALTIME_LIMITS,
 ): Record<string, unknown> => (limits.acceptsMode ? { mode, frames: ltxModeFrames(mode, limits) } : {});
 
-/** Whether a chunk length is inside what the pod serves. */
+/** Whether a chunk length is inside what the runtime serves. */
 export const ltxFramesInBounds = (frames: number): boolean =>
   frames >= LTX_REALTIME_LIMITS.minFrames && frames <= LTX_REALTIME_LIMITS.maxFrames;
 
@@ -132,7 +132,7 @@ export const LTX_WORDS_PER_SECOND = 2.4;
 export const LTX_WORDS_PER_CHUNK = 12;
 
 /** The clip lengths a SHOT may ask for (`frames`, 8k + 1): the ones `LTX_REALTIME_LIMITS` admits.
- * Today that is 121 alone (5.04 s). A small set, so no shot stalls a member on a new CUDA-graph shape. */
+ * Today that is 121 alone (5.04 s). A small set, so no shot stalls the runtime on a new CUDA-graph shape. */
 export const LTX_SHOT_FRAMES: readonly number[] = [65, 97, 121, 193, 241].filter(ltxFramesInBounds);
 
 /** The allowed clip length nearest `seconds`. */
@@ -262,7 +262,7 @@ export const takeCompleteLines = (buffer: string, delta: string): { lines: strin
 
 const parseShot = (body: string): LtxParsedLine => {
   const [offset = "", cameraPart = "", action = "", ...extras] = body.split("|").map((part) => squash(part));
-  // The @ is optional: a reply that drops it ("SHOT: 0s | ...", prod v0.1.66) still means a time, and refusing it lost the line's speech.
+  // The @ is optional: a reply that drops it ("SHOT: 0s | ...", ltx-realtime v0.1.66) still means a time, and refusing it lost the line's speech.
   const at = /^@?(\d+(?:\.\d+)?)s?(?:\s*\+\s*(\d+(?:\.\d+)?)s?)?$/.exec(offset);
   if (!at) return { ok: false, reason: "a SHOT must open with its offset, like @2.5s (or @2.5s+4s with a length)" };
   if (!action) return { ok: false, reason: "a SHOT needs @offset | camera | action" };
@@ -296,7 +296,7 @@ const parseShot = (body: string): LtxParsedLine => {
 
 /** One complete protocol line; null for a blank line. */
 export const parseDirectorLine = (line: string): LtxParsedLine | null => {
-  // "SUBJECT+ : ..." and "SHOT : ..." (prod v0.1.67) mean the same line: drop spaces inside the label.
+  // "SUBJECT+ : ..." and "SHOT : ..." (ltx-realtime v0.1.67) mean the same line: drop spaces inside the label.
   const text = line.trim().replace(/^([A-Z]+)\s*([+-]?)\s*:/, "$1$2:");
   if (!text) return null;
   if (text === "HOLD") return { ok: true, directive: { kind: "hold" } };
@@ -306,8 +306,8 @@ export const parseDirectorLine = (line: string): LtxParsedLine | null => {
   const field = FIELD_LABELS[label];
   if (!match || !field) return { ok: false, reason: `unknown directive "${text.slice(0, 40)}"` };
   // The state block shows an empty field as "(none)" (ltxStateBlock): a line restating it clears the field, it does not
-  // set the text "(none)" (prod main after #4638: an echoed "STYLE: (none)" was a new style, drawn from text). The echo
-  // also comes bare: "STYLE: none" (prod v0.1.69, p69t-look-1).
+  // set the text "(none)" (an echoed "STYLE: (none)" was a new style, drawn from text). The echo
+  // also comes bare: "STYLE: none" (ltx-realtime v0.1.69).
   const op = sign === "+" ? "append" : sign === "-" || /^\(?none\)?\.?$/i.test(rest.trim()) ? "clear" : "set";
   const value = op === "clear" ? "" : squash(rest);
   if (op !== "clear" && !value) return { ok: false, reason: `${label} needs a value (${label}-: clears it)` };
@@ -403,7 +403,7 @@ export const LTX_AVATAR_ANSWERING =
 
 /**
  * Who an avatar puts on screen before anything changes it (qwen-avatar's default appearance): the playground's Avatar
- * and Puppet presets, and the Orca call's avatar (factory orca/omp/extensions/urun-live vendors this file whole).
+ * and Puppet presets, and the call's avatar.
  */
 export const LTX_AVATAR_START: Omit<LtxScene, "say" | "sound"> = {
   style: "",
@@ -433,7 +433,7 @@ export const composeLtxPrompt = (scene: LtxScene, speaker: LtxSpeaker): { prompt
   const parts: LtxScene = { ...scene };
   // The speaking and silent tails (persona.py SPEECH_TAIL / SILENT_TAIL); a quote inside the line would end it early.
   // An avatar's silent clip also shuts its mouth: with the no-dialogue clause alone, a gesture like "nods, ready to
-  // explain" still spoke in 2 of 6 clips on prod v0.1.68; with the mouth closed, 0 of 12 (item 3839, same-lines A/B).
+  // explain" still spoke in 2 of 6 clips on ltx-realtime v0.1.68; with the mouth closed, 0 of 12 (same-lines A/B).
   const line = squash(scene.say).replace(/"/g, "'");
   const silent = "no one is speaking and there is no dialogue in this shot";
   const tail = !line
@@ -626,23 +626,23 @@ export class LtxDirector {
     if (this.speaker === "avatar" && d.kind === "field" && (STABLE as readonly string[]).includes(d.field)) {
       const field = d.field as (typeof STABLE)[number];
       if (field !== "camera" && this.looksOn) {
-        // A reply restating the state block's SUBJECT (or SCENE, STYLE) is not a new look (prod v0.1.65, "what is RSI?":
+        // A reply restating the state block's SUBJECT (or SCENE, STYLE) is not a new look (ltx-realtime v0.1.65, "what is RSI?":
         // three unasked transitions, each to a new still, a new face and a new room).
         const current = this.stable[field];
-        // A SUBJECT that only says what the avatar wears adds to the look (prod v0.1.68: "SUBJECT: wearing ..." was
+        // A SUBJECT that only says what the avatar wears adds to the look (ltx-realtime v0.1.68: "SUBJECT: wearing ..." was
         // refused as a new person, twice in one run, and no look happened).
         const op = field === "subject" && d.op === "set" && /^wearing\s/i.test(d.value.trim()) ? "append" : d.op;
         const next = applyField(current, op, d.value);
         const restated = op === "append" ? lookWords(current).includes(lookWords(d.value)) : lookWords(next) === lookWords(current);
         if (restated) return parsed;
-        // Any new look is taken (prod v1.5.49 / v0.1.68, item 3839: "become a rabbit" was refused). A new person, place or
+        // Any new look is taken (ltx-realtime v0.1.68: "become a rabbit" was refused). A new person, place or
         // style is drawn from its text: a carried transition's last frame would keep the old face and room.
         const newPerson = field === "subject" && !keepsPerson(this.person, next);
-        // A new person only when the user named them (prod v0.1.69, p69-look-3: asked for a beanie, the agent restated SUBJECT
+        // A new person only when the user named them (ltx-realtime v0.1.69: asked for a beanie, the agent restated SUBJECT
         // as "a friendly man", its own persona, and the woman became a man in a new room).
         if (newPerson && !this.named(next)) return { ok: false, reason: "the avatar stays the same person: the user did not name a new one" };
         if (newPerson) this.person = ltxAvatarPerson(next);
-        // A new style only when the user asked for one (prod v0.1.69, p69k-look-2 and p69-pup-1: "Hi, who are you?" drew
+        // A new style only when the user asked for one (ltx-realtime v0.1.69: "Hi, who are you?" drew
         // "STYLE: 35mm film, warm grade", the protocol's example, and the woman and room changed with nothing asked).
         if (field === "style" && next && !this.askedStyle(next)) return { ok: false, reason: "the style stays: the user did not ask for one" };
         this.stable = { ...this.stable, [field]: next };
@@ -706,10 +706,10 @@ export class LtxDirector {
    * like a shot. Without one an avatar's turn waits for the reply's first SHOT,
    * SAY or HOLD line when the runtime reruns the clip in flight: a turn written
    * on its ACTION line alone ran a clip with no line, and LTX spoke in it anyway
-   * (prod v0.1.68, item 3839: "nods, ready to explain" said "On that one sea, we
+   * (ltx-realtime v0.1.68: "nods, ready to explain" said "On that one sea, we
    * have"). A runtime that lets the clip in flight finish gets the turn at once:
    * held, it missed the next clip's start in 4 of 8 turns and waited a whole
-   * clip (prod v0.1.69, reply frame p50 7.4-7.8 s to 9.8-10.1 s), and the
+   * clip (ltx-realtime v0.1.69, reply frame p50 7.4-7.8 s to 9.8-10.1 s), and the
    * line-less clip keeps its mouth closed (`composeLtxPrompt`).
    */
   beginTurn(action?: string): void {
@@ -726,7 +726,7 @@ export class LtxDirector {
    * turn was written at; a clip that finished first moves the reply on by the
    * difference. Writes from here on land at the next chunk again, and the
    * caller writes that chunk now: left alone, it ran the turn's controls again
-   * and said the reply's first line twice (prod v0.1.68, item 3839). Returns
+   * and said the reply's first line twice (ltx-realtime v0.1.68). Returns
    * whether a turn was waiting to be taken.
    */
   turnTaken(chunk: number): boolean {
@@ -756,7 +756,7 @@ export class LtxDirector {
   /**
    * The status of `chunk` echoes the `to_ref` its clip ran. A transition whose write missed that clip (the runtime took
    * its controls first) runs on the next one, to the same still: moving `ref` to a still that was never made has the
-   * runtime draw it from text, a new face and room (prod v0.1.69 p68g-look-3, v0.1.68 p68e-look-2).
+   * runtime draw it from text, a new face and room (ltx-realtime v0.1.68 and v0.1.69).
    */
   landed(chunk: number, toRef: string | null): void {
     const t = this.transition;
@@ -783,7 +783,7 @@ export class LtxDirector {
     const speaking =
       this.caps.continuation && onScreen !== "" && saidFrom !== null && landing - saidFrom < this.slices(onScreen).length;
     // A reply's lines run back to back: once the line on screen is said, its next line plays now, not at its @time.
-    // Waiting ran a clip of the last shot's gesture with no line between every two (item 3839).
+    // Waiting ran a clip of the last shot's gesture with no line between every two.
     const said = this.caps.continuation && !speaking && onScreen !== "" && saidFrom !== null;
     const ready = due.length > 0 || !said ? due : this.pending.slice(0, this.pending.findIndex((p) => p.shot.say) + 1);
     const last = speaking ? undefined : (ready.find((p) => p.shot.say) ?? ready[ready.length - 1]);
@@ -823,7 +823,7 @@ export class LtxDirector {
     const scene: LtxScene = {
       ...this.stable,
       camera: this.volatile.camera || this.stable.camera,
-      // A carried look's transition ends wearing the new look (prod v0.1.68: the glasses went on mid-clip and were
+      // A carried look's transition ends wearing the new look (ltx-realtime v0.1.68: the glasses went on mid-clip and were
       // gone by its last frame, the new still, in 2 of 3 runs).
       action:
         this.lookEnd && !this.pendingRedraw && (this.pendingLook || (this.transition?.landing === landing && !this.transition.redraw))
@@ -838,7 +838,7 @@ export class LtxDirector {
     const inTransition = t !== null && t.landing === landing;
     // A look change, and the clip after its transition, write even when the prompt is unchanged; so does a turn's
     // first shot, or the turn stays pending: a new reply opening on the line on screen wrote nothing, and the runtime
-    // said that line in three clips running (prod v0.1.68, item 3839).
+    // said that line in three clips running (ltx-realtime v0.1.68).
     const lookWrite = look || (t !== null && !inTransition);
     if (!lookWrite && !(this.pendingTurn && last)) {
       if (this.lastWritten?.prompt === prompt && !this.pendingCutVerb && framesOut === null) return null;

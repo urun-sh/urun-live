@@ -1,22 +1,14 @@
 /**
- * uRun credentials and endpoint. The API key comes from the Orca surface's key file when it exists,
- * else `URUN_API_KEY`, else the key file the `/urun-live key` command writes (user-only, mode 0600)
- * under the agent directory.
+ * uRun credentials and endpoint. The API key comes from `URUN_API_KEY`, else the key file the
+ * `/urun-live key` command writes (user-only, mode 0600) under the agent directory.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-/**
- * Inference gateway that routes `GET /v1/live/sessions` (k8s-manifests#14305). Neither
- * `hub.lax.prod.cloud.urun.sh` nor `api.urun.sh` is the default; override with `URUN_BASE_URL`
- * (or `baseUrl` in the key file).
- */
+/** Inference gateway that serves `GET /v1/live/sessions`; override with `URUN_BASE_URL` (or `baseUrl` in the key file). */
 export const DEFAULT_BASE_URL = "https://inference.urun.sh";
 export const KEY_FILE_NAME = "urun-live.json";
-/** The Orca surface's prod key (a bare key from the orca/urun-api-key secret). It wins over the env,
- *  which can hold the pod's dev key (401) until the container restarts. */
-export const ORCA_KEY_FILE = "/etc/orca/urun-api-key/api_key";
 
 export interface KeyFile {
 	apiKey?: string;
@@ -29,7 +21,7 @@ export interface UrunCredentials {
 	apiKey: string;
 	/** Origin the live surface hangs off, e.g. `https://inference.urun.sh` (no `/v1`). */
 	baseUrl: string;
-	source: "orca" | "env" | "file";
+	source: "env" | "file";
 }
 
 /** Directory holding the key file: omp's agent dir (`~/.omp/agent`), else Pi's (`~/.pi/agent`). */
@@ -106,22 +98,12 @@ export function liveWebSocketUrl(baseUrl: string): string {
 	return url.toString();
 }
 
-function readOrcaKey(): string | undefined {
-	try {
-		return fs.readFileSync(ORCA_KEY_FILE, "utf8").trim() || undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-/** Resolves the API key (Orca's key file, then env, then the key file) and endpoint; `undefined`
- *  when no key is set. */
+/** Resolves the API key (env, then the key file) and endpoint; `undefined` when no key is set. */
 export function resolveCredentials(hostAgentDir?: string): UrunCredentials | undefined {
 	const file = readKeyFile(keyFilePath(hostAgentDir));
-	const orcaKey = readOrcaKey();
 	const envKey = process.env.URUN_API_KEY?.trim();
-	const apiKey = orcaKey || envKey || file.apiKey;
+	const apiKey = envKey || file.apiKey;
 	if (!apiKey) return undefined;
 	const baseUrl = normalizeBaseUrl(process.env.URUN_BASE_URL?.trim() || file.baseUrl || DEFAULT_BASE_URL);
-	return { apiKey, baseUrl, source: orcaKey ? "orca" : envKey ? "env" : "file" };
+	return { apiKey, baseUrl, source: envKey ? "env" : "file" };
 }
