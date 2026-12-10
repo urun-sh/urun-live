@@ -4,17 +4,25 @@
 // the one speaking; a `voice` pick is acked by the next `voices`. A bot that never sends `voices`
 // has no voice choice.
 //
-// Every media stream rides one WebRTC peer: the host sends `{type: "rtc.offer", sdp, iceServers,
-// camera}` and this page answers with `rtc.answer`. The bot's voice (Opus), its avatar (H.264) and
-// the mic ride it, and captions come on its "captions" data channel (or the socket when that
-// channel is full). `camera` is the mid of a transceiver the page sends its camera on (for the bot
-// to look at); with the camera off it sends nothing. `iceServers` carries the host's TURN relay, so the
-// peer connects from any network. A peer that does not connect within RTC_CONNECT_MS ends the call.
-// One whose path drops later keeps the socket and asks the host for an ICE restart (`rtc.restart`, which
+// Rooms first: the bot's voice, the mic and its shared screen run through the voice session's own
+// room, and its avatar through the avatar's room (below). The host still offers one WebRTC peer
+// for every stream, `{type: "rtc.offer", sdp, iceServers, camera}`, and the page holds that offer,
+// answering it with `rtc.answer` only as the fallback: when a stream the bot sends does not run
+// direct within DIRECT_JOIN_MS of when it should (DIRECT_LOST_MS once it ran direct), or when the
+// caller takes the shared screen, whose control frames ride only the peer. A peer once answered
+// stays, and the hang-up report names why it was (`fallback`). While no peer runs, the camera goes
+// to the bot as `camera {mime, data}` JPEG stills on the socket (cameraStills.ts).
+//
+// On the peer, the bot's voice (Opus), its avatar (H.264) and the mic ride it, and captions come on
+// its "captions" data channel (or the socket when that channel is full). `camera` is the mid of a
+// transceiver the page sends its camera on (for the bot to look at); with the camera off it sends
+// nothing. `iceServers` carries the host's TURN relay, so the peer connects from any network. A
+// peer that does not connect within RTC_CONNECT_MS ends the call.
+// A peer whose path drops later keeps the socket and asks the host for an ICE restart (`rtc.restart`, which
 // the host answers with an `rtc.offer` carrying `restart: true`, then its new TURN relays as
 // `{type: "rtc.candidate", candidate}`), every RTC_RESTART_MS, and ends the call only after
 // RTC_RECOVER_MS without media. Ending the call, the page sends `{type: "rtc.report", reason,
-// stats}`, a getStats summary that the host logs.
+// stats}`, a getStats summary of the peer (when it has one) and `fallback`, that the host logs.
 //
 // Screen share: the start frame says `screen: true`, so the host adds a second video track to its offer
 // whose stream id is "screen" (the bot's browser or desktop); it comes up as `screen-stream`, not
@@ -24,7 +32,8 @@
 // answers with `control {human, source?}`. While the caller has it, `input` frames drive it: points
 // are fractions of the shared video frame, keys are KeyboardEvent key/code with modifier bits
 // Alt 1, Ctrl 2, Meta 4, Shift 8; `browse` is the browser toolbar: `go` with the address bar's text,
-// `back`, `forward`, `reload`. Both ride only the peer's "control" data channel.
+// `back`, `forward`, `reload`. Both ride only the peer's "control" data channel, so taking the screen
+// answers the peer if the page has not yet.
 //
 // Avatar direct: a bot on participant tokens also sends `avatar {url, token, gen, room, expiresAt}`
 // and `avatar-voice {on}`; the page then plays the avatar from its own room (avatarRoom.ts) instead of
@@ -47,6 +56,7 @@
 // `create-refused`.
 
 import { type AvatarRoom, joinAvatarRoom, roomGrantOf } from "./avatarRoom";
+import { cameraStills } from "./cameraStills";
 import {
   type CreateAspect,
   type CreateEditOp,
@@ -71,14 +81,24 @@ const RTC_DISCONNECTED_MS = 2000;
 const RTC_RESTART_MS = 10_000;
 /** Past this without media the call ends, though the socket still holds. */
 const RTC_RECOVER_MS = 30_000;
+/** Covers a cold room join: the grant after `ready`, the leg, the mic and the bot's answer. */
+const DIRECT_JOIN_MS = 10_000;
+/** A leg that ran direct and dropped gets this long to come back before the peer takes over. */
+const DIRECT_LOST_MS = 3000;
 /** The host takes no trickled candidates: the answer waits this long at most for the page's own. */
 const RTC_GATHER_MS = 2000;
 /** A report that cannot be read this fast is not worth holding the hang-up for. */
 const RTC_REPORT_MS = 1000;
+
+/** Streams of the bot's the page plays from a room, each answering the peer when it does not. */
+type DirectKind = "voice" | "avatar" | "screen";
+
 /** The bot cuts a longer message; the page cuts it first, so what it shows is what was sent. */
 export const CHAT_MAX_CHARS = 4000;
 /** The host passes the bot no larger frame from the page. */
-const CHAT_MAX_FRAME_BYTES = 16 * 1024;
+const PAGE_FRAME_MAX_BYTES = 16 * 1024;
+/** A camera still's frame around its data. */
+const CAMERA_FRAME_OVERHEAD = 64;
 const SPEAKING_POLL_MS = 150;
 /** Mean power of received audio (audioLevel² ≈ 0.02²) above which the bot is speaking. */
 const SPEAKING_POWER = 0.0004;
@@ -247,6 +267,21 @@ export function startCall(options: CallHostOptions): HostCall {
   let peerScreen: MediaStream | null = null;
   /** The mic and the session's voice run through the room: the peer carries neither. */
   let voiceDirect = false;
+  /** The bot's last `session-voice` for the joined room; null before its first. */
+  let sessionVoice: boolean | null = null;
+  /** The bot's shared screen is on (its `screen` frames). */
+  let screenOn = false;
+  /** The host's offer, held until the page needs the peer. */
+  let heldOffer: { sdp: string; iceServers: RTCIceServer[] } | null = null;
+  /** Why the page answers the peer; null while the rooms carry everything. */
+  let fallback: string | null = null;
+  /** Streams of the bot's that should run direct and do not yet, each with the deadline that answers the peer. */
+  const directWaits = new Map<DirectKind, ReturnType<typeof setTimeout>>();
+  /** The caller's `control` ask, held until the peer's control channel opens. */
+  let pendingControl: object | null = null;
+  let stopStills: (() => void) | null = null;
+  /** The peer's audio receiver, for the speaking level. */
+  let peerAudio: RTCRtpReceiver | null = null;
   let chatCount = 0;
   /** Create mode's last workspace (a clip the next one sends without a thumb keeps this one's). */
   let timeline: CreateTimeline | null = null;
@@ -262,15 +297,63 @@ export function startCall(options: CallHostOptions): HostCall {
     if (controlChannel?.readyState === "open") controlChannel.send(JSON.stringify(frame));
   }
 
+  /** `kind` should run direct: unless it does within `ms`, the peer takes over. */
+  function awaitDirect(kind: DirectKind, ms: number) {
+    if (fallback !== null || ended || directWaits.has(kind)) return;
+    directWaits.set(kind, setTimeout(() => usePeer(`${kind} not direct`), ms));
+  }
+
+  /** `kind` runs direct, or the bot no longer sends it. */
+  function stopWaiting(kind: DirectKind) {
+    clearTimeout(directWaits.get(kind));
+    directWaits.delete(kind);
+  }
+
+  /** The fallback: answer the host's peer now, or as soon as its offer comes. */
+  function usePeer(reason: string) {
+    if (fallback !== null || ended) return;
+    fallback = reason;
+    directWaits.forEach((timer) => clearTimeout(timer));
+    directWaits.clear();
+    // The peer carries the camera from here.
+    stopStills?.();
+    stopStills = null;
+    syncSessionVoice();
+    answerHeldOffer();
+  }
+
+  function answerHeldOffer() {
+    const offer = heldOffer;
+    if (!offer || fallback === null) return;
+    heldOffer = null;
+    void answerRtc(offer.sdp, offer.iceServers).catch(() => end("Could not answer the call's media offer."));
+  }
+
+  /** The room's voice plays as the bot says; before its first answer, only while no peer could carry it. */
+  function syncSessionVoice() {
+    sessionRoom?.setVoice(sessionVoice ?? fallback === null);
+  }
+
+  /** Without the peer, the camera goes to the bot as stills on the socket. */
+  function startStills() {
+    if (!camera || stopStills || fallback !== null) return;
+    stopStills = cameraStills(camera, PAGE_FRAME_MAX_BYTES - CAMERA_FRAME_OVERHEAD, (data) =>
+      send({ type: "camera", mime: "image/jpeg", data }),
+    );
+  }
+
   function stopCamera() {
     camera?.getTracks().forEach((track) => track.stop());
     camera = null;
+    stopStills?.();
+    stopStills = null;
     attachCamera();
   }
 
   function leaveAvatar() {
     avatar?.leave();
     avatar = null;
+    stopWaiting("avatar");
   }
 
   /** An `avatar` frame: join its room, or hand the joined room its fresh token. */
@@ -285,15 +368,22 @@ export function startCall(options: CallHostOptions): HostCall {
         if (avatar !== room) return;
         avatarDirect = on;
         send({ type: "avatar-direct", room: next.room, on });
+        if (on) stopWaiting("avatar");
+        else awaitDirect("avatar", DIRECT_LOST_MS);
       },
       onAudioBlocked: () => onNotice({ type: "audio-blocked" }),
     });
     avatar = room;
+    awaitDirect("avatar", DIRECT_JOIN_MS);
+    watchLevels();
   }
 
   function leaveSessionRoom() {
     sessionRoom?.leave();
     sessionRoom = null;
+    sessionVoice = null;
+    stopWaiting("voice");
+    stopWaiting("screen");
   }
 
   /** A `room` frame: join its room for the bot's screen and voice, or hand the joined room its fresh token. */
@@ -308,6 +398,8 @@ export function startCall(options: CallHostOptions): HostCall {
         if (sessionRoom !== room) return;
         screenDirect = on;
         send({ type: "screen-direct", room: next.room, on });
+        if (on) stopWaiting("screen");
+        else if (screenOn) awaitDirect("screen", DIRECT_LOST_MS);
         // The bridge carries the screen again: show the peer's while it flows.
         if (!on) onNotice({ type: "screen-stream", stream: peerScreen });
       },
@@ -316,11 +408,19 @@ export function startCall(options: CallHostOptions): HostCall {
         voiceDirect = on && sessionRoom === room;
         attachMic();
         send({ type: "voice-direct", room: next.room, on });
+        if (sessionRoom !== room) return;
+        // The bot answers each `on` anew.
+        sessionVoice = null;
+        if (on) syncSessionVoice();
+        else awaitDirect("voice", DIRECT_LOST_MS);
       },
       onAudioBlocked: () => onNotice({ type: "audio-blocked" }),
     });
     sessionRoom = room;
     room.setMic(stream?.getAudioTracks()[0] ?? null);
+    awaitDirect("voice", DIRECT_JOIN_MS);
+    if (screenOn && !screenDirect) awaitDirect("screen", DIRECT_JOIN_MS);
+    watchLevels();
   }
 
   function end(reason: string) {
@@ -332,6 +432,8 @@ export function startCall(options: CallHostOptions): HostCall {
       pc?.close();
     });
     clearTimeout(restartTimer);
+    directWaits.forEach((timer) => clearTimeout(timer));
+    directWaits.clear();
     stream?.getTracks().forEach((track) => track.stop());
     stopCamera();
     peer = null;
@@ -344,7 +446,8 @@ export function startCall(options: CallHostOptions): HostCall {
     onNotice({ type: "ended", reason });
   }
 
-  /** Tells the host why the page ends the call and what its media looked like, for the host's log. */
+  /** Tells the host why the page ends the call, what its media looked like and why it answered the
+   *  peer (`fallback`, null when the rooms carried everything), for the host's log. */
   async function reportEnd(pc: RTCPeerConnection | null, reason: string) {
     if (socket.readyState !== WebSocket.OPEN) return;
     const stats = pc
@@ -353,7 +456,7 @@ export function startCall(options: CallHostOptions): HostCall {
           new Promise<null>((resolve) => setTimeout(() => resolve(null), RTC_REPORT_MS)),
         ]).catch(() => null)
       : null;
-    send({ type: "rtc.report", reason, stats });
+    send({ type: "rtc.report", reason, stats: { ...stats, fallback } });
   }
 
   /** The path the media took and what each stream lost, from the peer's getStats. */
@@ -440,21 +543,23 @@ export function startCall(options: CallHostOptions): HostCall {
       .catch(() => undefined);
   }
 
-  /** Speaking, for the avatar ring, from the received audio's power (and the avatar room's voice). */
-  function watchLevel(receiver: RTCRtpReceiver) {
+  /** Speaking, for the avatar ring, from the power of every voice the page plays: the peer's, the
+   *  avatar room's and the session room's. Starts with the first of them. */
+  function watchLevels() {
+    if (levelTimer !== undefined || ended) return;
     let energy = 0;
     let duration = 0;
     levelTimer = setInterval(() => {
-      void receiver.getStats().then((stats) =>
+      const rooms = Math.max(avatar?.power() ?? 0, sessionRoom?.power() ?? 0);
+      if (!peerAudio) return setSpeaking(rooms > SPEAKING_POWER);
+      void peerAudio.getStats().then((stats) =>
         stats.forEach((report: RTCInboundRtpStreamStats) => {
           if (report.type !== "inbound-rtp" || report.totalSamplesDuration === undefined) return;
           const total = report.totalAudioEnergy ?? 0;
           const power = (total - energy) / (report.totalSamplesDuration - duration);
           energy = total;
           duration = report.totalSamplesDuration;
-          if (Number.isFinite(power)) {
-            setSpeaking(Math.max(power, avatar?.power() ?? 0, sessionRoom?.power() ?? 0) > SPEAKING_POWER);
-          }
+          if (Number.isFinite(power)) setSpeaking(Math.max(power, rooms) > SPEAKING_POWER);
         }),
       );
     }, SPEAKING_POLL_MS);
@@ -470,7 +575,8 @@ export function startCall(options: CallHostOptions): HostCall {
         remoteAudio = new Audio();
         remoteAudio.srcObject = media;
         remoteAudio.play().catch(() => onNotice({ type: "audio-blocked" }));
-        watchLevel(receiver);
+        peerAudio = receiver;
+        watchLevels();
         return;
       }
       if (streams[0]?.id === "screen") {
@@ -494,7 +600,16 @@ export function startCall(options: CallHostOptions): HostCall {
     };
     pc.ondatachannel = ({ channel }) => {
       if (channel.label === "captions") channel.onmessage = (event) => onText(String(event.data));
-      else if (channel.label === "control") controlChannel = channel;
+      else if (channel.label === "control") {
+        controlChannel = channel;
+        // The caller's take of the screen, from before the channel opened.
+        const flush = () => {
+          if (pendingControl) sendControl(pendingControl);
+          pendingControl = null;
+        };
+        if (channel.readyState === "open") flush();
+        else channel.addEventListener("open", flush, { once: true });
+      }
     };
     let connectedOnce = false;
     pc.onconnectionstatechange = () => {
@@ -562,6 +677,7 @@ export function startCall(options: CallHostOptions): HostCall {
     }
     camera = media;
     attachCamera();
+    startStills();
     return media;
   }
 
@@ -595,9 +711,9 @@ export function startCall(options: CallHostOptions): HostCall {
           return;
         }
         cameraMid = typeof frame.camera === "string" ? frame.camera : null;
-        return void answerRtc(frame.sdp, iceServersOf(frame.iceServers)).catch(() =>
-          end("Could not answer the call's media offer."),
-        );
+        // Held for the fallback; answered at once when the page already needs it.
+        heldOffer = { sdp: frame.sdp, iceServers: iceServersOf(frame.iceServers) };
+        return answerHeldOffer();
       case "rtc.candidate":
         if (peer && frame.candidate && typeof frame.candidate === "object") {
           void peer.addIceCandidate(frame.candidate as RTCIceCandidateInit).catch(() => undefined);
@@ -606,6 +722,8 @@ export function startCall(options: CallHostOptions): HostCall {
       case "ended":
         return end(typeof frame.reason === "string" && frame.reason ? frame.reason : "Call ended.");
       case "ready":
+        // The session is up: its voice should run direct soon (the bot's answer to voice-direct).
+        if (!voiceDirect || sessionVoice === null) awaitDirect("voice", DIRECT_JOIN_MS);
         return onNotice({ type: "ready", sessionId: frame.sessionId as string | undefined });
       case "status":
         return onNotice({ type: "status", text: String(frame.text ?? "") });
@@ -613,6 +731,9 @@ export function startCall(options: CallHostOptions): HostCall {
         if (frame.who !== "you" && frame.who !== "bot") return;
         return onNotice({ type: "transcript", who: frame.who, text: String(frame.text ?? "") });
       case "screen":
+        screenOn = frame.on === true;
+        if (!screenOn) stopWaiting("screen");
+        else if (!screenDirect) awaitDirect("screen", DIRECT_JOIN_MS);
         return onNotice({
           type: "screen",
           on: frame.on === true,
@@ -658,8 +779,11 @@ export function startCall(options: CallHostOptions): HostCall {
         if (typeof frame.on === "boolean") avatar?.setVoice(frame.on);
         return;
       case "session-voice":
-        if (typeof frame.on === "boolean") sessionRoom?.setVoice(frame.on);
-        return;
+        if (typeof frame.on !== "boolean") return;
+        sessionVoice = frame.on;
+        // The bot's answer to voice-direct: the room carries the voice.
+        if (voiceDirect) stopWaiting("voice");
+        return syncSessionVoice();
       case "voices": {
         if (!Array.isArray(frame.voices) || typeof frame.voice !== "string") return;
         const voices: CallVoice[] = [];
@@ -755,7 +879,11 @@ export function startCall(options: CallHostOptions): HostCall {
       send({ type: "share", target, on });
     },
     setControl(human: boolean) {
-      sendControl({ type: "control", human });
+      const frame = { type: "control", human };
+      if (controlChannel?.readyState === "open") return sendControl(frame);
+      // Control frames ride only the peer: taking the screen answers it.
+      pendingControl = human ? frame : null;
+      if (human) usePeer("control");
     },
     sendInput(input: HostInput) {
       sendControl({ type: "input", ...input });
@@ -785,7 +913,7 @@ export function startCall(options: CallHostOptions): HostCall {
       if (socket.readyState !== WebSocket.OPEN) return null;
       const id = `chat-${chatCount + 1}`;
       const frame = JSON.stringify({ type: "chat", id, text: text.slice(0, CHAT_MAX_CHARS) });
-      if (new TextEncoder().encode(frame).length > CHAT_MAX_FRAME_BYTES) return null;
+      if (new TextEncoder().encode(frame).length > PAGE_FRAME_MAX_BYTES) return null;
       chatCount += 1;
       socket.send(frame);
       return id;
