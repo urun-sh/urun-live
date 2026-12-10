@@ -7,14 +7,13 @@
  *     score finds its first frame within CUT_SEARCH_MS of the shot's `streaming` status. With no cut
  *     there (the stream was idle, or the scenes look alike) it is the first frame after a gap, else
  *     the keyframe nearest the status plus FALLBACK_LAG_MS (frames trail the status by 0.7-1.1 s).
- *   - end: the generator's shot length in frames later (a gap of lost frames counts as the frames it
- *     held; see frameSlots), or the next scene cut if that comes first (the runtime starts the next
- *     shot as soon as it is denoised, which can cut this one short). Frames, not arrival time: the
- *     stream arrives in bursts after a stall, so a span of arrival time can hold a few frames more.
+ *   - end: the shot's frame count (121) later, or the next scene cut if that comes first (the runtime
+ *     starts the next shot as soon as it is denoised, which can cut this one short).
  *
- * Frames lost on the way (the tap drops a frame it cannot reassemble, most around a cut's large
- * keyframe) leave gaps in arrival time; the clip holds the frame before a gap for its length, so the
- * clip runs as long as the shot played and its audio stays in sync. ffmpeg re-encodes the span from
+ * Arrival times only find the start. The span itself is counted in frames and the audio in samples
+ * from the start: the stream arrives unevenly (bursts faster than 24 fps, stalls of seconds), so a
+ * span of arrival time holds too many frames or too few. A frame the tap lost on the way is just
+ * missing; the clip is the frames received, each one output frame. ffmpeg re-encodes the span from
  * the keyframe before the start with its audio into an mp4 with a keyframe every second, so the page
  * and the export can seek it.
  */
@@ -105,31 +104,8 @@ export function shotSpan(
 	}
 	// The next shot's cut ends this one; one within the first half second is the same cut seen twice.
 	const next = cuts.map(offset => from + offset).find(i => i > start + fps / 2);
-	const shotFrames = Math.round((shotMs * fps) / 1000);
-	let end = start + 1;
-	let slot = 0;
-	while (end < frames.length && end !== next) {
-		slot += slotStep(frames[end].t - frames[end - 1].t, fps);
-		if (slot >= shotFrames) break;
-		end++;
-	}
+	const end = Math.min(start + Math.round((shotMs * fps) / 1000), next ?? frames.length, frames.length);
 	return { start, end };
-}
-
-/**
- * Output frame slots from one frame to the next: one, or more across an arrival gap of frames lost on
- * the way. Jitter under a frame and a half is not a gap.
- */
-function slotStep(gapMs: number, fps: number): number {
-	const frameMs = 1000 / fps;
-	return gapMs > frameMs * 1.5 ? Math.round(gapMs / frameMs) : 1;
-}
-
-/** The output frame slot (at `fps`) of each frame from `start` to `end` (slotStep after the one before). */
-export function frameSlots(frames: readonly { t: number }[], start: number, end: number, fps: number): number[] {
-	const slots = [0];
-	for (let i = start + 1; i < end; i++) slots.push(slots[slots.length - 1] + slotStep(frames[i].t - frames[i - 1].t, fps));
-	return slots;
 }
 
 export class ShotRecorder {
@@ -185,11 +161,12 @@ export class ShotRecorder {
 			let key = span.start;
 			while (key > 0 && !frames[key].key) key--;
 			if (!frames[key].key) throw new Error("no keyframe before the shot");
-			const slots = frameSlots(frames, span.start, span.end, this.#options.fps);
-			const seconds = (slots[slots.length - 1] + 1) / this.#options.fps;
+			const count = span.end - span.start;
+			const seconds = count / this.#options.fps;
+			// The shot's audio is the PCM from its first frame on, as many samples as its frames last.
 			const t0 = frames[span.start].t;
-			const audio = Buffer.concat(this.#pcm.filter(p => p.t >= t0 && p.t < t0 + seconds * 1000).map(p => p.pcm));
-			await this.#mux(id, frames.slice(key, span.end), span.start - key, slots, audio);
+			const audio = Buffer.concat(this.#pcm.filter(p => p.t >= t0).map(p => p.pcm)).subarray(0, Math.round(seconds * this.#options.sampleRate) * 2);
+			await this.#mux(id, frames.slice(key, span.end), span.start - key, audio);
 			if (!this.#stopped) this.#options.onReady(id, seconds);
 		} catch (error) {
 			if (!this.#stopped) this.#options.onFailed(id, error instanceof Error ? error.message : String(error));
@@ -227,8 +204,8 @@ export class ShotRecorder {
 		return [...out.matchAll(/\bpts_time:([\d.]+)/g)].map(m => Math.round(Number(m[1]) * this.#options.fps));
 	}
 
-	/** Muxes `frames` minus the first `skip` (decoded only to reach the shot's first frame), each at its slot. */
-	async #mux(id: string, frames: Frame[], skip: number, slots: number[], audio: Buffer): Promise<void> {
+	/** Muxes `frames` minus the first `skip` (decoded only to reach the shot's first frame), one output frame each. */
+	async #mux(id: string, frames: Frame[], skip: number, audio: Buffer): Promise<void> {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "urun-create-"));
 		try {
 			const pcm = path.join(dir, "audio.pcm");
@@ -237,13 +214,7 @@ export class ShotRecorder {
 			const tmp = `${file}.tmp.mp4`;
 			const fps = String(this.#options.fps);
 			const count = frames.length - skip;
-			const seconds = (slots[count - 1] + 1) / this.#options.fps;
-			// Frame N's slot as an expression: N plus the frames lost before it; fps then holds a frame over its gap.
-			let slot = "N";
-			for (let i = 1; i < count; i++) {
-				const lost = slots[i] - slots[i - 1] - 1;
-				if (lost) slot += `+gte(N,${i})*${lost}`;
-			}
+			const seconds = count / this.#options.fps;
 			const rate = String(this.#options.sampleRate);
 			// Every clip carries an audio track (silence when the generator sent none), so clips concatenate.
 			const audioIn = audio.length ? ["-f", "s16le", "-ar", rate, "-ac", "1", "-i", pcm] : ["-f", "lavfi", "-i", `anullsrc=r=${rate}:cl=mono`];
@@ -253,7 +224,7 @@ export class ShotRecorder {
 					"-hide_banner", "-loglevel", "error", "-y",
 					"-f", "h264", "-i", "pipe:0",
 					...audioIn,
-					"-vf", `trim=start_frame=${skip}:end_frame=${skip + count},setpts='(${slot})/(${fps}*TB)',fps=${fps}`,
+					"-vf", `trim=start_frame=${skip}:end_frame=${skip + count},setpts='N/(${fps}*TB)',fps=${fps}`,
 					"-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", fps, "-pix_fmt", "yuv420p",
 					"-af", "apad", "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
 					"-t", seconds.toFixed(3), "-movflags", "+faststart", tmp,
