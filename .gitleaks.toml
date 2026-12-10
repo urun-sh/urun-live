@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+# page/dist bundles mediasoup-client, whose FakeHandler carries fixed placeholder ICE parameters.
+[[allowlists]]
+description = "mediasoup-client FakeHandler placeholder ICE password"
+paths = ['''^page/dist/call\.js$''']
+regexes = ['''^yku5ej8nvfaor28lvtrabcx0wkrpkztz$''']
+condition = "AND"
