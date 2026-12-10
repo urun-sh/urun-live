@@ -28,8 +28,8 @@ export type AvatarRoom = {
   leave(): void;
 };
 
-/** Parses an `avatar` frame; null when malformed. */
-export function avatarGrantOf(frame: Record<string, unknown>): SfuRoomGrant | null {
+/** Parses an `avatar` or `room` frame (`{url, token, gen, room}`); null when malformed. */
+export function roomGrantOf(frame: Record<string, unknown>): SfuRoomGrant | null {
   const { url, token, gen, room } = frame;
   if (typeof url !== "string" || !url || typeof token !== "string" || !token) return null;
   if (typeof gen !== "number" || !Number.isInteger(gen) || gen < 0) return null;
