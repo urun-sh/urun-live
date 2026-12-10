@@ -7,8 +7,11 @@ import { type CreateTimeline, programSpans, seekProgram } from "./createTimeline
 /** What the monitor plays: the program from `at` seconds, or one export. */
 export type MonitorSource = { kind: "program"; at: number } | { kind: "export"; id: string };
 
-/** A clip's out point counts as reached this close to it: `timeupdate` fires every 250 ms at most. */
-const OUT_SLACK_S = 0.05;
+/**
+ * A clip's out point counts as reached this close to it. Playback is checked every animation frame,
+ * since `timeupdate` comes only every 250 ms and would play that much of a trimmed tail.
+ */
+const OUT_SLACK_S = 0.02;
 
 function clock(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
@@ -56,6 +59,22 @@ export function ProgramMonitor(props: {
     if (playing) void element.play().catch(() => setPlaying(false));
     else element.pause();
   }, [playing, src]);
+
+  useEffect(() => {
+    if (!playing || !src || !span) return;
+    let frame = 0;
+    const check = () => {
+      const element = video.current;
+      const settled = element && !element.seeking && element.readyState >= 1;
+      if (settled && element.currentTime >= span.clip.out - OUT_SLACK_S) {
+        element.pause();
+        return advance();
+      }
+      frame = requestAnimationFrame(check);
+    };
+    frame = requestAnimationFrame(check);
+    return () => cancelAnimationFrame(frame);
+  }, [playing, src, span, index]);
 
   function seek(to: number) {
     const next = seekProgram(spans, to);
