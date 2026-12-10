@@ -89,7 +89,7 @@ urun-live connects your session to uRun's realtime voice agent. The voice agent 
 
 Other extensions can claim spoken requests before they reach the coding agent, for example to route them to a teammate. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-The call page lives in [`page/`](page): React components for a web call through a call host. The host bridges the call over one WebSocket, `/voice/call`, and a single WebRTC peer, and the page plays the avatar from its own realtime video room. Use it by importing `CallRoom` and `@urun-sh/urun-live-page/call.css`.
+The call page lives in [`page/`](page): React components for a web call through a call host. The host bridges the call over one WebSocket, `/voice/call`, and a single WebRTC peer, and the page plays the avatar from its own realtime video room. An app installs this repo at a commit (`github:urun-sh/urun-live#<sha>`), imports `CallRoom` from `@urun-sh/urun-live/page/src` and the styles from `@urun-sh/urun-live/page/src/call.css`, and transpiles `@urun-sh/urun-live`, which ships TypeScript sources. It brings its own `react` and `@urun-sh/openai`.
 
 ## Learn more
 

@@ -12,5 +12,13 @@
 	},
 	"pi": {
 		"extensions": ["./src/index.ts"]
+	},
+	"peerDependencies": {
+		"@urun-sh/openai": "^0.6.84",
+		"react": "^19.2.0"
+	},
+	"peerDependenciesMeta": {
+		"@urun-sh/openai": { "optional": true },
+		"react": { "optional": true }
 	}
 }
