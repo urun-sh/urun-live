@@ -6,15 +6,17 @@ Notes for contributors. Each source file opens with a comment that explains it i
 
 | Path | Role |
 | --- | --- |
-| `src/index.ts` | Entry point: the `/urun-live` command, the shortcut, and the `set_screen_share` and `create_*` tools |
+| `src/index.ts` | Entry point: the `/urun-live` command, the shortcut, and the `set_screen_share`, `post_call_chat`, `ask_caller_to_take_over` and `create_*` tools |
 | `src/controller.ts` | One call: the voice session, audio, delegations, avatar, screen share |
 | `src/connection.ts`, `src/protocol.ts` | The realtime WebSocket and its frames |
 | `src/audio.ts` | Local microphone and speaker through command-line audio tools |
 | `src/bridge-audio.ts` | Web calls: the bridge WebSocket and its frame schema |
+| `src/page-host.ts` | `/urun-live page`: serves the call page on this machine and bridges each call it starts |
 | `src/router.ts` | The `urun-live:request` hook (below) |
 | `src/avatar.ts`, `src/ltxDirector.ts`, `src/avatar-video.ts` | Avatar prompts, and the child process that streams the avatar |
 | `video/ltx-tap.mjs` | That child process: it runs under Node and joins the avatar's realtime video room |
-| `src/screen.ts`, `src/desktop.ts`, `src/human-input.ts`, `src/x11-input.ts` | Screen share and the caller's input on it |
+| `src/screen-room.ts`, `video/screen-pub.mjs`, `video/h264-rtp.mjs` | The shared screen, published into the voice session's room by a second Node process |
+| `src/screen.ts`, `src/desktop.ts`, `src/human-input.ts`, `src/x11-input.ts`, `src/browser-activity.ts` | Screen share, the caller's input on it, and the agent's browser activity shown to the caller |
 | `src/camera-stills.ts` | The caller's camera, sent to the voice agent as still images |
 | `src/create/` | Create mode: the workspace, shot generator, recorder and export (below) |
 | `src/config.ts`, `src/voices.ts`, `src/prompts.ts` | Key and endpoint, the voice list, prompt text |
@@ -39,6 +41,8 @@ A call host connects a web call page to the session with `/urun-live bridge <ws-
 The avatar runs in a separate Node process (`video/ltx-tap.mjs`), so WebRTC and audio decoding stay out of omp. Its dependencies are installed with `npm ci --omit=optional` in `video/`. Without them, voice calls still work, and only `video on` refuses to start.
 
 When the realtime API issues short-lived participant tokens, the tap refreshes its own token before it expires, and passes the bridge a play-only token for the avatar's room (the `avatar` frame). A call page that joins the room itself answers `avatar-direct`. From then on, the avatar's video and voice go straight from the room to the browser instead of through the bridge.
+
+The voice session has its own room too (the `room` frame). While a share is on, `src/screen-room.ts` publishes the screen there, and a page that plays it answers `screen-direct`. The page's leg in that room also sends the caller's mic and plays the session's voice, and answers `voice-direct` once both run. Each answer takes that stream off the bridge; a page that never joins the room keeps everything on the bridge.
 
 ## Create mode
 

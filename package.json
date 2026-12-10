@@ -6,7 +6,7 @@
 	"license": "MIT",
 	"repository": "github:urun-sh/urun-live",
 	"keywords": ["omp", "pi", "pi-package", "extension", "voice", "live", "urun"],
-	"files": ["src", "page/src", "page/dist", "video/ltx-tap.mjs", "video/package.json", "video/package-lock.json", "docs", "LICENSE", "README.md"],
+	"files": ["src", "page/src", "page/dist", "video/*.mjs", "video/package.json", "video/package-lock.json", "docs", "LICENSE", "README.md"],
 	"omp": {
 		"extensions": ["./src/index.ts"]
 	},
