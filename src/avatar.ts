@@ -102,6 +102,11 @@ export class AvatarDirector {
 		this.#turn = typeof controls.turn === "number" ? controls.turn : 0;
 	}
 
+	/** The counters last written: a writer taking the session over (Create mode) continues from them. */
+	get counters(): { cut: number; turn: number } {
+		return { cut: this.#cut, turn: this.#turn };
+	}
+
 	/** The first write: the avatar in its look (the runtime renders nothing before the viewer's first prompt). */
 	baseline(): ControlsPatch {
 		return this.#patch(this.#prompt());

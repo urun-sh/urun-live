@@ -21,6 +21,8 @@ import {
 } from "./config";
 import { CLIP_FRAMES, DEFAULT_AVATAR_LOOK } from "./avatar";
 import { LiveController, lastAssistantText, messageText } from "./controller";
+import { parseEditOp } from "./create/workspace";
+import { composeLtxPrompt } from "./ltxDirector";
 
 const COMMAND = "urun-live";
 const SHORTCUT = "ctrl+alt+u";
