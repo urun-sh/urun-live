@@ -1,5 +1,5 @@
 /**
- * urun-live: talk to your omp / Pi coding agent by voice through uRun's GPT-Live surface.
+ * urun-live: talk to your omp / Pi coding agent by voice, powered by uRun's realtime API.
  *
  *   /urun-live key      paste your uRun API key (stored 0600 in the agent dir)
  *   /urun-live start    start a voice session (also ctrl+alt+u); /urun-live stop ends it
