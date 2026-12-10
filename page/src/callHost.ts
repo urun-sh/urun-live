@@ -30,6 +30,10 @@
 // and `avatar-voice {on}`; the page then plays the avatar from its own room (avatarRoom.ts) instead of
 // the peer's avatar track, and answers `avatar-direct {room, on}`.
 //
+// Screen direct: a bot that publishes its shared screen into the voice session's own room sends
+// `room {url, token, gen, room, expiresAt}`; the page then plays the screen from that room
+// (screenRoom.ts) instead of the peer's screen track, and answers `screen-direct {room, on}`.
+//
 // Chat: `{type: "chat", id, text}` is the caller's typed message, on the socket (ordered and
 // reliable, never dropped like a full data channel). The bot echoes it as `chat {who: "you", id,
 // text}` once its agent has it, and posts its own (links, code) as `chat {who: "bot", text}`.
@@ -40,7 +44,7 @@
 // op}` and `create-export {aspect}` change the workspace, and a stale or bad edit is answered with
 // `create-refused`.
 
-import { type AvatarRoom, avatarGrantOf, joinAvatarRoom } from "./avatarRoom";
+import { type AvatarRoom, joinAvatarRoom, roomGrantOf } from "./avatarRoom";
 import {
   type CreateAspect,
   type CreateEditOp,
@@ -49,6 +53,7 @@ import {
   MediaAssembler,
   timelineOf,
 } from "./create/createTimeline";
+import { joinScreenRoom, type ScreenRoom } from "./screenRoom";
 
 const UNREACHABLE = "Could not reach the call host.";
 /** The bot looks at one camera still every 3 s, so a small, slow stream is plenty. */
@@ -232,6 +237,12 @@ export function startCall(options: CallHostOptions): HostCall {
   let avatar: AvatarRoom | null = null;
   /** The avatar room's video is on screen: the peer's avatar track stays off it. */
   let avatarDirect = false;
+  /** The voice session's own room, while the bot's `room` frames let the page play the screen there (screenRoom.ts). */
+  let screenRoom: ScreenRoom | null = null;
+  /** The room's screen is on screen: the peer's screen track stays off it. */
+  let screenDirect = false;
+  /** The peer's screen while it flows, shown again when the room stops playing it. */
+  let peerScreen: MediaStream | null = null;
   let chatCount = 0;
   /** Create mode's last workspace (a clip the next one sends without a thumb keeps this one's). */
   let timeline: CreateTimeline | null = null;
@@ -260,7 +271,7 @@ export function startCall(options: CallHostOptions): HostCall {
 
   /** An `avatar` frame: join its room, or hand the joined room its fresh token. */
   function onAvatar(frame: Record<string, unknown>) {
-    const next = avatarGrantOf(frame);
+    const next = roomGrantOf(frame);
     if (!next) return;
     if (avatar?.room === next.room) return avatar.refresh(next);
     leaveAvatar();
@@ -274,6 +285,30 @@ export function startCall(options: CallHostOptions): HostCall {
       onAudioBlocked: () => onNotice({ type: "audio-blocked" }),
     });
     avatar = room;
+  }
+
+  function leaveScreenRoom() {
+    screenRoom?.leave();
+    screenRoom = null;
+  }
+
+  /** A `room` frame: join its room for the bot's screen, or hand the joined room its fresh token. */
+  function onRoom(frame: Record<string, unknown>) {
+    const next = roomGrantOf(frame);
+    if (!next) return;
+    if (screenRoom?.room === next.room) return screenRoom.refresh(next);
+    leaveScreenRoom();
+    const room = joinScreenRoom(next, {
+      onScreen: (stream) => onNotice({ type: "screen-stream", stream }),
+      onDirect: (on) => {
+        if (screenRoom !== room) return;
+        screenDirect = on;
+        send({ type: "screen-direct", room: next.room, on });
+        // The bridge carries the screen again: show the peer's while it flows.
+        if (!on) onNotice({ type: "screen-stream", stream: peerScreen });
+      },
+    });
+    screenRoom = room;
   }
 
   function end(reason: string) {
@@ -290,6 +325,7 @@ export function startCall(options: CallHostOptions): HostCall {
     peer = null;
     controlChannel = null;
     leaveAvatar();
+    leaveScreenRoom();
     clearInterval(levelTimer);
     if (remoteAudio) remoteAudio.srcObject = null;
     remoteAudio = null;
@@ -423,7 +459,11 @@ export function startCall(options: CallHostOptions): HostCall {
         return;
       }
       if (streams[0]?.id === "screen") {
-        const show = (stream: MediaStream | null) => onNotice({ type: "screen-stream", stream });
+        // While the room's screen plays, the peer's screen track is idle and stays off screen.
+        const show = (stream: MediaStream | null) => {
+          peerScreen = stream;
+          if (!screenDirect) onNotice({ type: "screen-stream", stream });
+        };
         track.onunmute = () => show(media);
         track.onmute = () => show(null);
         track.onended = () => show(null);
@@ -596,6 +636,8 @@ export function startCall(options: CallHostOptions): HostCall {
       }
       case "avatar":
         return onAvatar(frame);
+      case "room":
+        return onRoom(frame);
       case "avatar-voice":
         if (typeof frame.on === "boolean") avatar?.setVoice(frame.on);
         return;
