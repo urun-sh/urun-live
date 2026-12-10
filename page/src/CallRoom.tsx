@@ -1,0 +1,1151 @@
+"use client";
+
+import {
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+
+import { chatText } from "./callChatText";
+import { useControlKeyboard, useControlPointer } from "./callScreenControl";
+import {
+  CHAT_MAX_CHARS,
+  prewarmCall,
+  startCall,
+  type AgentState,
+  type BrowserTab,
+  type CallState,
+  type HostInput,
+  type CallVoice,
+  type HostCall,
+  type CallNotice,
+} from "./callHost";
+
+type Phase = "connecting" | "live" | "ended";
+type Line = { who: "you" | "bot"; text: string };
+type LogLine = { id: number; kind: "step" | "action"; text: string };
+/** A chat message; the caller's own is "sending" until the bot echoes its id, "failed" if the call had no socket. */
+type ChatMessage = { key: string; who: "you" | "bot"; text: string; at: number; state: "sending" | "sent" | "failed" };
+type CallRoomProps = {
+  hostUrl: string;
+  /** The link's c1 call grant: the host verifies it with the botId. */
+  grant: string;
+  botId: string;
+  botName: string;
+  /** The pre-warmed bridge from the link's ?w=; the host takes it once. */
+  warmId?: string;
+  /** Shown when the host cannot be reached; says where calls work from. */
+  unreachable?: string;
+};
+
+const CAPTION_LINES = 2;
+/** The action log shows this many lines, each for this long. */
+const LOG_LINES = 3;
+const LOG_LINE_MS = 12_000;
+
+/**
+ * The Meet-style call page: the bot's tile (its avatar video when bot video is on), a self-view,
+ * and mute, camera, bot-video, voice, captions and hang-up controls. Starts the call on mount with
+ * the link's warmId (pre-warming here only when the link carries none). Controls render from the
+ * bot's `state` ack once it sends one (schema v2); a bot that never acks renders from what the page
+ * asked. The voice control shows only for a bot that lists its voices, and names the voice the bot
+ * says is speaking, so a pick shows once the bot speaks in it.
+ *
+ * While the bot shares its screen (a `screen` on notice, and its screen track arriving)
+ * the screen fills the stage and the bot's tile and the self-view move to a filmstrip beside it;
+ * the screen pinches to zoom. On a phone the stage is full-bleed and the self-view is a small tile
+ * that drags to any corner, as in Meet; the screen stays on while the call is live.
+ *
+ * Take control hands the caller the bot's shared screen (a captcha, a login) until Give back: the
+ * bot's `control` notice says who drives, and while the caller does, their clicks, drags, wheel,
+ * keys and pastes on the stage go to the bot instead of zooming it. On a phone a tap clicks, one
+ * finger drags, two scroll, and the Keyboard button brings up the phone's keyboard.
+ * While the bot's coding agent works, the stage shows it working with Pause and Stop, and an action
+ * log of its steps; on its shared browser, its pointer and clicks, and the browser's tabs and URL,
+ * where a tab tap puts that tab on the stage. When the agent hands the caller a step (a CAPTCHA, a
+ * sign-in) a banner names it until the caller presses Done.
+ *
+ * Chat opens a panel beside the call (over it on a phone): the caller types or pastes text and links
+ * for the bot's agent, and the bot posts links and exact strings that read badly aloud. Links open in
+ * a new tab. Bot messages that arrive while the panel is closed count on the Chat button, and the
+ * panel stays readable after the call ends, so a link can still be copied.
+ */
+export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }: CallRoomProps) {
+  const [phase, setPhase] = useState<Phase>("connecting");
+  const [status, setStatus] = useState(warmId ? `${botName} is waiting…` : `Calling ${botName}…`);
+  const [local, setLocal] = useState<CallState>({ mic: "on", camera: "off", botVideo: "off" });
+  const [ack, setAck] = useState<CallState | null>(null);
+  const [botStream, setBotStream] = useState<MediaStream | null>(null);
+  const [selfStream, setSelfStream] = useState<MediaStream | null>(null);
+  const [lines, setLines] = useState<Line[]>([]);
+  const [captions, setCaptions] = useState(true);
+  const [speaking, setSpeaking] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [liveSince, setLiveSince] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [voices, setVoices] = useState<{ list: CallVoice[]; speaking: string } | null>(null);
+  const [pendingVoice, setPendingVoice] = useState<string | null>(null);
+  const [voiceMenu, setVoiceMenu] = useState(false);
+  const [screen, setScreen] = useState<{ on: boolean; title?: string; source?: "browser" | "desktop" }>({ on: false });
+  const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
+  const [share, setShare] = useState({ browser: false, computer: false });
+  const [control, setControl] = useState<{ human: boolean; source?: "browser" | "desktop" }>({ human: false });
+  const [chat, setChat] = useState<ChatMessage[]>([]);
+  const [chatOpen, setChatOpen] = useState(false);
+  /** How many messages the caller has seen: all of them at the panel's last close. */
+  const [chatSeen, setChatSeen] = useState(0);
+  const typingField = useRef<HTMLTextAreaElement | null>(null);
+  const [agent, setAgent] = useState<AgentState>("idle");
+  const [log, setLog] = useState<LogLine[]>([]);
+  const logSeq = useRef(0);
+  const [pointer, setPointer] = useState<{ x: number; y: number; clicks: number } | null>(null);
+  const [tabs, setTabs] = useState<{ list: BrowserTab[]; shown?: string; back?: boolean; forward?: boolean }>({
+    list: [],
+  });
+  /** What the caller is typing in the browser's address bar; null shows the tab's URL. */
+  const [address, setAddress] = useState<string | null>(null);
+  const [handoff, setHandoff] = useState<string | null>(null);
+  const call = useRef<HostCall | null>(null);
+  const voiceWrap = useRef<HTMLDivElement | null>(null);
+  const selfDrag = useCornerDrag();
+
+  const shown = ack ?? local;
+
+  const onNotice = useCallback((notice: CallNotice) => {
+    switch (notice.type) {
+      case "status":
+        return setStatus(notice.text);
+      case "ready":
+        setPhase("live");
+        setStatus("Connected");
+        return setLiveSince(Date.now());
+      case "transcript":
+        return setLines((current) => {
+          const last = current[current.length - 1];
+          const next =
+            last && last.who === notice.who
+              ? [...current.slice(0, -1), { who: last.who, text: last.text + notice.text }]
+              : [...current, { who: notice.who, text: notice.text }];
+          return next.slice(-CAPTION_LINES);
+        });
+      case "video-stream":
+        return setBotStream(notice.stream);
+      case "screen-stream":
+        return setScreenStream(notice.stream);
+      case "screen":
+        if (!notice.on) setPointer(null);
+        return setScreen({ on: notice.on, title: notice.title, source: notice.source });
+      case "share":
+        return setShare({ browser: notice.browser, computer: notice.computer });
+      case "control":
+        return setControl({ human: notice.human, source: notice.source });
+      case "chat":
+        return setChat((current) => {
+          const own = notice.id ? current.findIndex((message) => message.key === notice.id) : -1;
+          if (notice.who === "you" && own >= 0)
+            return current.map((message, at) => (at === own ? { ...message, state: "sent" } : message));
+          return [
+            ...current,
+            { key: `${notice.who}-${current.length}`, who: notice.who, text: notice.text, at: Date.now(), state: "sent" },
+          ];
+        });
+      case "state":
+        return setAck(notice.state);
+      case "voices":
+        setVoices({ list: notice.voices, speaking: notice.voice });
+        return setPendingVoice(null);
+      case "speaking":
+        return setSpeaking(notice.speaking);
+      case "agent":
+        return setAgent(notice.state);
+      case "activity": {
+        const id = ++logSeq.current;
+        setLog((current) => [...current, { id, kind: notice.kind, text: notice.text }].slice(-LOG_LINES));
+        setTimeout(() => setLog((current) => current.filter((line) => line.id !== id)), LOG_LINE_MS);
+        return;
+      }
+      case "pointer":
+        return setPointer((current) => ({
+          x: notice.x,
+          y: notice.y,
+          clicks: (current?.clicks ?? 0) + (notice.click ? 1 : 0),
+        }));
+      case "tabs":
+        return setTabs({ list: notice.tabs, shown: notice.shown, back: notice.back, forward: notice.forward });
+      case "handoff":
+        return setHandoff(notice.on ? (notice.reason ?? "a step on the shared screen") : null);
+      case "audio-blocked":
+        return setAudioBlocked(true);
+      case "ended":
+        call.current = null;
+        setPhase("ended");
+        setStatus(notice.reason);
+        setSelfStream(null);
+        setBotStream(null);
+        setScreen({ on: false });
+        setControl({ human: false });
+        setScreenStream(null);
+        setSpeaking(false);
+        setAgent("idle");
+        setLog([]);
+        setPointer(null);
+        setTabs({ list: [] });
+        setHandoff(null);
+        setAudioBlocked(false);
+        setVoiceMenu(false);
+        // No echo before the end: the bot may never have had it.
+        setChat((current) =>
+          current.map((message) => (message.state === "sending" ? { ...message, state: "failed" } : message)),
+        );
+        return;
+    }
+  }, []);
+
+  // Start once per mount: a dev double-invoked effect must not take the warmId twice.
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void (async () => {
+      const warm = warmId ?? (await prewarmCall(hostUrl, grant, botId)) ?? undefined;
+      call.current = startCall({ hostUrl, grant, botId, warmId: warm, unreachable, onNotice });
+    })();
+  }, [botId, grant, onNotice, hostUrl, warmId, unreachable]);
+
+  useEffect(
+    () => () => {
+      call.current?.hangUp();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (phase !== "live") return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [phase]);
+
+  // The screen stays on while the call is live (Screen Wake Lock). The browser releases the lock
+  // whenever the page hides, so it is asked for again each time the page shows. A browser without
+  // the API, or one that refuses (battery saver), leaves the phone's own auto-lock in charge.
+  useEffect(() => {
+    if (phase !== "live" || !("wakeLock" in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
+    let done = false;
+    const take = () => {
+      if (document.visibilityState !== "visible" || (lock && !lock.released)) return;
+      navigator.wakeLock.request("screen").then(
+        (sentinel) => {
+          if (done) void sentinel.release();
+          else lock = sentinel;
+        },
+        () => undefined,
+      );
+    };
+    take();
+    document.addEventListener("visibilitychange", take);
+    return () => {
+      done = true;
+      document.removeEventListener("visibilitychange", take);
+      void lock?.release();
+    };
+  }, [phase]);
+
+  // The voice menu closes on a tap outside it or Escape.
+  useEffect(() => {
+    if (!voiceMenu) return;
+    const onPointer = (event: PointerEvent) => {
+      if (!voiceWrap.current?.contains(event.target as Node)) setVoiceMenu(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setVoiceMenu(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [voiceMenu]);
+
+  const inCall = phase === "connecting" || phase === "live";
+
+  function toggleMic() {
+    const muted = shown.mic === "on";
+    call.current?.mute(muted);
+    setLocal((current) => ({ ...current, mic: muted ? "muted" : "on" }));
+  }
+
+  async function toggleCamera() {
+    const on = shown.camera === "off";
+    try {
+      const stream = (await call.current?.setCamera(on)) ?? null;
+      setSelfStream(stream);
+      setLocal((current) => ({ ...current, camera: on ? "on" : "off" }));
+    } catch (error) {
+      setStatus(`Camera unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  function toggleBotVideo() {
+    const on = shown.botVideo === "off";
+    call.current?.setBotVideo(on);
+    setLocal((current) => ({ ...current, botVideo: on ? "on" : "off" }));
+  }
+
+  function pickVoice(id: string) {
+    setVoiceMenu(false);
+    if (!voices || id === voices.speaking) return;
+    call.current?.setVoice(id);
+    setPendingVoice(id);
+  }
+
+  function sendChat(text: string): boolean {
+    const message = text.trim().slice(0, CHAT_MAX_CHARS);
+    if (!message) return false;
+    const id = call.current?.sendChat(message) ?? null;
+    setChat((current) => [
+      ...current,
+      { key: id ?? `unsent-${current.length}`, who: "you", text: message, at: Date.now(), state: id ? "sending" : "failed" },
+    ]);
+    return true;
+  }
+
+  function toggleChat(open: boolean) {
+    setChatOpen(open);
+    setChatSeen(chat.length);
+  }
+  const unread = chatOpen ? 0 : chat.slice(chatSeen).filter((message) => message.who === "bot").length;
+
+  const elapsed = liveSince ? Math.max(0, Math.floor((now - liveSince) / 1000)) : 0;
+  const clock = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
+  const botVideoOn = shown.botVideo === "on" && botStream !== null;
+  const presenting = screen.on && screenStream !== null;
+  const driving = presenting && control.human;
+  const sendInput = useCallback((input: HostInput) => call.current?.sendInput(input), []);
+  const typing = useCallback(() => typingField.current, []);
+  useControlKeyboard(driving, sendInput, typing);
+  // The browser's toolbar is input like any other: using it takes control first.
+  const browse = (input: HostInput) => {
+    if (!driving) call.current?.setControl(true);
+    call.current?.sendInput(input);
+  };
+
+  const botTile = botVideoOn ? (
+    <video
+      className="oc-botvideo"
+      ref={(video) => {
+        if (video && video.srcObject !== botStream) video.srcObject = botStream;
+      }}
+      autoPlay
+      muted
+      playsInline
+      aria-label={`${botName} avatar video`}
+    />
+  ) : (
+    <div className="oc-avatar" data-speaking={speaking}>
+      <span>{botName.slice(0, 1).toUpperCase()}</span>
+    </div>
+  );
+  const shownTab = tabs.list.find((tab) => tab.id === tabs.shown);
+  const browserShown = screen.source === "browser";
+  const handoffBanner = (
+    <div className="oc-handoff" role="alert">
+      <p>
+        <b>{botName} needs you:</b> {handoff}
+      </p>
+      <button type="button" onClick={() => call.current?.handoffDone()}>
+        Done
+      </button>
+    </div>
+  );
+  const stageNotes = (
+    <>
+      {phase === "live" && status !== "Connected" ? <p className="oc-note">{status}</p> : null}
+      {phase === "live" && handoff && !presenting ? handoffBanner : null}
+      {phase === "live" && agent !== "idle" ? (
+        <div className="oc-agent" data-state={agent}>
+          <span>{agent === "paused" ? "Paused" : "Working"}</span>
+          <button
+            type="button"
+            aria-label={agent === "paused" ? "Resume agent" : "Pause agent"}
+            title={agent === "paused" ? "Resume agent" : "Pause agent"}
+            onClick={() => call.current?.controlAgent(agent === "paused" ? "resume" : "pause")}
+          >
+            <Icon path={agent === "paused" ? PLAY : PAUSE} />
+          </button>
+          <button
+            type="button"
+            aria-label="Stop agent"
+            title="Stop agent"
+            onClick={() => call.current?.controlAgent("stop")}
+          >
+            <Icon path={STOP} />
+          </button>
+        </div>
+      ) : null}
+      {phase === "live" && log.length > 0 && !driving ? (
+        <ol className="oc-log" aria-label={`What ${botName} is doing`} aria-live="polite">
+          {log.map((line) => (
+            <li key={line.id} data-kind={line.kind}>
+              {line.text}
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      {phase === "ended" ? (
+        <div className="oc-ended">
+          <p>{status.charAt(0).toUpperCase() + status.slice(1)}</p>
+          <small>Call links open once. Ask the bot for a new one to call again.</small>
+          {chat.length > 0 && !chatOpen ? (
+            <button type="button" className="oc-take-control" onClick={() => toggleChat(true)}>
+              Show messages
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+  // A callback ref, so the self-view keeps its stream when the layout moves it to the filmstrip.
+  const selfTile = inCall ? (
+    <aside
+      className="oc-self"
+      aria-label="Your video"
+      data-on={shown.camera === "on" && !!selfStream}
+      {...(presenting ? {} : selfDrag.props)}
+    >
+      {selfStream ? (
+        <video
+          ref={(video) => {
+            if (video && video.srcObject !== selfStream) video.srcObject = selfStream;
+          }}
+          autoPlay
+          muted
+          playsInline
+        />
+      ) : (
+        <span>You</span>
+      )}
+      {shown.mic === "muted" ? <Icon path={MIC_OFF} className="oc-selfmuted" /> : null}
+    </aside>
+  ) : null;
+
+  return (
+    <main
+      className="oc-room"
+      data-phase={phase}
+      data-presenting={presenting}
+      data-self={selfDrag.corner}
+      data-chat={chatOpen}
+    >
+      <header className="oc-top">
+        <span className="oc-name">{botName}</span>
+        <span className="oc-conn" role="status" data-phase={phase}>
+          <i aria-hidden="true" />
+          {phase === "live" ? `Connected · ${clock}` : phase === "ended" ? "Call ended" : status}
+        </span>
+      </header>
+
+      {presenting ? (
+        <div className="oc-present">
+          <div className="oc-presentmain">
+            {browserShown ? (
+              <nav className="oc-tabs" aria-label={`${botName}'s browser`}>
+                {tabs.list.length > 1 ? (
+                  <div className="oc-tablist">
+                    {tabs.list.map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        className="oc-tab"
+                        aria-current={tab.id === tabs.shown ? "page" : undefined}
+                        title={tab.url}
+                        onClick={() => call.current?.showTab(tab.id)}
+                      >
+                        {tab.title || pageAddress(tab.url)}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <form
+                  className="oc-toolbar"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (address?.trim()) browse({ kind: "browse", action: "go", text: address });
+                    event.currentTarget.querySelector("input")?.blur();
+                  }}
+                >
+                  <button
+                    type="button"
+                    aria-label="Back"
+                    title="Back"
+                    disabled={!tabs.back}
+                    onClick={() => browse({ kind: "browse", action: "back" })}
+                  >
+                    <Icon path={BACK} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Forward"
+                    title="Forward"
+                    disabled={!tabs.forward}
+                    onClick={() => browse({ kind: "browse", action: "forward" })}
+                  >
+                    <Icon path={FORWARD} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Reload"
+                    title="Reload"
+                    disabled={!shownTab}
+                    onClick={() => browse({ kind: "browse", action: "reload" })}
+                  >
+                    <Icon path={RELOAD} />
+                  </button>
+                  <label className="oc-url" title={shownTab?.url}>
+                    {address === null && shownTab?.url.startsWith("https://") ? <Icon path={LOCK} /> : null}
+                    <input
+                      aria-label="Address"
+                      placeholder="Search or type a URL"
+                      value={address ?? (shownTab ? pageAddress(shownTab.url) : "")}
+                      onFocus={(event) => {
+                        const field = event.currentTarget;
+                        setAddress(shownTab?.url ?? "");
+                        requestAnimationFrame(() => field.select());
+                      }}
+                      onBlur={() => setAddress(null)}
+                      onChange={(event) => setAddress(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") event.currentTarget.blur();
+                      }}
+                      enterKeyHint="go"
+                      autoCapitalize="off"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                    />
+                  </label>
+                </form>
+              </nav>
+            ) : null}
+            <ZoomStage
+              label={`${botName} is presenting`}
+              control={driving ? sendInput : null}
+              screen={
+                <>
+                  <video
+                    className="oc-screen"
+                    ref={(video) => {
+                      if (video && video.srcObject !== screenStream) video.srcObject = screenStream;
+                    }}
+                    autoPlay
+                    muted
+                    playsInline
+                    aria-label={`${botName}'s screen`}
+                  />
+                  {browserShown && pointer && !driving ? (
+                    // The shared browser is 16:9 and fit whole in the stage, so its page is this box.
+                    <div className="oc-screenmap" aria-hidden="true">
+                      <span className="oc-cursor" style={{ left: `${pointer.x * 100}%`, top: `${pointer.y * 100}%` }}>
+                        {pointer.clicks > 0 ? <i key={pointer.clicks} /> : null}
+                        <svg viewBox="0 0 24 24">
+                          <path d={CURSOR} />
+                        </svg>
+                      </span>
+                    </div>
+                  ) : null}
+                </>
+              }
+            >
+              <div className="oc-stage-bar">
+                {phase === "live" && handoff ? (
+                  handoffBanner
+                ) : (
+                  <p className="oc-presenting">
+                    <b>
+                      {driving
+                        ? `You're controlling ${botName}'s ${control.source === "desktop" ? "computer" : "browser"}`
+                        : `${botName} is presenting`}
+                    </b>
+                    {screen.title && !driving ? <span>{screen.title}</span> : null}
+                  </p>
+                )}
+                {share.browser || share.computer ? (
+                  <div className="oc-stage-actions">
+                    {driving ? (
+                      <button
+                        type="button"
+                        className="oc-keyboard"
+                        aria-label="Keyboard"
+                        onClick={() => typingField.current?.focus()}
+                      >
+                        <Icon path={KEYBOARD} />
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="oc-take-control"
+                      data-driving={driving}
+                      onClick={() => {
+                        if (driving) typingField.current?.blur();
+                        call.current?.setControl(!driving);
+                      }}
+                    >
+                      {driving ? "Give back" : "Take control"}
+                    </button>
+                    <button
+                      type="button"
+                      className="oc-stop-share"
+                      aria-label="Stop sharing"
+                      onClick={() => {
+                        if (share.browser) call.current?.setShare("browser", false);
+                        if (share.computer) call.current?.setShare("computer", false);
+                      }}
+                    >
+                      Stop sharing
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+              {driving ? (
+                <textarea
+                  ref={typingField}
+                  className="oc-typing"
+                  aria-label={`Type on ${botName}'s screen`}
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+              ) : null}
+              {stageNotes}
+            </ZoomStage>
+          </div>
+          <div className="oc-film">
+            <section className="oc-tile" aria-label={`${botName}'s video`}>
+              {botTile}
+            </section>
+            {selfTile}
+          </div>
+        </div>
+      ) : (
+        <>
+          <section className="oc-stage" aria-label={`${botName}'s video`}>
+            {botTile}
+            {stageNotes}
+          </section>
+          {selfTile}
+        </>
+      )}
+
+      {captions && inCall && lines.length > 0 ? (
+        <div className="oc-captions" aria-live="polite">
+          {lines.map((line, index) => (
+            <p key={index}>
+              <b>{line.who === "you" ? "You" : botName}</b> {line.text}
+            </p>
+          ))}
+        </div>
+      ) : null}
+
+      {inCall ? (
+        <nav className="oc-controls" aria-label="Call controls">
+          <Control
+            label={shown.mic === "on" ? "Mute" : "Unmute"}
+            off={shown.mic === "muted"}
+            path={shown.mic === "on" ? MIC : MIC_OFF}
+            onClick={toggleMic}
+          />
+          <Control
+            label={shown.camera === "on" ? "Camera off" : "Camera on"}
+            off={shown.camera === "off"}
+            path={shown.camera === "on" ? CAM : CAM_OFF}
+            onClick={() => void toggleCamera()}
+          />
+          <Control
+            label={shown.botVideo === "on" ? "Bot video off" : "Bot video on"}
+            off={shown.botVideo === "off"}
+            path={BOT}
+            slash={shown.botVideo === "off"}
+            onClick={toggleBotVideo}
+          />
+          {phase === "live" && voices ? (
+            <div className="oc-voicewrap" ref={voiceWrap}>
+              <VoiceControl
+                voices={voices.list}
+                speaking={voices.speaking}
+                pending={pendingVoice}
+                open={voiceMenu}
+                onToggle={() => setVoiceMenu(!voiceMenu)}
+                onPick={pickVoice}
+              />
+            </div>
+          ) : null}
+          <Control
+            label="Browser"
+            off={!share.browser}
+            path={BROWSER}
+            slash={!share.browser}
+            disabled={phase !== "live"}
+            onClick={() => call.current?.setShare("browser", !share.browser)}
+          />
+          <Control
+            label="Computer"
+            off={!share.computer}
+            path={COMPUTER}
+            slash={!share.computer}
+            disabled={phase !== "live"}
+            onClick={() => call.current?.setShare("computer", !share.computer)}
+          />
+          <Control
+            label={unread > 0 ? `Chat, ${unread} new` : chatOpen ? "Close chat" : "Chat"}
+            off={!chatOpen}
+            path={CHAT}
+            slash={false}
+            badge={unread}
+            className="oc-chatbtn"
+            onClick={() => toggleChat(!chatOpen)}
+          />
+          <Control
+            label={captions ? "Captions off" : "Captions on"}
+            off={!captions}
+            path={CC}
+            slash={!captions}
+            className="oc-cc"
+            onClick={() => setCaptions(!captions)}
+          />
+          <button
+            type="button"
+            className="oc-btn oc-hangup"
+            aria-label="Hang up"
+            onClick={() => call.current?.hangUp()}
+          >
+            <Icon path={HANG_UP} />
+          </button>
+        </nav>
+      ) : null}
+
+      {audioBlocked && inCall ? (
+        <button
+          type="button"
+          className="oc-unlock"
+          onClick={() => {
+            setAudioBlocked(false);
+            void call.current?.resumeAudio();
+          }}
+        >
+          Tap to hear {botName}
+        </button>
+      ) : null}
+
+      {chatOpen ? (
+        <CallChat
+          botName={botName}
+          messages={chat}
+          phase={phase}
+          onSend={sendChat}
+          onClose={() => toggleChat(false)}
+        />
+      ) : null}
+    </main>
+  );
+}
+
+type Corner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
+
+/**
+ * Meet's self-view: the tile follows a dragging finger (or mouse) and, let go, snaps to the corner
+ * nearest where it was dropped. Returns the corner and the props that make a tile draggable.
+ */
+function useCornerDrag() {
+  const [corner, setCorner] = useState<Corner>("bottom-right");
+  const [offset, setOffset] = useState<{ x: number; y: number } | null>(null);
+  const from = useRef<{ x: number; y: number } | null>(null);
+  const props = {
+    "data-corner": corner,
+    "data-dragging": offset !== null,
+    style: offset ? { translate: `${offset.x}px ${offset.y}px` } : undefined,
+    onPointerDown(event: ReactPointerEvent<HTMLElement>) {
+      event.currentTarget.setPointerCapture(event.pointerId);
+      from.current = { x: event.clientX, y: event.clientY };
+    },
+    onPointerMove(event: ReactPointerEvent<HTMLElement>) {
+      if (from.current) setOffset({ x: event.clientX - from.current.x, y: event.clientY - from.current.y });
+    },
+    onPointerUp(event: ReactPointerEvent<HTMLElement>) {
+      if (!from.current) return;
+      from.current = null;
+      const tile = event.currentTarget.getBoundingClientRect();
+      const x = tile.left + tile.width / 2;
+      const y = tile.top + tile.height / 2;
+      setCorner(`${y < window.innerHeight / 2 ? "top" : "bottom"}-${x < window.innerWidth / 2 ? "left" : "right"}`);
+      setOffset(null);
+    },
+    onPointerCancel() {
+      from.current = null;
+      setOffset(null);
+    },
+  };
+  return { corner, props };
+}
+
+const ZOOM_MAX = 4;
+const DOUBLE_TAP_MS = 300;
+const DOUBLE_TAP_ZOOM = 2.5;
+
+/** The screen's zoom, and its offset from the stage's centre in CSS pixels. */
+type View = { scale: number; x: number; y: number };
+type Point = { x: number; y: number };
+
+/** `from` zoomed to `scale` about `at` (a point from the stage's centre), which stays put. */
+function zoomAt(from: View, scale: number, at: Point): View {
+  const k = scale / from.scale;
+  return { scale, x: at.x - (at.x - from.x) * k, y: at.y - (at.y - from.y) * k };
+}
+
+/** Between 1x and ZOOM_MAX, and never panned past the screen's own edges. */
+function fit(view: View, stage: DOMRect): View {
+  const scale = Math.min(ZOOM_MAX, Math.max(1, view.scale));
+  const maxX = ((scale - 1) * stage.width) / 2;
+  const maxY = ((scale - 1) * stage.height) / 2;
+  return {
+    scale,
+    x: Math.min(maxX, Math.max(-maxX, view.x)),
+    y: Math.min(maxY, Math.max(-maxY, view.y)),
+  };
+}
+
+/**
+ * The presenting stage: pinch to zoom the bot's screen about the pinch (up to 4x), drag to pan it
+ * while zoomed, double-tap to zoom in on a point or back out. The stage takes the touch gestures
+ * itself (touch-action: none), so the page does not zoom instead; the label and notes stay put.
+ * While the caller drives the screen (`control`), the stage's pointer and wheel go to the bot
+ * instead, at the zoom they left it at.
+ */
+function ZoomStage({
+  label,
+  screen,
+  control,
+  children,
+}: {
+  label: string;
+  screen: ReactNode;
+  control: ((input: HostInput) => void) | null;
+  children: ReactNode;
+}) {
+  const [view, setView] = useState<View>({ scale: 1, x: 0, y: 0 });
+  const pointers = useRef(new Map<number, Point>());
+  const lastTap = useRef(0);
+  const drive = useControlPointer(control);
+
+  function local(event: ReactPointerEvent<HTMLElement>, stage: DOMRect): Point {
+    return { x: event.clientX - stage.left - stage.width / 2, y: event.clientY - stage.top - stage.height / 2 };
+  }
+
+  function onPointerDown(event: ReactPointerEvent<HTMLElement>) {
+    // The stage's buttons: capturing their press would send their click to the stage.
+    if (event.target instanceof Element && event.target.closest("button")) return;
+    if (control) return drive.onPointerDown(event);
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const stage = event.currentTarget.getBoundingClientRect();
+    const at = local(event, stage);
+    pointers.current.set(event.pointerId, at);
+    if (pointers.current.size !== 1) return;
+    if (event.timeStamp - lastTap.current > DOUBLE_TAP_MS) {
+      lastTap.current = event.timeStamp;
+      return;
+    }
+    lastTap.current = 0;
+    setView((current) =>
+      current.scale > 1 ? { scale: 1, x: 0, y: 0 } : fit(zoomAt(current, DOUBLE_TAP_ZOOM, at), stage),
+    );
+  }
+
+  function onPointerMove(event: ReactPointerEvent<HTMLElement>) {
+    if (control) return drive.onPointerMove(event);
+    const before = pointers.current.get(event.pointerId);
+    if (!before) return;
+    const stage = event.currentTarget.getBoundingClientRect();
+    const after = local(event, stage);
+    const other = [...pointers.current].find(([id]) => id !== event.pointerId)?.[1];
+    pointers.current.set(event.pointerId, after);
+    if (!other) {
+      setView((current) =>
+        current.scale > 1
+          ? fit({ ...current, x: current.x + after.x - before.x, y: current.y + after.y - before.y }, stage)
+          : current,
+      );
+      return;
+    }
+    // Two fingers: zoom by how far they spread, about where they were, then follow their midpoint.
+    const spread = Math.hypot(after.x - other.x, after.y - other.y) / Math.hypot(before.x - other.x, before.y - other.y);
+    const mid = { x: (before.x + other.x) / 2, y: (before.y + other.y) / 2 };
+    const moved = { x: (after.x - before.x) / 2, y: (after.y - before.y) / 2 };
+    if (!Number.isFinite(spread)) return;
+    setView((current) => {
+      const zoomed = zoomAt(current, current.scale * spread, mid);
+      return fit({ ...zoomed, x: zoomed.x + moved.x, y: zoomed.y + moved.y }, stage);
+    });
+  }
+
+  function onPointerEnd(event: ReactPointerEvent<HTMLElement>) {
+    pointers.current.delete(event.pointerId);
+    if (control) drive.onPointerEnd(event);
+  }
+
+  return (
+    <section
+      className="oc-stage oc-screenstage"
+      aria-label={label}
+      data-zoomed={view.scale > 1}
+      data-driving={!!control}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerEnd}
+      onPointerCancel={onPointerEnd}
+      onWheel={control ? drive.onWheel : undefined}
+      onContextMenu={control ? (event) => event.preventDefault() : undefined}
+    >
+      <div className="oc-zoom" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
+        {screen}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Control(props: {
+  label: string;
+  off: boolean;
+  path: string;
+  slash?: boolean;
+  disabled?: boolean;
+  className?: string;
+  /** A count shown on the button, such as unread messages; none at 0. */
+  badge?: number;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={props.className ? `oc-btn ${props.className}` : "oc-btn"}
+      data-off={props.off}
+      data-kind={props.slash === undefined ? "alert" : "toggle"}
+      aria-label={props.label}
+      aria-pressed={!props.off}
+      title={props.label}
+      disabled={props.disabled}
+      onClick={props.onClick}
+    >
+      <Icon path={props.path} slash={props.slash} />
+      {props.badge ? (
+        <span className="oc-badge" aria-hidden="true">
+          {props.badge}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+/**
+ * The call's chat panel: messages oldest first, scrolled to the newest, and a field that sends on
+ * Enter (Shift+Enter for a new line). Sending waits for the call to be live; after it, the
+ * messages stay to read.
+ */
+function CallChat(props: {
+  botName: string;
+  messages: ChatMessage[];
+  phase: Phase;
+  onSend: (text: string) => boolean;
+  onClose: () => void;
+}) {
+  const canSend = props.phase === "live";
+  const [draft, setDraft] = useState("");
+  const list = useRef<HTMLOListElement | null>(null);
+
+  useEffect(() => {
+    list.current?.scrollTo({ top: list.current.scrollHeight });
+  }, [props.messages.length]);
+
+  function submit() {
+    if (canSend && props.onSend(draft)) setDraft("");
+  }
+
+  return (
+    <aside className="oc-chat" aria-label="In-call messages">
+      <header className="oc-chat-head">
+        <b>In-call messages</b>
+        <button type="button" className="oc-chat-close" aria-label="Close chat" title="Close chat" onClick={props.onClose}>
+          <Icon path={CLOSE} />
+        </button>
+      </header>
+      <ol className="oc-chat-list" ref={list} aria-live="polite">
+        {props.messages.length === 0 ? (
+          <li className="oc-chat-empty">
+            Type or paste a link for {props.botName}. Links {props.botName} shares show up here.
+          </li>
+        ) : null}
+        {props.messages.map((message) => (
+          <li key={message.key} className="oc-chat-msg" data-state={message.state}>
+            <span className="oc-chat-meta">
+              <b>{message.who === "you" ? "You" : props.botName}</b>
+              {new Date(message.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+              {message.state === "sending" ? " · Sending…" : message.state === "failed" ? " · Not sent" : null}
+            </span>
+            <p>{chatText(message.text)}</p>
+          </li>
+        ))}
+      </ol>
+      <form
+        className="oc-chat-send"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <textarea
+          value={draft}
+          rows={Math.min(5, draft.split("\n").length)}
+          maxLength={CHAT_MAX_CHARS}
+          placeholder={
+            canSend
+              ? `Message ${props.botName}`
+              : props.phase === "ended"
+                ? "The call has ended"
+                : "Chat opens once the call connects"
+          }
+          aria-label={`Message ${props.botName}`}
+          disabled={!canSend}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            submit();
+          }}
+        />
+        <button
+          type="submit"
+          className="oc-chat-submit"
+          aria-label="Send"
+          title="Send"
+          disabled={!canSend || !draft.trim()}
+        >
+          <Icon path={SEND} />
+        </button>
+      </form>
+    </aside>
+  );
+}
+
+/** The voice button and, when open, the menu of the bot's voices with the speaking one checked. */
+function VoiceControl(props: {
+  voices: CallVoice[];
+  speaking: string;
+  pending: string | null;
+  open: boolean;
+  onToggle: () => void;
+  onPick: (id: string) => void;
+}) {
+  const labelOf = (id: string) => props.voices.find((voice) => voice.id === id)?.label ?? id;
+  const label = `Voice: ${labelOf(props.speaking)}`;
+  return (
+    <>
+      <button
+        type="button"
+        className="oc-btn"
+        data-open={props.open}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={props.open}
+        aria-busy={props.pending !== null}
+        disabled={props.pending !== null}
+        title={props.pending !== null ? `Changing to ${labelOf(props.pending)}…` : label}
+        onClick={props.onToggle}
+      >
+        <Icon path={VOICE} />
+      </button>
+      {props.open ? (
+        <div className="oc-voices" role="menu" aria-label="Bot voice">
+          {props.voices.map((voice) => {
+            const checked = voice.id === props.speaking;
+            return (
+              <button
+                key={voice.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={checked}
+                autoFocus={checked}
+                className="oc-voice"
+                onClick={() => props.onPick(voice.id)}
+              >
+                <span>
+                  <b>{voice.label}</b>
+                  {voice.hint ? <small>{voice.hint}</small> : null}
+                </span>
+                {checked ? <Icon path={CHECK} /> : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function Icon({ path, slash, className }: { path: string; slash?: boolean; className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+      <path d={path} fill="currentColor" />
+      {slash ? <path d="M3 3 21 21" stroke="currentColor" strokeWidth="2" /> : null}
+    </svg>
+  );
+}
+
+// Material icons (Apache 2.0), 24x24.
+const MIC =
+  "M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z";
+const MIC_OFF =
+  "M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z";
+const CAM =
+  "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z";
+const CAM_OFF =
+  "M21 6.5l-4 4V7c0-.55-.45-1-1-1H9.82L21 17.18V6.5zM3.27 2L2 3.27 4.73 6H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.21 0 .39-.08.54-.18L19.73 21 21 19.73 3.27 2z";
+const BOT =
+  "M20 9V7c0-1.1-.9-2-2-2h-3c0-1.66-1.34-3-3-3S9 3.34 9 5H6c-1.1 0-2 .9-2 2v2c-1.66 0-3 1.34-3 3s1.34 3 3 3v4c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-4c1.66 0 3-1.34 3-3s-1.34-3-3-3zM7.5 11.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5S9.83 13 9 13s-1.5-.67-1.5-1.5zM16 17H8v-2h8v2zm-1-4c-.83 0-1.5-.67-1.5-1.5S14.17 10 15 10s1.5.67 1.5 1.5S15.83 13 15 13z";
+const CC =
+  "M19 4H5c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm-8 7H9.5v-.5h-2v3h2V13H11v1c0 .55-.45 1-1 1H7c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1zm7 0h-1.5v-.5h-2v3h2V13H18v1c0 .55-.45 1-1 1h-3c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1z";
+const VOICE =
+  "M9 13c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4zm6.08-7.95c.84 1.18.84 2.71 0 3.89l1.68 1.69c2.02-2.02 2.02-5.07 0-7.27l-1.68 1.69zM20.07 2l-1.63 1.63c2.77 3.02 2.77 7.56 0 10.74L20.07 16c3.9-3.89 3.91-9.95 0-14z";
+const CHECK = "M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+const BROWSER =
+  "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95c-.32-1.25-.78-2.45-1.38-3.56 1.84.63 3.37 1.91 4.33 3.56zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2s.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56-1.84-.63-3.37-1.9-4.33-3.56zm2.95-8H5.08c.96-1.66 2.49-2.93 4.33-3.56C8.81 5.55 8.35 6.75 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2s.07-1.35.16-2h4.68c.09.65.16 1.32.16 2s-.07 1.34-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95c-.96 1.65-2.49 2.93-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2s-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z";
+const COMPUTER =
+  "M20 18c1.1 0 1.99-.9 1.99-2L22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z";
+const KEYBOARD =
+  "M20 5H4c-1.1 0-1.99.9-1.99 2L2 17c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm-9 3h2v2h-2V8zm0 3h2v2h-2v-2zM8 8h2v2H8V8zm0 3h2v2H8v-2zm-1 2H5v-2h2v2zm0-3H5V8h2v2zm9 7H8v-2h8v2zm0-4h-2v-2h2v2zm0-3h-2V8h2v2zm3 3h-2v-2h2v2zm0-3h-2V8h2v2z";
+const HANG_UP =
+  "M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z";
+const PAUSE = "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
+const PLAY = "M8 5v14l11-7z";
+const STOP = "M6 6h12v12H6z";
+const LOCK =
+  "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z";
+const BACK = "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
+const FORWARD = "m12 4-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z";
+const RELOAD =
+  "M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
+/** The agent's pointer: an arrow whose tip is the box's top-left corner. */
+const CURSOR = "M1 1v18l5-5 3.5 8 3-1.3-3.5-7.7H16z";
+
+/** A page's address as a browser's URL bar shows it: no scheme, no trailing slash. */
+function pageAddress(url: string): string {
+  return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+}
+const CHAT =
+  "M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z";
+const SEND = "M2.01 21 23 12 2.01 3 2 10l15 2-15 2z";
+const CLOSE =
+  "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
