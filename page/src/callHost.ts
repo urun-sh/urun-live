@@ -32,8 +32,8 @@
 // answers with `control {human, source?}`. While the caller has it, `input` frames drive it: points
 // are fractions of the shared video frame, keys are KeyboardEvent key/code with modifier bits
 // Alt 1, Ctrl 2, Meta 4, Shift 8; `browse` is the browser toolbar: `go` with the address bar's text,
-// `back`, `forward`, `reload`. Both ride only the peer's "control" data channel, so taking the screen
-// answers the peer if the page has not yet.
+// `back`, `forward`, `reload`. Both ride the peer's "control" data channel, so taking the screen
+// answers the peer if the page has not yet; a host that offers no peer takes them on the socket.
 //
 // Avatar direct: a bot on participant tokens also sends `avatar {url, token, gen, room, expiresAt}`
 // and `avatar-voice {on}`; the page then plays the avatar from its own room (avatarRoom.ts) instead of
@@ -271,6 +271,8 @@ export function startCall(options: CallHostOptions): HostCall {
   let sessionVoice: boolean | null = null;
   /** The bot's shared screen is on (its `screen` frames). */
   let screenOn = false;
+  /** The host offers a peer (it sent an offer); a host without one takes control frames on the socket. */
+  let offered = false;
   /** The host's offer, held until the page needs the peer. */
   let heldOffer: { sdp: string; iceServers: RTCIceServer[] } | null = null;
   /** Why the page answers the peer; null while the rooms carry everything. */
@@ -293,8 +295,10 @@ export function startCall(options: CallHostOptions): HostCall {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
   }
 
+  /** The caller's control and input: on the peer's control channel, or on the socket to a host with no peer. */
   function sendControl(frame: object) {
     if (controlChannel?.readyState === "open") controlChannel.send(JSON.stringify(frame));
+    else if (!offered) send(frame);
   }
 
   /** `kind` should run direct: unless it does within `ms`, the peer takes over. */
@@ -712,6 +716,7 @@ export function startCall(options: CallHostOptions): HostCall {
         }
         cameraMid = typeof frame.camera === "string" ? frame.camera : null;
         // Held for the fallback; answered at once when the page already needs it.
+        offered = true;
         heldOffer = { sdp: frame.sdp, iceServers: iceServersOf(frame.iceServers) };
         return answerHeldOffer();
       case "rtc.candidate":
@@ -880,8 +885,8 @@ export function startCall(options: CallHostOptions): HostCall {
     },
     setControl(human: boolean) {
       const frame = { type: "control", human };
-      if (controlChannel?.readyState === "open") return sendControl(frame);
-      // Control frames ride only the peer: taking the screen answers it.
+      if (controlChannel?.readyState === "open" || !offered) return sendControl(frame);
+      // Control frames ride the host's peer: taking the screen answers it.
       pendingControl = human ? frame : null;
       if (human) usePeer("control");
     },

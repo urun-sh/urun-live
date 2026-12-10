@@ -339,6 +339,18 @@ describe("callHost fallback peer", () => {
     expect(socket.sent.find((frame) => frame.type === "rtc.report")).toMatchObject({ stats: { fallback: "control" } });
   });
 
+  it("sends control and input on the socket to a host that offers no peer", async () => {
+    const socket = openCall();
+    call.setControl(true);
+    call.sendInput({ kind: "text", text: "hi" });
+    await settle();
+    expect(FakePeer.all).toEqual([]);
+    expect(socket.sent.slice(-2)).toEqual([
+      { type: "control", human: true },
+      { type: "input", kind: "text", text: "hi" },
+    ]);
+  });
+
   it("sends the camera as stills on the socket until the peer carries it", async () => {
     const socket = openCall();
     socket.receive(offer);

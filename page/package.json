@@ -12,7 +12,9 @@
 	},
 	"scripts": {
 		"test": "vitest run",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsc --noEmit",
+		"build": "node build.mjs",
+		"build:check": "node build.mjs --check"
 	},
 	"peerDependencies": {
 		"@urun-sh/openai": "^0.6.84",
@@ -23,6 +25,7 @@
 		"@types/react-dom": "19.2.3",
 		"@urun-sh/core": "0.6.84",
 		"@urun-sh/openai": "0.6.84",
+		"esbuild": "0.28.2",
 		"happy-dom": "21.0.4",
 		"react": "19.2.7",
 		"react-dom": "19.2.7",
