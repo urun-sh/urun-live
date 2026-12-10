@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CallNotice } from "../src/callHost";
+import type { CallNotice, HostCall } from "../src/callHost";
 
 type TrackHandler = (track: unknown) => void;
 type FakeRoom = {
@@ -17,7 +17,20 @@ type FakeRoom = {
   disconnected: boolean;
 };
 
-const { rooms } = vi.hoisted(() => ({ rooms: [] as FakeRoom[] }));
+const { rooms, stills } = vi.hoisted(() => ({
+  rooms: [] as FakeRoom[],
+  /** Camera stills the page takes, each with its handler and whether it was stopped. */
+  stills: [] as { maxChars: number; onStill: (data: string) => void; stopped: boolean }[],
+}));
+vi.mock("../src/cameraStills", () => ({
+  cameraStills: (_stream: unknown, maxChars: number, onStill: (data: string) => void) => {
+    const still = { maxChars, onStill, stopped: false };
+    stills.push(still);
+    return () => {
+      still.stopped = true;
+    };
+  },
+}));
 vi.mock("@urun-sh/openai/realtime-video", () => ({
   joinRealtimeVideo: (grant: Record<string, unknown>) => {
     const room: FakeRoom = {
@@ -105,15 +118,43 @@ class FakeAudio {
   }
 }
 
+/** The host's WebRTC peer, as far as answering its offer goes. */
+class FakePeer {
+  static all: FakePeer[] = [];
+  remote: unknown = null;
+  localDescription: { sdp: string } | null = null;
+  iceGatheringState = "complete";
+  ondatachannel: ((event: { channel: unknown }) => void) | null = null;
+  constructor() {
+    FakePeer.all.push(this);
+  }
+  async setRemoteDescription(description: unknown) {
+    this.remote = description;
+  }
+  async setLocalDescription() {
+    this.localDescription = { sdp: "answer" };
+  }
+  getTransceivers() {
+    return [];
+  }
+  async getStats() {
+    return new Map();
+  }
+  close() {}
+}
+
 const grant = { url: "https://sfu.lax.example", token: "viewer-1", gen: 1, room: "voice-1" };
 const screenTrack = { kind: "video", muted: false, addEventListener() {} };
 const micTrack = { kind: "audio", enabled: true, stop() {} };
 const voiceTrack = { kind: "audio", muted: false };
 let notices: CallNotice[];
 
+/** The call the last openCall started. */
+let call: HostCall;
+
 function openCall() {
   notices = [];
-  startCall({ hostUrl: "https://host", grant: "g", botId: "b", onNotice: (notice) => notices.push(notice) });
+  call = startCall({ hostUrl: "https://host", grant: "g", botId: "b", onNotice: (notice) => notices.push(notice) });
   const socket = FakeSocket.last;
   socket.readyState = FakeSocket.OPEN;
   socket.onopen?.();
@@ -127,15 +168,23 @@ const lastScreen = () => notices.findLast((notice) => notice.type === "screen-st
 const roomVoice = () => FakeAudio.all.find((audio) => (audio.srcObject as FakeMediaStream | null)?.tracks[0] === voiceTrack);
 /** The mic getUserMedia hands the page; awaiting it lets the page's own continuation run first. */
 const micStream = Promise.resolve(new FakeMediaStream([micTrack]));
+const cameraTrack = { kind: "video", stop() {} };
+const cameraStream = Promise.resolve(new FakeMediaStream([cameraTrack]));
+/** Lets the page's pending promise chains (an answer, a report) run. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 beforeEach(() => {
   rooms.length = 0;
+  stills.length = 0;
   FakeAudio.all = [];
+  FakePeer.all = [];
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal("MediaStream", FakeMediaStream);
   vi.stubGlobal("Audio", FakeAudio);
-  vi.stubGlobal("RTCPeerConnection", function RTCPeerConnection() {});
-  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: () => micStream } });
+  vi.stubGlobal("RTCPeerConnection", FakePeer);
+  vi.stubGlobal("navigator", {
+    mediaDevices: { getUserMedia: (constraints: { video?: unknown }) => (constraints.video ? cameraStream : micStream) },
+  });
 });
 
 afterEach(() => {
@@ -211,8 +260,8 @@ describe("callHost session room: voice", () => {
 
     rooms[0].tracks.get("audio")?.(voiceTrack);
     expect(voiceFrames(socket)).toEqual([{ type: "voice-direct", room: "voice-1", on: true }]);
-    // Muted until the bot stops relaying its voice and says so.
-    expect(roomVoice()?.muted).toBe(true);
+    // No peer carries the voice: the room's plays before the bot answers.
+    expect(roomVoice()?.muted).toBe(false);
 
     socket.receive({ type: "session-voice", on: true });
     expect(roomVoice()?.muted).toBe(false);
@@ -248,5 +297,58 @@ describe("callHost session room: voice", () => {
 
     rooms[0].tracks.get("audio")?.(voiceTrack);
     expect(voiceFrames(socket)).toEqual([]);
+  });
+});
+
+describe("callHost fallback peer", () => {
+  const offer = { type: "rtc.offer", sdp: "offer", iceServers: [], camera: "2" };
+  const answers = (socket: FakeSocket) => socket.sent.filter((frame) => frame.type === "rtc.answer");
+
+  it("holds the host's offer while the rooms carry the call, and reports no fallback", async () => {
+    const socket = openCall();
+    socket.receive(offer);
+    socket.receive({ type: "ready" });
+    await settle();
+    expect(FakePeer.all).toEqual([]);
+    expect(answers(socket)).toEqual([]);
+
+    socket.receive({ type: "ended", reason: "done" });
+    await settle();
+    expect(socket.sent.find((frame) => frame.type === "rtc.report")).toEqual({
+      type: "rtc.report",
+      reason: "done",
+      stats: { fallback: null },
+    });
+  });
+
+  it("answers the held offer when the caller takes the screen, and sends the take once control opens", async () => {
+    const socket = openCall();
+    socket.receive(offer);
+    call.setControl(true);
+    await settle();
+    expect(FakePeer.all).toHaveLength(1);
+    expect(answers(socket)).toEqual([{ type: "rtc.answer", sdp: "answer" }]);
+
+    const sent: unknown[] = [];
+    const channel = { label: "control", readyState: "open", send: (data: string) => sent.push(JSON.parse(data)) };
+    FakePeer.all[0].ondatachannel?.({ channel });
+    expect(sent).toEqual([{ type: "control", human: true }]);
+
+    call.hangUp();
+    await settle();
+    expect(socket.sent.find((frame) => frame.type === "rtc.report")).toMatchObject({ stats: { fallback: "control" } });
+  });
+
+  it("sends the camera as stills on the socket until the peer carries it", async () => {
+    const socket = openCall();
+    socket.receive(offer);
+    await call.setCamera(true);
+    expect(stills).toHaveLength(1);
+    expect(stills[0].maxChars).toBeLessThan(16 * 1024);
+    stills[0].onStill("jpeg-1");
+    expect(socket.sent.at(-1)).toEqual({ type: "camera", mime: "image/jpeg", data: "jpeg-1" });
+
+    call.setControl(true);
+    expect(stills[0].stopped).toBe(true);
   });
 });
