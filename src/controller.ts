@@ -19,7 +19,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
-import { type AvatarEvent, AvatarVideo, avatarVideoProblem } from "./avatar-video";
+import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarVideoProblem } from "./avatar-video";
 import { BridgeAudio, type CallState, type ShareState, type ShareTarget } from "./bridge-audio";
 import { type CameraStill, CameraStills } from "./camera-stills";
 import type { HumanInput } from "./human-input";
@@ -137,6 +137,10 @@ export class LiveController {
 	#avatarVoice = false;
 	/** The caller barged in: the rest of the avatar's current reply is dropped until its next reply. */
 	#avatarVoiceCut = false;
+	/** The avatar room's latest play-only token (participant tokens only); the page gets each one. */
+	#avatarGrant: { grant: AvatarViewerGrant; expiresAt: number | null } | undefined;
+	/** The page plays the avatar's room itself: the avatar's video and voice stay off the bridge. */
+	#avatarDirect = false;
 	#cameraOn = false;
 	#camera: CameraStill | undefined;
 	#cameraFeed: CameraStills | undefined;
@@ -281,6 +285,7 @@ export class LiveController {
 			this.#stillTimer = setInterval(() => this.#guard(() => this.#sendCameraStill()), CAMERA_STILL_MS);
 			this.#bridge.send({ type: "share", ...this.#share });
 			this.#bridge.send({ type: "control", human: false });
+			this.#sendAvatarGrant();
 			// The browser share launches Chromium only when turned on; its files are copied to local disk
 			// now, so that launch does not page Chromium in from a network home.
 			const chrome = findChromium();
@@ -519,7 +524,7 @@ export class LiveController {
 				this.#bridge?.send({ type: "transcript", who: "you", text: event.delta });
 				if (this.#director && Date.now() - this.#lastBotSpeechAt > BARGE_IN_MS) {
 					this.#setControls(this.#director.userSpeech());
-					this.#avatarVoiceCut = true;
+					this.#cutAvatarVoice(true);
 					this.#replyAudioAt = 0;
 				}
 				break;
@@ -646,6 +651,13 @@ export class LiveController {
 			onStop: () => this.#guard(() => this.stop()),
 			onControl: human => this.#guard(() => this.setHumanControl(human)),
 			onInput: input => this.#guard(() => this.#humanInput(input)),
+			onAvatarDirect: (room, on) =>
+				this.#guard(() => {
+					if (room !== this.#avatarGrant?.grant.room) return;
+					this.#avatarDirect = on;
+					// The page starts with the room's voice on: a reply cut before it took over stays cut.
+					if (on && this.#avatarVoiceCut) this.#bridge?.send({ type: "avatar-voice", on: false });
+				}),
 			onClose: () => this.#guard(hangUp),
 		});
 	}
@@ -958,7 +970,7 @@ export class LiveController {
 		this.#setControls(director.botSpeech(delta));
 		if (!wasSpeaking && director.speaking) {
 			this.#replyTiming = { at: Date.now() };
-			this.#avatarVoiceCut = false;
+			this.#cutAvatarVoice(false);
 		}
 	}
 
@@ -986,7 +998,8 @@ export class LiveController {
 	#onAvatarH264(video: AvatarVideo, accessUnit: Uint8Array): void {
 		const bridge = this.#bridge;
 		if (video !== this.#video || !bridge || !this.#bridgeReady) return;
-		this.#countAvatarFrame(bridge.sendH264(accessUnit));
+		// A page that plays the room itself has the frame already: count it without sending it.
+		this.#countAvatarFrame(this.#avatarDirect || bridge.sendH264(accessUnit));
 	}
 
 	#countAvatarFrame(sent: boolean): void {
@@ -1001,11 +1014,24 @@ export class LiveController {
 		this.#videoFrames += 1;
 	}
 
-	/** The avatar's own voice replaces the session's TTS on the bridge from its first chunk on. */
+	/** The avatar's own voice replaces the session's TTS on the bridge from its first chunk on (on the
+	 *  page itself, when the page plays the room). */
 	#onAvatarAudio(video: AvatarVideo, pcm: Uint8Array): void {
 		if (video !== this.#video) return;
 		this.#avatarVoice = true;
-		if (this.#bridgeReady && !this.#avatarVoiceCut) this.#bridge?.sendAudio(pcm);
+		if (this.#bridgeReady && !this.#avatarVoiceCut && !this.#avatarDirect) this.#bridge?.sendAudio(pcm);
+	}
+
+	/** Drops (barge-in) or restores (next reply) the avatar's voice, on the bridge or on the page. */
+	#cutAvatarVoice(cut: boolean): void {
+		if (cut === this.#avatarVoiceCut) return;
+		this.#avatarVoiceCut = cut;
+		if (this.#avatarDirect) this.#bridge?.send({ type: "avatar-voice", on: !cut });
+	}
+
+	#sendAvatarGrant(): void {
+		const avatar = this.#avatarGrant;
+		if (avatar && this.#bridgeReady) this.#bridge?.send({ type: "avatar", ...avatar.grant, expiresAt: avatar.expiresAt });
 	}
 
 	#onAvatarEvent(video: AvatarVideo, event: AvatarEvent): void {
@@ -1034,9 +1060,16 @@ export class LiveController {
 				if (director) this.#setControls(director.status(event.status));
 				return;
 			}
+			case "viewer":
+				if (event.grant.room !== this.#avatarGrant?.grant.room) this.#avatarDirect = false;
+				this.#avatarGrant = { grant: event.grant, expiresAt: event.expiresAt };
+				this.#sendAvatarGrant();
+				return;
 			case "ended":
 				this.#video = undefined;
 				this.#director = undefined;
+				this.#avatarGrant = undefined;
+				this.#avatarDirect = false;
 				if (event.failed) this.#notify(`uRun Live avatar video ended: ${event.reason}`, "warning");
 				this.#status(event.failed ? `avatar video ended: ${event.reason}` : this.#idleStatus());
 				this.#sendState();
@@ -1048,6 +1081,8 @@ export class LiveController {
 		const video = this.#video;
 		this.#video = undefined;
 		this.#director = undefined;
+		this.#avatarGrant = undefined;
+		this.#avatarDirect = false;
 		this.#replyTiming = undefined;
 		this.#replyAudioAt = 0;
 		video?.stop();

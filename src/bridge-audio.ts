@@ -10,16 +10,24 @@
  * stills for the model). Every other frame is JSON text, and an unknown type is ignored.
  *   in:  mute {muted} | video-enable {who, on} | voice {voice} | media {video:"h264", camera?} |
  *        media-tags | share {target:"browser"|"computer", on} | control {human} |
- *        input {kind, ...} (human-input.ts) | stop
+ *        input {kind, ...} (human-input.ts) | avatar-direct {room, on} | stop
  *   out: status | ready {sessionId} | transcript {who, text} |
  *        state {mic, camera, botVideo} | voices {voices: [{id, label, hint?}], voice} |
  *        share {browser, computer} | screen {on, title, source} | control {human, source?} |
- *        media {video:"h264", camera?:"h264"} | ended {reason}
+ *        media {video:"h264", camera?:"h264"} | avatar {url, token, gen, room, expiresAt} |
+ *        avatar-voice {on} | ended {reason}
  * `voices` follows `ready` and answers every `voice` pick with the voice now speaking. `control`
  * {human:true} is the caller taking the shared screen (the agent's browser and computer pause), and
  * {human:false} giving it back; the bot answers each, and sends {human:false} after `ready`, so the
  * page shows who drives. Input counts only while the caller has control.
+ * Avatar direct: with participant tokens, `avatar` hands the page a play-only token
+ * for the avatar's SFU room (after `ready`, and again at each token refresh or new room). A page that
+ * plays the room itself answers `avatar-direct {room, on:true}`; from then the avatar's video and
+ * voice for that room stop riding the bridge, and `avatar-voice {on}` mutes and unmutes the room's
+ * voice on the page (off at a barge-in, on at the next reply). `avatar-direct {on:false}` (the page's
+ * join failed or ended) puts them back on the bridge. A page that ignores `avatar` changes nothing.
  */
+import type { AvatarViewerGrant } from "./avatar-video";
 import { type HumanInput, parseHumanInput } from "./human-input";
 import type { VoiceOption } from "./voices";
 
@@ -63,6 +71,8 @@ export interface BridgeHandlers {
 	onControl(human: boolean): void;
 	/** The caller's pointer, wheel, key or text on the shared screen. */
 	onInput(input: HumanInput): void;
+	/** The page plays the avatar's room `room` itself (true), or stopped or failed to (false). */
+	onAvatarDirect(room: string, on: boolean): void;
 	onStop(): void;
 	/** The socket closed (either side); not called after a local `end()`. */
 	onClose(): void;
@@ -86,6 +96,8 @@ export type BridgeEvent =
 	| ({ type: "share" } & ShareState)
 	| { type: "screen"; on: boolean; title: string; source: "browser" | "desktop" }
 	| { type: "control"; human: boolean; source?: "browser" | "desktop" }
+	| ({ type: "avatar"; expiresAt: number | null } & AvatarViewerGrant)
+	| { type: "avatar-voice"; on: boolean }
 	| { type: "ended"; reason: string };
 
 export class BridgeAudio {
@@ -148,6 +160,8 @@ export class BridgeAudio {
 			else if (record.type === "input") {
 				const input = parseHumanInput(record);
 				if (input) handlers.onInput(input);
+			} else if (record.type === "avatar-direct" && typeof record.room === "string" && typeof record.on === "boolean") {
+				handlers.onAvatarDirect(record.room, record.on);
 			} else if (record.type === "stop") handlers.onStop();
 		});
 		socket.addEventListener("error", () => {

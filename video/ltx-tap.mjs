@@ -16,6 +16,8 @@
 //          kind 2: one JSON event:
 //            {type:"queued", position, depth} | {type:"live"} | {type:"controls", controls}
 //            {type:"status", status} | {type:"ended", reason, failed}
+//            {type:"viewer", grant:{url, token, gen, room}, expiresAt}: a play-only token for the
+//              room (participant tokens), on join and at each refresh; a page plays the room with it
 // stderr carries logs: the SDK logs to the console, so console output is moved there.
 import { format } from "node:util";
 import readline from "node:readline";
@@ -273,12 +275,26 @@ function dial() {
 				if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "session.presence" }));
 			}, PRESENCE_MS);
 			if (!controls) mediaTimer = setTimeout(() => finish("the LTX runtime sent no media grant (session.media)", true), MEDIA_WAIT_MS);
-		} else if (frame.type === "session.media" && !controls) {
+		} else if (frame.type === "session.media") {
 			const grant = parseSessionMedia(frame);
 			if (!grant) return;
-			clearTimeout(mediaTimer);
-			controls = join(grant);
-			if (Object.keys(desired).length) controls.set(desired);
+			if (!controls) {
+				clearTimeout(mediaTimer);
+				controls = join(grant);
+				if (Object.keys(desired).length) controls.set(desired);
+			} else {
+				// With short-lived participant tokens the hub re-sends session.media at each token's
+				// half-life: the leg's next redial presents the fresh token.
+				try {
+					video.session.refreshGrant(grant);
+				} catch (error) {
+					console.warn(`ltx-tap: token refresh refused: ${error.message}`);
+				}
+			}
+			const viewerToken = frame.sfu.viewer_token;
+			if (typeof viewerToken === "string" && viewerToken) {
+				event({ type: "viewer", grant: { ...grant, token: viewerToken }, expiresAt: frame.sfu.expires_at ?? null });
+			}
 		} else if (frame.type === "error") {
 			lastError = frame.error?.message ?? frame.message ?? JSON.stringify(frame);
 			if (frame.error?.code === "session_time_limit") finish("the LTX session reached its time limit", false);
