@@ -7,6 +7,8 @@
 // avatar down the bridge; a leg that fails or ends says `on:false` and the bridge carries it again.
 import { joinRealtimeVideo, type SfuRoomGrant } from "@urun-sh/openai/realtime-video";
 
+import { roomVoice } from "./roomVoice";
+
 export type AvatarRoomEvents = {
   /** The room's video while it plays; null when it stops. */
   onVideo(stream: MediaStream | null): void;
@@ -41,10 +43,7 @@ export function joinAvatarRoom(grant: SfuRoomGrant, events: AvatarRoomEvents): A
   const video = joinRealtimeVideo(grant);
   // WebRTC only: the avatar's tracks play in plain media elements.
   video.session.negotiateMediaTransport({ allowWebTransport: false });
-  const voice = new Audio();
-  let context: AudioContext | null = null;
-  let analyser: AnalyserNode | null = null;
-  let samples: Float32Array<ArrayBuffer> | null = null;
+  const voice = roomVoice(true);
   let direct = false;
   let left = false;
 
@@ -70,19 +69,7 @@ export function joinAvatarRoom(grant: SfuRoomGrant, events: AvatarRoomEvents): A
     else show();
   });
   const offAudio = video.stream("audio").on("track", (track) => {
-    if (left) return;
-    context?.close().catch(() => undefined);
-    context = null;
-    analyser = null;
-    voice.srcObject = track ? new MediaStream([track]) : null;
-    if (!track) return;
-    voice.play().catch(() => events.onAudioBlocked());
-    if (typeof AudioContext === "function") {
-      context = new AudioContext();
-      analyser = context.createAnalyser();
-      samples = new Float32Array(analyser.fftSize);
-      context.createMediaStreamSource(new MediaStream([track])).connect(analyser);
-    }
+    if (!left) voice.play(track, () => events.onAudioBlocked());
   });
   const offPhase = video.session.onPhase((phase) => {
     if (phase.name === "error" || phase.name === "unavailable") stopDirect();
@@ -93,17 +80,9 @@ export function joinAvatarRoom(grant: SfuRoomGrant, events: AvatarRoomEvents): A
     refresh(next) {
       video.session.refreshGrant(next);
     },
-    setVoice(on) {
-      voice.muted = !on;
-    },
-    power() {
-      if (!analyser || !samples || voice.muted) return 0;
-      analyser.getFloatTimeDomainData(samples);
-      let sum = 0;
-      for (const sample of samples) sum += sample * sample;
-      return sum / samples.length;
-    },
-    resumeAudio: () => voice.play(),
+    setVoice: (on) => voice.setOn(on),
+    power: () => voice.power(),
+    resumeAudio: () => voice.resume(),
     leave() {
       if (left) return;
       stopDirect();
@@ -111,8 +90,7 @@ export function joinAvatarRoom(grant: SfuRoomGrant, events: AvatarRoomEvents): A
       offVideo();
       offAudio();
       offPhase();
-      voice.srcObject = null;
-      context?.close().catch(() => undefined);
+      voice.close();
       video.disconnect();
     },
   };
