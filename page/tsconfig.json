@@ -10,5 +10,5 @@
     "isolatedModules": true,
     "jsx": "react-jsx"
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "test/**/*.tsx"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "standalone/**/*.tsx", "test/**/*.ts", "test/**/*.tsx"]
 }

@@ -23,21 +23,34 @@ import { CLIP_FRAMES, DEFAULT_AVATAR_LOOK } from "./avatar";
 import { LiveController, lastAssistantText, messageText } from "./controller";
 import { parseEditOp } from "./create/workspace";
 import { composeLtxPrompt } from "./ltxDirector";
+import { type PageHost, servePage } from "./page-host";
 
 const COMMAND = "urun-live";
 const SHORTCUT = "ctrl+alt+u";
-const SUBCOMMANDS = ["start", "stop", "key", "status", "say", "play", "mute", "unmute", "headphones", "endpoint", "text", "bridge", "video", "avatar"];
+const SUBCOMMANDS = ["start", "stop", "key", "status", "say", "play", "mute", "unmute", "headphones", "endpoint", "text", "bridge", "page", "video", "avatar"];
 
-const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|mute|unmute|headphones [on|off]|endpoint [url|reset]|text|video [on|off|clip 65|121]|avatar [prompt|reset]>
+const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|mute|unmute|headphones [on|off]|endpoint [url|reset]|text|page|video [on|off|clip 65|121]|avatar [prompt|reset]>
   key              paste your uRun API key (masked prompt; also: URUN_API_KEY env var)
   start            start a voice session with microphone and speaker
   text             start a session without audio devices (drive with say/play)
   bridge <ws-url> [by]  voice call whose audio comes from and goes to that socket (a call host's loopback bridge)
+  page             open the call page in your browser (served from this machine): voice, avatar, camera, screen and chat
   say <text>       type what you would say
   play <file>      stream an audio file as if spoken (needs ffmpeg)
   video on|off     the bot's LTX avatar video beside the voice call (same voice session); down the bridge, speaking in its own voice
   video clip 65|121  frames per avatar clip: 65 (default) starts speaking sooner, 121 runs longer shots
   avatar [prompt|reset]  show or set the avatar's look and scene (kept in the key file)`;
+
+/** Best effort: the link is in the notice too, for a machine with no browser opener. */
+function openInBrowser(url: string): void {
+	const command =
+		process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
+	try {
+		Bun.spawn(command, { stdio: ["ignore", "ignore", "ignore"] }).unref();
+	} catch {
+		// No opener on this machine.
+	}
+}
 
 /** omp exposes its agent dir through the host package namespace; Pi has none and falls back to env/home. */
 function hostAgentDir(pi: ExtensionAPI): string | undefined {
@@ -98,6 +111,21 @@ export default function urunLive(pi: ExtensionAPI): void {
 		} catch (error) {
 			ctx.ui.notify(`uRun Live failed to start: ${error instanceof Error ? error.message : String(error)}`, "error");
 		}
+	}
+
+	let pageHost: PageHost | undefined;
+
+	/** The call page on this machine: each call it starts runs on a bridge to its own server. */
+	function page(ctx: ExtensionContext): void {
+		if (!credentials(ctx)) return;
+		pageHost ??= servePage(async url => {
+			if (controller.active) throw new Error("A uRun Live call is already running here; end it first.");
+			const creds = resolveCredentials(agentDir);
+			if (!creds) throw new Error(`No uRun API key. Run /${COMMAND} key (or set URUN_API_KEY).`);
+			await controller.start(ctx, creds, { audio: false, bridge: { url } });
+		});
+		openInBrowser(pageHost.url);
+		ctx.ui.notify(`uRun Live call page: ${pageHost.url}`, "info");
 	}
 
 	async function setKey(args: string, ctx: ExtensionCommandContext): Promise<void> {
@@ -234,6 +262,9 @@ export default function urunLive(pi: ExtensionAPI): void {
 					case "bridge":
 						await bridge(ctx, restParts);
 						return;
+					case "page":
+						page(ctx);
+						return;
 					case "stop":
 						controller.stop();
 						ctx.ui.notify("uRun Live stopped.", "info");
@@ -293,6 +324,8 @@ export default function urunLive(pi: ExtensionAPI): void {
 	});
 	pi.on("session_shutdown", () => {
 		controller.stop();
+		pageHost?.stop();
+		pageHost = undefined;
 	});
 	// Progress text (assistant turns that end in tool calls) is quiet context for the voice model.
 	pi.on("message_end", (event, ctx) => {

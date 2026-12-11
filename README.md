@@ -70,6 +70,7 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `/urun-live text` | Start a session without audio devices; drive it with `say` and `play` |
 | `/urun-live video [on\|off]` | Turn the avatar on or off during a web call |
 | `/urun-live avatar [look\|reset]` | Show or set the avatar's look and scene |
+| `/urun-live page` | Open the call page in your browser, served from this machine: voice, avatar, camera, screen and chat |
 | `/urun-live bridge <ws-url>` | Connect a web call page to the session |
 | `/urun-live endpoint [url\|reset]` | Show or set the uRun API endpoint |
 
@@ -92,6 +93,8 @@ urun-live connects your session to uRun's realtime voice agent. The voice agent 
 Other extensions can claim spoken requests before they reach the coding agent, for example to route them to a teammate. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 The call page lives in [`page/`](page): React components for a web call through a call host. The host bridges the call's signaling over one WebSocket, `/voice/call`. The page takes the bot's voice, shared screen and avatar from their own realtime video rooms, and answers the host's single WebRTC peer only as a fallback: when a room does not carry its stream in time, or when the caller takes control of the shared screen. An app installs this repo at a commit (`github:urun-sh/urun-live#<sha>`), imports `CallRoom` from `@urun-sh/urun-live/page/src` and the styles from `@urun-sh/urun-live/page/src/call.css`, and transpiles `@urun-sh/urun-live`, which ships TypeScript sources. It brings its own `react` and `@urun-sh/openai`.
+
+`/urun-live page` is the same page with no app: a server on `127.0.0.1` serves the prebuilt bundle in `page/dist` and is its call host. It offers no WebRTC peer, so every stream rides the rooms and the caller's control of the shared screen rides the socket. The link carries a random code in its fragment; only a page opened from that link can start a call. After changing the page, run `npm run build` in `page/` (`npm run build:check` fails while `page/dist` is stale).
 
 ## Learn more
 
