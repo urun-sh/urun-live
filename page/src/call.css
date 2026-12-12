@@ -1,35 +1,101 @@
-/* The full-screen call page (/call/<token>): Meet-like, phone first. */
-html,
-body {
-  margin: 0;
-  background: #202124;
-}
-
+/* The full-screen call page (/call/<token>): Meet-like, phone first, dark.
+   Colors, type, radii and shadows are uRun's design tokens (urun-site globals.css, its dark theme),
+   named here as --oc-* so the page needs no Tailwind and looks the same wherever it is served. */
 .oc-room {
+  /* Neutrals: gray-950, 900, 800, 700 (surfaces, darkest first) and white alphas for strokes and glass. */
+  --oc-bg: oklch(20.46% 0 0);
+  --oc-surface: oklch(22.64% 0 0);
+  --oc-raised: oklch(26.86% 0 0);
+  --oc-raised-hover: oklch(32.11% 0 0);
+  --oc-stroke: oklch(100% 0 0 / 10%);
+  --oc-stroke-strong: oklch(100% 0 0 / 16%);
+  --oc-glass: oklch(20.46% 0 0 / 56%);
+  --oc-glass-strong: oklch(20.46% 0 0 / 80%);
+  --oc-glass-hover: oklch(100% 0 0 / 16%);
+  /* Text: strong (gray-0), sub (gray-400), soft (gray-500). */
+  --oc-text: oklch(100% 0 0);
+  --oc-text-sub: oklch(71.55% 0 0);
+  --oc-text-soft: oklch(58.29% 0 0);
+  /* The one accent: blue-500 fills under white text, blue-400 rings, blue-300 text on dark. */
+  --oc-accent: oklch(55.5% 0.2449 266.68);
+  --oc-accent-hover: oklch(53.11% 0.2206 267.25);
+  --oc-accent-ring: oklch(63.6% 0.1945 264.29);
+  --oc-accent-text: oklch(78.95% 0.106 263.43);
+  --oc-accent-soft: oklch(59.13% 0.2219 268.05 / 24%);
+  /* States: red-600 (hang up), red-300 text on its red-alpha-24 tint; green-500 live; yellow-500 waiting. */
+  --oc-danger: oklch(61.39% 0.2142 22.34);
+  --oc-danger-hover: oklch(55.6% 0.2038 23.58);
+  --oc-danger-soft: oklch(64.71% 0.2288 22.47 / 24%);
+  --oc-danger-text: oklch(78.69% 0.125 14.78);
+  --oc-live: oklch(71.39% 0.1762 153.08);
+  --oc-waiting: oklch(81.24% 0.1619 81.39);
+  /* Radii (radius-10, radius-20), elevation (shadow-regular-md's shape, darker for a dark page). */
+  --oc-r-sm: 10px;
+  --oc-r-lg: 20px;
+  --oc-shadow: 0 16px 32px -12px oklch(0% 0 0 / 56%);
+  --oc-ease: cubic-bezier(0.2, 0, 0, 1);
+  --oc-fast: 160ms;
+
   position: fixed;
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: #202124;
-  color: #e8eaed;
-  font-family: Inter, system-ui, -apple-system, sans-serif;
+  background: var(--oc-bg);
+  color: var(--oc-text);
+  color-scheme: dark;
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 20px;
+  letter-spacing: -0.006em;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv11", "tnum";
   overflow: hidden;
   -webkit-tap-highlight-color: transparent;
+}
+html,
+body {
+  margin: 0;
+  background: oklch(20.46% 0 0);
+}
+
+/* Every control: quick, eased colour changes, a slight press, and the accent ring for the keyboard. */
+.oc-room button,
+.oc-room a,
+.oc-room input,
+.oc-room textarea {
+  transition:
+    background-color var(--oc-fast) var(--oc-ease),
+    color var(--oc-fast) var(--oc-ease),
+    border-color var(--oc-fast) var(--oc-ease),
+    box-shadow var(--oc-fast) var(--oc-ease),
+    opacity var(--oc-fast) var(--oc-ease),
+    scale var(--oc-fast) var(--oc-ease);
+}
+.oc-room button:active:not(:disabled) {
+  scale: 0.96;
+}
+.oc-room :focus-visible {
+  outline: 2px solid var(--oc-accent-ring);
+  outline-offset: 2px;
 }
 
 .oc-gone {
   justify-content: center;
   align-items: center;
+  gap: 8px;
   text-align: center;
   padding: 24px;
 }
 .oc-gone h1 {
-  font-size: 22px;
+  font-size: 20px;
+  line-height: 28px;
   font-weight: 600;
-  margin: 0 0 8px;
+  letter-spacing: -0.01em;
+  margin: 0;
 }
 .oc-gone p {
-  color: #9aa0a6;
+  max-width: 36ch;
+  color: var(--oc-text-sub);
   margin: 0;
 }
 
@@ -42,31 +108,42 @@ body {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: max(14px, env(safe-area-inset-top)) 16px 24px;
-  background: linear-gradient(#202124cc, #20212400);
+  padding: max(16px, env(safe-area-inset-top)) 20px 32px;
+  background: linear-gradient(oklch(0% 0 0 / 56%), oklch(0% 0 0 / 0%));
+  pointer-events: none;
 }
 .oc-name {
-  font-size: 18px;
+  font-size: 16px;
+  line-height: 24px;
   font-weight: 600;
+  letter-spacing: -0.011em;
 }
 .oc-conn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: #bdc1c6;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: 0;
+  color: var(--oc-text-sub);
 }
 .oc-conn i {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: #fbbc04;
+  background: var(--oc-waiting);
+  box-shadow: 0 0 0 3px oklch(81.24% 0.1619 81.39 / 24%);
+  animation: oc-pulse 1.6s var(--oc-ease) infinite;
 }
 .oc-conn[data-phase="live"] i {
-  background: #34a853;
+  background: var(--oc-live);
+  box-shadow: 0 0 0 3px oklch(71.39% 0.1762 153.08 / 24%);
+  animation: none;
 }
 .oc-conn[data-phase="ended"] i {
-  background: #ea4335;
+  background: var(--oc-danger);
+  box-shadow: none;
+  animation: none;
 }
 
 .oc-stage {
@@ -76,8 +153,9 @@ body {
   align-items: center;
   justify-content: center;
   margin: 8px;
-  border-radius: 16px;
-  background: #3c4043;
+  border-radius: var(--oc-r-lg);
+  background: radial-gradient(120% 90% at 50% 40%, var(--oc-raised), var(--oc-surface) 70%);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
   overflow: hidden;
 }
 .oc-botvideo {
@@ -86,32 +164,52 @@ body {
   /* The avatar is 16:9; show the whole frame on a portrait phone rather than crop the face. */
   object-fit: contain;
   background: #000;
+  animation: oc-fade 320ms var(--oc-ease);
 }
 .oc-avatar {
+  position: relative;
   width: 128px;
   height: 128px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #5f6368;
-  font-size: 56px;
-  font-weight: 600;
-  color: #fff;
-  box-shadow: 0 0 0 0 #8ab4f8;
-  transition: box-shadow 120ms ease-out;
+  background: linear-gradient(160deg, var(--oc-raised-hover), var(--oc-raised));
+  box-shadow:
+    inset 0 0 0 1px var(--oc-stroke-strong),
+    0 0 0 0 var(--oc-accent-soft);
+  font-size: 48px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--oc-text);
+  transition: box-shadow 200ms var(--oc-ease);
 }
 .oc-avatar[data-speaking="true"] {
-  box-shadow: 0 0 0 10px #8ab4f866;
+  box-shadow:
+    inset 0 0 0 1px var(--oc-stroke-strong),
+    0 0 0 10px var(--oc-accent-soft);
+}
+/* Calling: a soft ring spreads from the avatar until the bot picks up. */
+.oc-room[data-phase="connecting"] .oc-avatar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--oc-stroke-strong);
+  animation: oc-ring 1.8s var(--oc-ease) infinite;
 }
 .oc-note {
   position: absolute;
   top: 88px;
   margin: 0;
-  padding: 6px 12px;
+  padding: 6px 14px;
   border-radius: 999px;
-  background: #00000080;
+  background: var(--oc-glass);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
   font-size: 13px;
+  animation: oc-fade var(--oc-fast) var(--oc-ease);
 }
 .oc-ended {
   position: absolute;
@@ -120,34 +218,51 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 16px;
+  gap: 8px;
   padding: 24px;
   text-align: center;
-  background: #202124e6;
+  background: oklch(20.46% 0 0 / 80%);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  animation: oc-fade 240ms var(--oc-ease);
 }
 .oc-ended p {
+  max-width: 32ch;
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 .oc-ended small {
-  color: #9aa0a6;
+  max-width: 40ch;
+  color: var(--oc-text-sub);
   font-size: 14px;
+  line-height: 20px;
+}
+.oc-ended button {
+  margin-top: 16px;
 }
 .oc-self {
   position: absolute;
   z-index: 2;
-  right: 16px;
+  right: 20px;
   bottom: calc(104px + env(safe-area-inset-bottom));
   width: 96px;
   height: 136px;
-  border-radius: 12px;
+  border-radius: var(--oc-r-sm);
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #5f6368;
-  box-shadow: 0 2px 8px #0008;
-  font-size: 13px;
+  background: var(--oc-raised);
+  box-shadow:
+    inset 0 0 0 1px var(--oc-stroke-strong),
+    var(--oc-shadow);
+  color: var(--oc-text-sub);
+  font-size: 12px;
+  font-weight: 500;
+  transition: translate 200ms var(--oc-ease);
 }
 /* The self-view drags to any corner (useCornerDrag), clear of the header and the controls. */
 .oc-self[data-corner] {
@@ -157,14 +272,15 @@ body {
 }
 .oc-self[data-dragging="true"] {
   cursor: grabbing;
+  transition: none;
 }
 .oc-self[data-corner$="left"] {
   right: auto;
-  left: 16px;
+  left: 20px;
 }
 .oc-self[data-corner^="top"] {
   bottom: auto;
-  top: calc(max(14px, env(safe-area-inset-top)) + 64px);
+  top: calc(max(16px, env(safe-area-inset-top)) + 64px);
 }
 .oc-self video {
   width: 100%;
@@ -176,40 +292,52 @@ body {
   position: absolute;
   top: 6px;
   right: 6px;
-  width: 20px;
-  height: 20px;
-  padding: 3px;
+  width: 22px;
+  height: 22px;
+  padding: 4px;
+  box-sizing: border-box;
   border-radius: 50%;
-  background: #ea4335;
+  background: var(--oc-danger);
   color: #fff;
+  box-shadow: 0 1px 4px oklch(0% 0 0 / 40%);
 }
 
 .oc-captions {
   position: absolute;
   z-index: 2;
-  left: 16px;
-  right: 128px;
+  left: 20px;
+  right: 132px;
   bottom: calc(104px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 4px;
+  pointer-events: none;
 }
 .oc-captions p {
+  max-width: 100%;
+  box-sizing: border-box;
   margin: 0;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: #000000b3;
+  /* Vertical room is a transparent border, not padding: a clamped line would show in padding. */
+  padding: 0 12px;
+  border-block: 8px solid transparent;
+  border-radius: var(--oc-r-sm);
+  background: var(--oc-glass-strong);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
   font-size: 15px;
-  line-height: 1.35;
+  line-height: 22px;
+  letter-spacing: -0.011em;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  animation: oc-fade var(--oc-fast) var(--oc-ease);
 }
 .oc-captions b {
-  color: #8ab4f8;
+  color: var(--oc-text-sub);
   font-weight: 600;
-  margin-right: 4px;
+  margin-right: 6px;
 }
 
 /* Chat: over the whole call on a phone, a panel beside it on a wide screen (below). */
@@ -220,19 +348,23 @@ body {
   display: flex;
   flex-direction: column;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
-  background: #202124;
-  color: #e8eaed;
+  background: var(--oc-bg);
+  color: var(--oc-text);
+  animation: oc-rise 200ms var(--oc-ease);
 }
 .oc-chat-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 8px 8px 16px;
+  padding: 10px 10px 10px 20px;
+  border-bottom: 1px solid var(--oc-stroke);
 }
 .oc-chat-head b {
   font-size: 16px;
+  line-height: 24px;
   font-weight: 600;
+  letter-spacing: -0.011em;
 }
 .oc-chat-close {
   width: 40px;
@@ -243,13 +375,12 @@ body {
   align-items: center;
   justify-content: center;
   background: none;
-  color: #e8eaed;
+  color: var(--oc-text-sub);
   cursor: pointer;
 }
-.oc-chat-close:hover,
-.oc-chat-close:focus-visible {
-  background: #3c4043;
-  outline: none;
+.oc-chat-close:hover {
+  background: var(--oc-raised);
+  color: var(--oc-text);
 }
 .oc-chat-close svg,
 .oc-chat-submit svg {
@@ -261,51 +392,67 @@ body {
   min-height: 0;
   overflow-y: auto;
   margin: 0;
-  padding: 8px 16px;
+  padding: 16px 20px;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--oc-raised-hover) transparent;
 }
 .oc-chat-empty {
   margin: auto 0;
-  color: #9aa0a6;
+  padding: 0 12px;
+  color: var(--oc-text-soft);
   font-size: 13px;
+  line-height: 20px;
   text-align: center;
+}
+.oc-chat-msg {
+  animation: oc-fade var(--oc-fast) var(--oc-ease);
 }
 .oc-chat-meta {
   display: flex;
   align-items: baseline;
-  gap: 6px;
-  color: #9aa0a6;
+  gap: 8px;
+  color: var(--oc-text-soft);
   font-size: 12px;
+  line-height: 16px;
+  letter-spacing: 0;
 }
 .oc-chat-meta b {
-  color: #e8eaed;
+  color: var(--oc-text);
   font-size: 13px;
   font-weight: 600;
 }
 .oc-chat-msg p {
   margin: 4px 0 0;
+  color: var(--oc-text);
   font-size: 14px;
-  line-height: 1.4;
+  line-height: 20px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .oc-chat-msg[data-state="sending"] p {
-  color: #9aa0a6;
+  color: var(--oc-text-soft);
 }
 .oc-chat-msg[data-state="failed"] .oc-chat-meta {
-  color: #ea4335;
+  color: var(--oc-danger-text);
 }
 .oc-chat-msg a {
-  color: #8ab4f8;
+  color: var(--oc-accent-text);
+  text-decoration-color: oklch(78.95% 0.106 263.43 / 40%);
+  text-underline-offset: 2px;
+}
+.oc-chat-msg a:hover {
+  text-decoration-color: currentColor;
 }
 .oc-chat-send {
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  padding: 8px 12px max(12px, env(safe-area-inset-bottom));
+  padding: 12px 12px max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--oc-stroke);
 }
 /* 16px keeps iOS from zooming the page when the field takes focus. */
 .oc-chat-send textarea {
@@ -313,21 +460,29 @@ body {
   min-width: 0;
   box-sizing: border-box;
   max-height: 120px;
-  padding: 12px 16px;
-  border: 0;
+  padding: 11px 16px;
+  border: 1px solid var(--oc-stroke);
   border-radius: 22px;
   resize: none;
-  background: #3c4043;
-  color: #e8eaed;
+  background: var(--oc-surface);
+  color: var(--oc-text);
   font: inherit;
   font-size: 16px;
   line-height: 20px;
 }
 .oc-chat-send textarea::placeholder {
-  color: #9aa0a6;
+  color: var(--oc-text-soft);
+}
+.oc-chat-send textarea:hover:not(:disabled) {
+  border-color: var(--oc-stroke-strong);
 }
 .oc-chat-send textarea:focus-visible {
-  outline: 2px solid #8ab4f8;
+  outline: none;
+  border-color: var(--oc-accent-ring);
+  box-shadow: 0 0 0 3px var(--oc-accent-soft);
+}
+.oc-chat-send textarea:disabled {
+  opacity: 0.6;
 }
 .oc-chat-submit {
   flex: none;
@@ -338,13 +493,16 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #8ab4f8;
-  color: #202124;
+  background: var(--oc-accent);
+  color: #fff;
   cursor: pointer;
 }
+.oc-chat-submit:hover:not(:disabled) {
+  background: var(--oc-accent-hover);
+}
 .oc-chat-submit:disabled {
-  background: none;
-  color: #9aa0a6;
+  background: var(--oc-raised);
+  color: var(--oc-text-soft);
   cursor: default;
 }
 .oc-chatbtn {
@@ -359,119 +517,157 @@ body {
   height: 18px;
   padding: 0 5px;
   border-radius: 9px;
-  background: #8ab4f8;
-  color: #202124;
+  background: var(--oc-accent);
+  color: #fff;
+  box-shadow: 0 0 0 2px var(--oc-bg);
   font-size: 11px;
   font-weight: 600;
   line-height: 18px;
+  letter-spacing: 0;
+  animation: oc-pop 240ms var(--oc-ease);
 }
 
+/* The control bar: a dock of round buttons under the stage, hang-up set apart at the end. */
 .oc-controls {
   display: flex;
   justify-content: center;
-  gap: 12px;
-  padding: 12px 12px max(16px, env(safe-area-inset-bottom));
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px max(16px, env(safe-area-inset-bottom));
 }
 .oc-btn {
-  width: 52px;
-  height: 52px;
+  position: relative;
+  width: 48px;
+  height: 48px;
   border: 0;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #3c4043;
-  color: #e8eaed;
+  background: var(--oc-raised);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  color: var(--oc-text);
   cursor: pointer;
 }
+.oc-btn:hover:not(:disabled) {
+  background: var(--oc-raised-hover);
+}
 .oc-btn svg {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
 }
-.oc-btn[data-kind="toggle"][data-off="false"] {
-  background: #8ab4f8;
-  color: #202124;
+/* On: a light key, so the accent stays for what needs the eye. */
+.oc-btn[data-kind="toggle"][data-off="false"],
+.oc-btn[data-open="true"] {
+  background: oklch(94.01% 0 0);
+  box-shadow: none;
+  color: oklch(20.46% 0 0);
 }
+.oc-btn[data-kind="toggle"][data-off="false"]:hover:not(:disabled),
+.oc-btn[data-open="true"]:hover {
+  background: oklch(86.07% 0 0);
+}
+/* Mic or camera off: tinted red, so it reads at a glance without shouting. */
 .oc-btn[data-kind="alert"][data-off="true"] {
-  background: #ea4335;
-  color: #fff;
+  background: var(--oc-danger-soft);
+  box-shadow: inset 0 0 0 1px oklch(64.71% 0.2288 22.47 / 32%);
+  color: var(--oc-danger-text);
+}
+.oc-btn[data-kind="alert"][data-off="true"]:hover:not(:disabled) {
+  background: oklch(64.71% 0.2288 22.47 / 32%);
 }
 .oc-hangup {
-  width: 68px;
-  border-radius: 26px;
-  background: #ea4335;
+  width: 64px;
+  margin-left: 6px;
+  border-radius: 24px;
+  background: var(--oc-danger);
+  box-shadow: none;
   color: #fff;
 }
-.oc-btn[data-open="true"] {
-  background: #8ab4f8;
-  color: #202124;
+.oc-hangup:hover:not(:disabled) {
+  background: var(--oc-danger-hover);
 }
 .oc-btn:disabled {
   cursor: progress;
-  color: #9aa0a6;
+  color: var(--oc-text-soft);
+  opacity: 0.7;
 }
 
-/* The voice menu rises 6px above its button, centred on it. */
+/* The voice menu rises 8px above its button, centred on it. */
 .oc-voicewrap {
   position: relative;
 }
 .oc-voices {
   position: absolute;
-  bottom: calc(100% + 6px);
+  bottom: calc(100% + 8px);
   left: 50%;
   translate: -50% 0;
   z-index: 4;
-  width: 264px;
+  width: 272px;
   max-height: min(60vh, 420px);
   overflow-y: auto;
   padding: 6px;
-  border-radius: 12px;
-  border: 1px solid #3c4043;
-  background: #202124;
-  box-shadow: 0 2px 8px #0008;
-  animation: oc-fade 160ms ease-out;
+  box-sizing: border-box;
+  border-radius: 16px;
+  border: 1px solid var(--oc-stroke);
+  background: var(--oc-surface);
+  box-shadow: var(--oc-shadow);
+  animation: oc-menu var(--oc-fast) var(--oc-ease);
 }
 .oc-voice {
   width: 100%;
   min-height: 44px;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--oc-r-sm);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   background: none;
-  color: #e8eaed;
+  color: var(--oc-text);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
-.oc-voice:hover,
+.oc-voice:hover {
+  background: var(--oc-raised);
+}
 .oc-voice:focus-visible {
-  background: #3c4043;
-  outline: none;
+  background: var(--oc-raised);
+  outline-offset: -2px;
+}
+.oc-voice[aria-checked="true"] {
+  background: var(--oc-accent-soft);
 }
 .oc-voice b {
   display: block;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
 }
 .oc-voice small {
   display: block;
-  color: #bdc1c6;
-  font-size: 13px;
-  line-height: 1.3;
+  color: var(--oc-text-sub);
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: 0;
 }
 .oc-voice svg {
   flex: none;
-  width: 20px;
-  height: 20px;
-  color: #8ab4f8;
+  width: 18px;
+  height: 18px;
+  color: var(--oc-accent-text);
 }
 @keyframes oc-fade {
   from {
     opacity: 0;
+  }
+}
+@keyframes oc-menu {
+  from {
+    opacity: 0;
+    scale: 0.97;
   }
 }
 @keyframes oc-rise {
@@ -480,12 +676,37 @@ body {
     opacity: 0;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .oc-voices {
-    animation: none;
+@keyframes oc-pop {
+  from {
+    scale: 0.4;
+    opacity: 0;
   }
-  .oc-screenstage[data-zoomed="false"] .oc-zoom {
-    transition: none;
+}
+@keyframes oc-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@keyframes oc-ring {
+  from {
+    scale: 1;
+    opacity: 1;
+  }
+  to {
+    scale: 1.6;
+    opacity: 0;
+  }
+}
+/* Reduced motion: no slides, pulses or presses; state changes still show, at once. */
+@media (prefers-reduced-motion: reduce) {
+  .oc-room *,
+  .oc-room *::before,
+  .oc-room *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .oc-room button:active:not(:disabled) {
+    scale: none;
   }
 }
 
@@ -499,11 +720,13 @@ body {
   .oc-stage {
     margin: 0;
     border-radius: 0;
+    box-shadow: none;
   }
   .oc-controls {
     align-items: center;
     gap: 8px;
     padding-inline: 8px;
+    padding-top: 10px;
   }
   .oc-controls > .oc-btn,
   .oc-voicewrap {
@@ -520,22 +743,28 @@ body {
     flex-basis: 60px;
     align-self: stretch;
     aspect-ratio: auto;
+    margin-left: 0;
   }
-  .oc-controls > .oc-cc {
-    position: absolute;
-    z-index: 4;
-    top: max(10px, env(safe-area-inset-top));
-    right: max(12px, env(safe-area-inset-right));
-    width: 48px;
-    height: 48px;
-  }
+  /* Over the video: glass. */
+  .oc-controls > .oc-cc,
   .oc-controls > .oc-chatbtn {
     position: absolute;
     z-index: 4;
-    top: max(10px, env(safe-area-inset-top));
-    right: calc(max(12px, env(safe-area-inset-right)) + 56px);
-    width: 48px;
-    height: 48px;
+    top: max(12px, env(safe-area-inset-top));
+    width: 44px;
+    height: 44px;
+    backdrop-filter: blur(16px) saturate(140%);
+    -webkit-backdrop-filter: blur(16px) saturate(140%);
+  }
+  .oc-controls > .oc-cc {
+    right: max(12px, env(safe-area-inset-right));
+  }
+  .oc-controls > .oc-chatbtn {
+    right: calc(max(12px, env(safe-area-inset-right)) + 52px);
+  }
+  .oc-controls > .oc-cc[data-off="true"],
+  .oc-controls > .oc-chatbtn[data-off="true"] {
+    background: var(--oc-glass);
   }
   .oc-voices {
     position: fixed;
@@ -547,11 +776,22 @@ body {
     max-height: 70vh;
     padding: 8px 8px max(8px, env(safe-area-inset-bottom));
     border-width: 1px 1px 0;
-    border-radius: 16px 16px 0 0;
+    border-radius: var(--oc-r-lg) var(--oc-r-lg) 0 0;
     animation-name: oc-rise;
+  }
+  /* The sheet's grabber. */
+  .oc-voices::before {
+    content: "";
+    display: block;
+    width: 36px;
+    height: 4px;
+    margin: 2px auto 8px;
+    border-radius: 2px;
+    background: var(--oc-stroke-strong);
   }
   .oc-captions p {
     font-size: 16px;
+    line-height: 22px;
   }
   .oc-film {
     padding: 8px;
@@ -564,6 +804,11 @@ body {
   .oc-keyboard {
     min-width: 40px;
   }
+  .oc-agent button,
+  .oc-toolbar button {
+    width: 40px;
+    height: 40px;
+  }
 }
 
 .oc-unlock {
@@ -571,11 +816,33 @@ body {
   inset: 0;
   z-index: 5;
   border: 0;
-  background: #202124d9;
-  color: #fff;
+  background: oklch(20.46% 0 0 / 80%);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  color: var(--oc-text);
   font: inherit;
   font-size: 20px;
+  line-height: 28px;
   font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  animation: oc-fade 240ms var(--oc-ease);
+}
+/* A speaker mark over the words. */
+.oc-unlock svg {
+  display: block;
+  box-sizing: border-box;
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 16px;
+  padding: 18px;
+  border-radius: 50%;
+  background: var(--oc-accent);
+  box-shadow: 0 0 0 10px var(--oc-accent-soft);
+  color: #fff;
+}
+.oc-room button.oc-unlock:active:not(:disabled) {
+  scale: none;
 }
 
 /* Presenting: the bot's shared screen fills the stage, the bot's tile and the self-view sit in a
@@ -585,7 +852,7 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding-top: calc(max(14px, env(safe-area-inset-top)) + 46px);
+  padding-top: calc(max(16px, env(safe-area-inset-top)) + 46px);
 }
 .oc-screenstage {
   background: #000;
@@ -606,14 +873,14 @@ body {
   container-type: size;
 }
 .oc-screenstage[data-zoomed="false"] .oc-zoom {
-  transition: transform 160ms ease-out;
+  transition: transform var(--oc-fast) var(--oc-ease);
 }
 /* The stage's top bar: what is shown on the left (cut short first), its buttons on the right. */
 .oc-stage-bar {
   position: absolute;
-  top: 8px;
-  left: 8px;
-  right: 8px;
+  top: 10px;
+  left: 10px;
+  right: 10px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -623,17 +890,24 @@ body {
   box-sizing: border-box;
   min-width: 0;
   margin: 0;
-  padding: 6px 12px;
+  padding: 7px 14px;
   border-radius: 999px;
-  background: #000000b3;
+  background: var(--oc-glass-strong);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
   font-size: 13px;
+  line-height: 18px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.oc-presenting b {
+  font-weight: 600;
+}
 .oc-presenting span {
   margin-left: 6px;
-  color: #bdc1c6;
+  color: var(--oc-text-sub);
 }
 .oc-presenting span::before {
   content: "· ";
@@ -647,37 +921,51 @@ body {
 .oc-stop-share,
 .oc-take-control,
 .oc-keyboard {
-  padding: 6px 12px;
+  padding: 7px 14px;
   border: 0;
   border-radius: 999px;
   font: inherit;
   font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
   cursor: pointer;
 }
 .oc-stop-share {
-  background: #ea4335;
-  color: #fff;
+  background: var(--oc-glass-strong);
+  box-shadow: inset 0 0 0 1px oklch(64.71% 0.2288 22.47 / 40%);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  color: var(--oc-danger-text);
 }
 .oc-stop-share:hover {
-  background: #d33426;
+  background: var(--oc-danger);
+  box-shadow: none;
+  color: #fff;
 }
 .oc-take-control {
-  background: #8ab4f8;
-  color: #202124;
+  background: var(--oc-accent);
+  color: #fff;
 }
 .oc-take-control:hover {
-  background: #aecbfa;
+  background: var(--oc-accent-hover);
 }
 .oc-take-control[data-driving="true"] {
-  background: #e8eaed;
+  background: oklch(94.01% 0 0);
+  color: oklch(20.46% 0 0);
+}
+.oc-take-control[data-driving="true"]:hover {
+  background: oklch(86.07% 0 0);
 }
 .oc-keyboard {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 6px;
-  background: #000000b3;
-  color: #fff;
+  padding: 7px;
+  background: var(--oc-glass-strong);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  color: var(--oc-text);
 }
 .oc-keyboard svg {
   width: 20px;
@@ -689,13 +977,14 @@ body {
     display: none;
   }
 }
-/* Driving: a blue frame round the screen, as Meet marks a remote-controlled tab. */
+/* Driving: an accent frame round the screen, as Meet marks a remote-controlled tab. */
 .oc-screenstage[data-driving="true"]::after {
   content: "";
   position: absolute;
   inset: 0;
-  border: 2px solid #8ab4f8;
+  border: 2px solid var(--oc-accent-ring);
   border-radius: inherit;
+  box-shadow: inset 0 0 24px var(--oc-accent-soft);
   pointer-events: none;
 }
 /* The field the phone's keyboard types into: on the page so it can take focus, never seen. Its 16px
@@ -719,29 +1008,42 @@ body {
   position: absolute;
   z-index: 1;
   top: 72px;
-  right: 8px;
+  right: 10px;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 4px 4px 12px;
+  padding: 4px 4px 4px 14px;
   border-radius: 999px;
-  background: #000000b3;
+  background: var(--oc-glass-strong);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
   font-size: 13px;
+  font-weight: 500;
+  animation: oc-fade var(--oc-fast) var(--oc-ease);
 }
 .oc-screenstage .oc-agent {
   top: 60px;
 }
+.oc-agent span {
+  margin-right: 4px;
+}
 .oc-agent span::before {
   content: "";
   display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 6px;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  vertical-align: 2px;
   border-radius: 50%;
-  background: #81c995;
+  background: var(--oc-live);
+  box-shadow: 0 0 0 3px oklch(71.39% 0.1762 153.08 / 24%);
+  animation: oc-pulse 1.6s var(--oc-ease) infinite;
 }
 .oc-agent[data-state="paused"] span::before {
-  background: #fdd663;
+  background: var(--oc-waiting);
+  box-shadow: 0 0 0 3px oklch(81.24% 0.1619 81.39 / 24%);
+  animation: none;
 }
 .oc-agent button {
   display: grid;
@@ -751,16 +1053,16 @@ body {
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: #3c4043;
-  color: #e8eaed;
+  background: var(--oc-glass-hover);
+  color: var(--oc-text);
   cursor: pointer;
 }
 .oc-agent button:hover {
-  background: #5f6368;
+  background: oklch(100% 0 0 / 24%);
 }
 .oc-agent svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 
 /* The action log: the agent's last few steps and inputs, top left, under the presenting label. */
@@ -768,7 +1070,7 @@ body {
   position: absolute;
   z-index: 1;
   top: 72px;
-  left: 8px;
+  left: 10px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -783,15 +1085,19 @@ body {
   top: 60px;
 }
 .oc-log li {
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: #000000b3;
+  padding: 5px 10px;
+  border-radius: var(--oc-r-sm);
+  background: var(--oc-glass-strong);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
   font-size: 12px;
-  line-height: 1.4;
-  animation: oc-fade 160ms ease-out;
+  line-height: 16px;
+  letter-spacing: 0;
+  animation: oc-fade var(--oc-fast) var(--oc-ease);
 }
 .oc-log li[data-kind="action"] {
-  color: #bdc1c6;
+  color: var(--oc-text-sub);
 }
 
 /* The agent hands the caller a step: in the presenting label's place until they press Done or give
@@ -800,17 +1106,22 @@ body {
   position: absolute;
   z-index: 1;
   top: 72px;
-  left: 8px;
+  left: 10px;
   display: flex;
   align-items: center;
   gap: 12px;
   box-sizing: border-box;
-  max-width: calc(100% - 16px);
-  padding: 6px 6px 6px 14px;
+  max-width: calc(100% - 20px);
+  padding: 6px 6px 6px 16px;
   border-radius: 22px;
-  background: #8ab4f8;
-  color: #202124;
+  background: var(--oc-accent);
+  box-shadow:
+    0 0 0 4px var(--oc-accent-soft),
+    var(--oc-shadow);
+  color: #fff;
   font-size: 13px;
+  line-height: 18px;
+  animation: oc-menu 200ms var(--oc-ease);
 }
 .oc-stage-bar .oc-handoff {
   position: static;
@@ -824,15 +1135,26 @@ body {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+.oc-handoff b {
+  font-weight: 600;
+}
 .oc-handoff button {
   flex: none;
-  padding: 6px 14px;
+  min-height: 32px;
+  padding: 6px 16px;
   border: 0;
   border-radius: 999px;
-  background: #202124;
-  color: #fff;
+  background: #fff;
+  color: oklch(47.07% 0.2134 266.52);
   font: inherit;
+  font-weight: 600;
   cursor: pointer;
+}
+.oc-handoff button:hover {
+  background: oklch(91.2% 0.0421 266.32);
+}
+.oc-handoff button:focus-visible {
+  outline-color: #fff;
 }
 .oc-handoff ~ .oc-log {
   top: 128px;
@@ -859,10 +1181,11 @@ body {
   left: -1px;
   width: 22px;
   height: 22px;
-  fill: #8ab4f8;
-  stroke: #202124;
+  fill: var(--oc-accent);
+  stroke: #fff;
   stroke-width: 1.5px;
-  filter: drop-shadow(0 1px 2px #00000080);
+  stroke-linejoin: round;
+  filter: drop-shadow(0 2px 4px oklch(0% 0 0 / 40%));
 }
 .oc-cursor i {
   position: absolute;
@@ -870,7 +1193,7 @@ body {
   left: -18px;
   width: 36px;
   height: 36px;
-  border: 2px solid #8ab4f8;
+  border: 2px solid var(--oc-accent-ring);
   border-radius: 50%;
   box-sizing: border-box;
   opacity: 0;
@@ -911,25 +1234,32 @@ body {
   min-width: 80px;
   padding: 6px 12px;
   border: 0;
-  border-radius: 8px;
-  background: #3c4043;
-  color: #bdc1c6;
+  border-radius: var(--oc-r-sm);
+  background: none;
+  color: var(--oc-text-sub);
   font: inherit;
   font-size: 12px;
+  line-height: 18px;
+  letter-spacing: 0;
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
 }
+.oc-tab:hover {
+  background: var(--oc-surface);
+  color: var(--oc-text);
+}
 .oc-tab[aria-current="page"] {
-  background: #5f6368;
-  color: #fff;
+  background: var(--oc-raised);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  color: var(--oc-text);
 }
 .oc-toolbar {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 .oc-toolbar button {
   flex: none;
@@ -941,41 +1271,53 @@ body {
   border: 0;
   border-radius: 50%;
   background: none;
-  color: #e8eaed;
+  color: var(--oc-text-sub);
   cursor: pointer;
 }
 .oc-toolbar button:hover:not(:disabled) {
-  background: #3c4043;
+  background: var(--oc-raised);
+  color: var(--oc-text);
 }
 .oc-toolbar button:disabled {
-  color: #5f6368;
+  color: oklch(47.48% 0 0);
   cursor: default;
 }
 .oc-toolbar button svg {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
 }
 .oc-url {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 12px;
+  gap: 8px;
+  margin-left: 4px;
+  padding: 0 14px;
   border-radius: 999px;
-  background: #3c4043;
-  color: #e8eaed;
+  background: var(--oc-surface);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  color: var(--oc-text);
   cursor: text;
+  transition: box-shadow var(--oc-fast) var(--oc-ease);
+}
+.oc-url:hover {
+  box-shadow: inset 0 0 0 1px var(--oc-stroke-strong);
 }
 .oc-url:focus-within {
-  background: #202124;
-  box-shadow: inset 0 0 0 2px #8ab4f8;
+  background: var(--oc-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--oc-accent-ring),
+    0 0 0 3px var(--oc-accent-soft);
+}
+.oc-url:focus-within input:focus-visible {
+  outline: none;
 }
 .oc-url svg {
   flex: none;
   width: 14px;
   height: 14px;
-  color: #bdc1c6;
+  color: var(--oc-text-sub);
 }
 .oc-url input {
   flex: 1;
@@ -991,12 +1333,13 @@ body {
   text-overflow: ellipsis;
 }
 .oc-url input::placeholder {
-  color: #9aa0a6;
+  color: var(--oc-text-soft);
 }
 @media (max-width: 600px) {
   /* 16px keeps iOS from zooming the page when the address bar takes focus. */
   .oc-url input {
     font-size: 16px;
+    height: 40px;
   }
 }
 .oc-film {
@@ -1014,24 +1357,26 @@ body {
   flex: none;
   width: 144px;
   height: 81px;
-  border-radius: 12px;
+  border-radius: var(--oc-r-sm);
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #3c4043;
-  box-shadow: none;
+  background: var(--oc-surface);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
 }
 .oc-tile .oc-avatar {
   width: 48px;
   height: 48px;
-  font-size: 22px;
+  font-size: 20px;
 }
 .oc-tile .oc-avatar[data-speaking="true"] {
-  box-shadow: 0 0 0 4px #8ab4f866;
+  box-shadow:
+    inset 0 0 0 1px var(--oc-stroke-strong),
+    0 0 0 4px var(--oc-accent-soft);
 }
 .oc-room[data-presenting="true"] .oc-captions {
-  right: 16px;
+  right: 20px;
   bottom: calc(104px + 89px + env(safe-area-inset-bottom));
 }
 
@@ -1052,22 +1397,29 @@ body {
   flex-direction: column;
   gap: 6px;
   margin: 0 8px;
-  padding: 8px 10px;
-  border-radius: 16px;
-  background: #2d2f31;
+  padding: 8px 12px;
+  border-radius: var(--oc-r-lg);
+  background: var(--oc-surface);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
   font-size: 13px;
+  line-height: 18px;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--oc-raised-hover) transparent;
+  animation: oc-fade 200ms var(--oc-ease);
 }
 .oc-create button,
 .oc-monitor button,
 .oc-monitor a {
   flex: none;
-  padding: 4px 10px;
+  padding: 5px 12px;
   border: 0;
   border-radius: 999px;
-  background: #3c4043;
-  color: #e8eaed;
+  background: var(--oc-raised);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  color: var(--oc-text);
   font: inherit;
+  font-weight: 500;
   white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
@@ -1075,10 +1427,11 @@ body {
 .oc-create button:hover:not(:disabled),
 .oc-monitor button:hover,
 .oc-monitor a:hover {
-  background: #5f6368;
+  background: var(--oc-raised-hover);
 }
 .oc-create button:disabled {
-  color: #9aa0a6;
+  color: var(--oc-text-soft);
+  opacity: 0.6;
   cursor: default;
 }
 /* A row that does not fit a phone scrolls sideways rather than wrap. */
@@ -1100,10 +1453,11 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 600;
 }
 .oc-create-head > span,
 .oc-create-clip > span {
-  color: #9aa0a6;
+  color: var(--oc-text-sub);
   white-space: nowrap;
 }
 .oc-create-exports {
@@ -1114,24 +1468,27 @@ body {
 .oc-create-strip {
   flex: none;
   display: flex;
-  gap: 6px;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
   overflow-x: auto;
+  scrollbar-width: none;
 }
 .oc-create .oc-create-tile {
   position: relative;
   width: 112px;
   height: 63px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: var(--oc-r-sm);
   overflow: hidden;
-  background: #3c4043;
+  background: var(--oc-raised);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  font-weight: 400;
 }
 .oc-create-tile[aria-pressed="true"] {
-  outline: 2px solid #8ab4f8;
-  outline-offset: -2px;
+  outline: 2px solid var(--oc-accent-ring);
+  outline-offset: 2px;
 }
 .oc-create-tile img,
 .oc-create-tile i {
@@ -1141,13 +1498,20 @@ body {
   height: 100%;
   object-fit: cover;
 }
+/* Its labels read over any thumbnail. */
+.oc-create-tile img {
+  filter: brightness(0.8);
+}
 .oc-create-tile[data-state="recording"] i {
-  background: linear-gradient(90deg, #3c4043, #5f6368, #3c4043) 0 0 / 200% 100%;
+  background: linear-gradient(90deg, var(--oc-raised), var(--oc-raised-hover), var(--oc-raised)) 0 0 / 200% 100%;
   animation: oc-recording 1.2s linear infinite;
 }
 .oc-create-tile[data-state="failed"] {
-  outline: 1px solid #ea4335;
+  outline: 1px solid var(--oc-danger);
   outline-offset: -1px;
+}
+.oc-create-tile[data-state="failed"] small {
+  color: var(--oc-danger-text);
 }
 @keyframes oc-recording {
   to {
@@ -1157,24 +1521,28 @@ body {
 .oc-create-tile span,
 .oc-create-tile small {
   position: absolute;
-  left: 4px;
-  right: 4px;
+  left: 6px;
+  right: 6px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: left;
-  text-shadow: 0 1px 2px #000;
+  text-shadow: 0 1px 3px oklch(0% 0 0 / 80%);
 }
 .oc-create-tile span {
-  top: 3px;
+  top: 4px;
   font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
 }
 .oc-create-tile small {
-  bottom: 3px;
+  bottom: 4px;
   font-size: 10px;
+  line-height: 14px;
+  color: oklch(100% 0 0 / 80%);
 }
 .oc-create-empty {
-  color: #9aa0a6;
+  color: var(--oc-text-soft);
   padding: 20px 0;
 }
 .oc-create-trim {
@@ -1182,19 +1550,30 @@ body {
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+  color: var(--oc-text-sub);
 }
 .oc-create-trim input {
   width: 56px;
-  margin-left: 4px;
-  padding: 2px 4px;
-  border: 1px solid #5f6368;
-  border-radius: 6px;
-  background: #202124;
-  color: inherit;
+  margin-left: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--oc-stroke-strong);
+  border-radius: 8px;
+  background: var(--oc-bg);
+  color: var(--oc-text);
   font: inherit;
 }
+.oc-create-trim input:focus-visible {
+  outline: none;
+  border-color: var(--oc-accent-ring);
+  box-shadow: 0 0 0 3px var(--oc-accent-soft);
+}
 .oc-create .oc-create-delete {
-  background: #5c2b29;
+  background: var(--oc-danger-soft);
+  box-shadow: none;
+  color: var(--oc-danger-text);
+}
+.oc-create .oc-create-delete:hover:not(:disabled) {
+  background: oklch(64.71% 0.2288 22.47 / 32%);
 }
 .oc-create-exportlist {
   display: flex;
@@ -1205,10 +1584,12 @@ body {
   list-style: none;
 }
 .oc-create-exportlist [data-state="failed"] span {
-  color: #f28b82;
+  color: var(--oc-danger-text);
 }
 .oc-create-exportlist span {
-  color: #9aa0a6;
+  display: inline-block;
+  padding: 5px 0;
+  color: var(--oc-text-sub);
 }
 /* The monitor covers the stage: the video letterboxed, its bar along the bottom. */
 .oc-monitor {
@@ -1218,6 +1599,7 @@ body {
   align-items: center;
   justify-content: center;
   background: #000;
+  animation: oc-fade 200ms var(--oc-ease);
 }
 .oc-monitor video {
   width: 100%;
@@ -1225,7 +1607,7 @@ body {
   object-fit: contain;
 }
 .oc-monitor > p {
-  color: #9aa0a6;
+  color: var(--oc-text-sub);
 }
 /* Above the self-view (z-index 2), which may sit in the stage's bottom corner. */
 .oc-monitor-bar {
@@ -1237,18 +1619,26 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 6px 6px 6px 14px;
   border-radius: 999px;
-  background: #303134e6;
+  background: var(--oc-glass-strong);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
   font-size: 13px;
 }
 .oc-monitor-bar input {
   flex: 1;
   min-width: 0;
-  accent-color: #8ab4f8;
+  accent-color: var(--oc-accent);
 }
 .oc-monitor-bar b {
   margin-right: auto;
+  font-weight: 600;
+}
+.oc-monitor-bar span {
+  color: var(--oc-text-sub);
+  font-feature-settings: "tnum";
 }
 /* An export's video has its own controls along its bottom edge: it stops above the bar. */
 .oc-monitor[aria-label="Export"] video {
@@ -1269,11 +1659,11 @@ body {
 /* Captions keep clear of wherever the self-view sits. */
 @media (max-width: 899px), (max-height: 500px) {
   .oc-room[data-presenting="false"][data-self="bottom-left"] .oc-captions {
-    left: 128px;
-    right: 16px;
+    left: 132px;
+    right: 20px;
   }
   .oc-room[data-presenting="false"][data-self^="top"] .oc-captions {
-    right: 16px;
+    right: 20px;
   }
 }
 
@@ -1282,10 +1672,16 @@ body {
     width: 240px;
     height: 150px;
   }
+  /* Centred, and clear of a self-view in either bottom corner (20px + 240px + 16px). */
   .oc-captions {
+    left: max(20%, 276px);
+    right: max(20%, 276px);
+    align-items: center;
+    text-align: center;
+  }
+  .oc-room[data-self^="top"] .oc-captions {
     left: 20%;
     right: 20%;
-    text-align: center;
   }
   .oc-present {
     flex-direction: row;
@@ -1318,16 +1714,24 @@ body {
     inset: 8px 8px 8px auto;
     width: 352px;
     padding: 0;
-    border-radius: 16px;
-    background: #3c4043;
+    border-radius: var(--oc-r-lg);
+    background: var(--oc-surface);
+    box-shadow: inset 0 0 0 1px var(--oc-stroke);
+    overflow: hidden;
+    animation-name: oc-slide;
   }
-  .oc-chat-close:hover,
-  .oc-chat-close:focus-visible {
-    background: #5f6368;
+  .oc-chat-close:hover {
+    background: var(--oc-raised);
   }
   .oc-chat-send textarea {
-    background: #202124;
+    background: var(--oc-bg);
     font-size: 14px;
+  }
+  @keyframes oc-slide {
+    from {
+      translate: 24px 0;
+      opacity: 0;
+    }
   }
 }
 
@@ -1338,7 +1742,7 @@ body {
     padding: max(8px, env(safe-area-inset-top)) 128px 16px max(16px, env(safe-area-inset-left));
   }
   .oc-name {
-    font-size: 16px;
+    font-size: 15px;
   }
   .oc-note {
     top: 56px;
@@ -1364,11 +1768,12 @@ body {
     left: 168px;
     right: 168px;
     bottom: calc(72px + env(safe-area-inset-bottom));
+    align-items: center;
     text-align: center;
   }
   .oc-present {
     flex-direction: row;
-    /* Below the header and its captions toggle (10px + 48px). */
+    /* Below the header and its captions toggle (12px + 44px). */
     padding-top: calc(max(8px, env(safe-area-inset-top)) + 52px);
   }
   .oc-film {
