@@ -1,8 +1,10 @@
 "use client";
 
 import {
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useRef,
@@ -14,6 +16,7 @@ import { useControlKeyboard, useControlPointer } from "./callScreenControl";
 import { CreateStrip } from "./create/CreateStrip";
 import type { CreateTimeline } from "./create/createTimeline";
 import { type MonitorSource, ProgramMonitor } from "./create/ProgramMonitor";
+import { useFaceFraming } from "./faceFrame";
 import {
   CHAT_MAX_CHARS,
   prewarmCall,
@@ -49,6 +52,17 @@ const CAPTION_LINES = 2;
 const LOG_LINES = 3;
 const LOG_LINE_MS = 12_000;
 
+type Shape = { width: number; height: number };
+type PickOption = { id: string; label: string; hint?: string };
+/** The call's screen shape: the caller's own screen (it turns with it), or one they picked. */
+const ASPECTS: (PickOption & { shape?: Shape })[] = [
+  { id: "match", label: "Match screen", hint: "Fills this screen, turns with it" },
+  { id: "9:16", label: "9:16", hint: "Portrait", shape: { width: 9, height: 16 } },
+  { id: "16:9", label: "16:9", hint: "Landscape", shape: { width: 16, height: 9 } },
+  { id: "1:1", label: "1:1", hint: "Square", shape: { width: 1, height: 1 } },
+  { id: "4:3", label: "4:3", hint: "Classic", shape: { width: 4, height: 3 } },
+];
+
 /**
  * The Meet-style call page: the bot's tile (its avatar video when bot video is on), a self-view,
  * and mute, camera, bot-video, voice, captions and hang-up controls. Starts the call on mount with
@@ -56,6 +70,11 @@ const LOG_LINE_MS = 12_000;
  * bot's `state` ack once it sends one (schema v2); a bot that never acks renders from what the page
  * asked. The voice control shows only for a bot that lists its voices, and names the voice the bot
  * says is speaking, so a pick shows once the bot speaks in it.
+ *
+ * The call takes the caller's screen shape, read at join and again at every rotate and resize: the
+ * avatar fills the stage (cover-framed), and the bot sizes its shared browser and asks its avatar
+ * for that orientation. The aspect menu picks a shape instead (9:16, 16:9, 1:1, 4:3): the avatar
+ * then shows in a frame of that shape, and the bot takes it too.
  *
  * While the bot shares its screen (a `screen` on notice, and its screen track arriving)
  * the screen fills the stage and the bot's tile and the self-view move to a filmstrip beside it;
@@ -128,6 +147,13 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const [monitor, setMonitor] = useState<{ source: MonitorSource; key: number } | null>(null);
   const call = useRef<HostCall | null>(null);
   const voiceWrap = useRef<HTMLDivElement | null>(null);
+  const [aspectPick, setAspectPick] = useState("match");
+  const [aspectMenu, setAspectMenu] = useState(false);
+  /** The caller's screen (the window's inner size), once read. */
+  const [screenShape, setScreenShape] = useState<Shape | null>(null);
+  /** The shared screen video's frame size, once it plays. */
+  const [screenFrame, setScreenFrame] = useState<Shape | null>(null);
+  const aspectWrap = useRef<HTMLDivElement | null>(null);
   const selfDrag = useCornerDrag();
 
   const shown = ack ?? local;
@@ -301,22 +327,27 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
     };
   }, [phase]);
 
-  // The voice menu closes on a tap outside it or Escape.
+  // The menus close on a tap outside them or Escape.
+  useDismiss(voiceMenu, voiceWrap, setVoiceMenu);
+  useDismiss(aspectMenu, aspectWrap, setAspectMenu);
+
+  // The caller's screen shape: read at join and again on every rotate and resize.
   useEffect(() => {
-    if (!voiceMenu) return;
-    const onPointer = (event: PointerEvent) => {
-      if (!voiceWrap.current?.contains(event.target as Node)) setVoiceMenu(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setVoiceMenu(false);
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
+    const read = () => setScreenShape({ width: window.innerWidth, height: window.innerHeight });
+    read();
+    window.addEventListener("resize", read);
+    window.addEventListener("orientationchange", read);
     return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", read);
+      window.removeEventListener("orientationchange", read);
     };
-  }, [voiceMenu]);
+  }, []);
+  const pickedShape = ASPECTS.find((aspect) => aspect.id === aspectPick)?.shape ?? null;
+  const callShape = pickedShape ?? screenShape;
+  // The bot takes it once its session is up (the host holds it until `ready`), and at every change.
+  useEffect(() => {
+    if (callShape) call.current?.setAspect(callShape.width, callShape.height);
+  }, [callShape?.width, callShape?.height, phase]);
 
   const inCall = phase === "connecting" || phase === "live";
 
@@ -350,6 +381,11 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
     setPendingVoice(id);
   }
 
+  function pickAspect(id: string) {
+    setAspectMenu(false);
+    setAspectPick(id);
+  }
+
   function sendChat(text: string): boolean {
     const message = text.trim().slice(0, CHAT_MAX_CHARS);
     if (!message) return false;
@@ -370,6 +406,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const elapsed = liveSince ? Math.max(0, Math.floor((now - liveSince) / 1000)) : 0;
   const clock = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
   const botVideoOn = shown.botVideo === "on" && botStream !== null;
+  const frameFace = useFaceFraming(botVideoOn);
   const createOn = inCall && create?.on === true;
   const monitoring = createOn && create && monitor ? { timeline: create, ...monitor } : null;
   // The monitor plays on the stage: a shared screen steps aside until Live.
@@ -387,8 +424,12 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const botTile = botVideoOn ? (
     <video
       className="oc-botvideo"
+      // Cover-framed: filling the caller's screen, or the picked shape's frame on the stage; the crop follows the face.
+      data-fit={pickedShape ? "frame" : "fill"}
+      style={pickedShape ? ({ "--oc-ar": pickedShape.width / pickedShape.height } as CSSProperties) : undefined}
       ref={(video) => {
         if (video && video.srcObject !== botStream) video.srcObject = botStream;
+        frameFace(video);
       }}
       autoPlay
       muted
@@ -598,14 +639,23 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
                     ref={(video) => {
                       if (video && video.srcObject !== screenStream) video.srcObject = screenStream;
                     }}
+                    // The bot's frame follows the call's shape: the cursor overlay follows the frame.
+                    onResize={(event) => {
+                      const { videoWidth: width, videoHeight: height } = event.currentTarget;
+                      if (width && height) setScreenFrame({ width, height });
+                    }}
                     autoPlay
                     muted
                     playsInline
                     aria-label={`${botName}'s screen`}
                   />
                   {browserShown && pointer && !driving ? (
-                    // The shared browser is 16:9 and fit whole in the stage, so its page is this box.
-                    <div className="oc-screenmap" aria-hidden="true">
+                    // The shared browser is fit whole in the stage, so its page is this box.
+                    <div
+                      className="oc-screenmap"
+                      aria-hidden="true"
+                      style={screenFrame ? ({ "--oc-sar": screenFrame.width / screenFrame.height } as CSSProperties) : undefined}
+                    >
                       <span className="oc-cursor" style={{ left: `${pointer.x * 100}%`, top: `${pointer.y * 100}%` }}>
                         {pointer.clicks > 0 ? <i key={pointer.clicks} /> : null}
                         <svg viewBox="0 0 24 24">
@@ -751,9 +801,12 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
           />
           {phase === "live" && voices ? (
             <div className="oc-voicewrap" ref={voiceWrap}>
-              <VoiceControl
-                voices={voices.list}
-                speaking={voices.speaking}
+              <PickControl
+                name="Voice"
+                menuLabel="Bot voice"
+                icon={VOICE}
+                options={voices.list}
+                picked={voices.speaking}
                 pending={pendingVoice}
                 open={voiceMenu}
                 onToggle={() => setVoiceMenu(!voiceMenu)}
@@ -761,6 +814,19 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
               />
             </div>
           ) : null}
+          <div className="oc-voicewrap oc-aspectwrap" ref={aspectWrap}>
+            <PickControl
+              name="Shape"
+              menuLabel="Call shape"
+              icon={ASPECT}
+              options={ASPECTS}
+              picked={aspectPick}
+              pending={null}
+              open={aspectMenu}
+              onToggle={() => setAspectMenu(!aspectMenu)}
+              onPick={pickAspect}
+            />
+          </div>
           <Control
             label="Browser"
             off={!share.browser}
@@ -841,6 +907,25 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
 }
 
 type Corner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
+
+/** Closes a menu (`setOpen(false)`) on a tap outside `wrap` or Escape, while it is open. */
+function useDismiss(open: boolean, wrap: RefObject<HTMLElement | null>, setOpen: (open: boolean) => void) {
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: PointerEvent) => {
+      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, wrap, setOpen]);
+}
 
 /**
  * Meet's self-view: the tile follows a dragging finger (or mouse) and, let go, snaps to the corner
@@ -1126,17 +1211,21 @@ function CallChat(props: {
   );
 }
 
-/** The voice button and, when open, the menu of the bot's voices with the speaking one checked. */
-function VoiceControl(props: {
-  voices: CallVoice[];
-  speaking: string;
+/** A menu button (the bot's voice, the call's shape) and, when open, its options with the picked one checked. */
+function PickControl(props: {
+  /** What it picks, for its button's name: "Voice: Ava". */
+  name: string;
+  menuLabel: string;
+  icon: string;
+  options: PickOption[];
+  picked: string;
   pending: string | null;
   open: boolean;
   onToggle: () => void;
   onPick: (id: string) => void;
 }) {
-  const labelOf = (id: string) => props.voices.find((voice) => voice.id === id)?.label ?? id;
-  const label = `Voice: ${labelOf(props.speaking)}`;
+  const labelOf = (id: string) => props.options.find((option) => option.id === id)?.label ?? id;
+  const label = `${props.name}: ${labelOf(props.picked)}`;
   return (
     <>
       <button
@@ -1151,25 +1240,25 @@ function VoiceControl(props: {
         title={props.pending !== null ? `Changing to ${labelOf(props.pending)}…` : label}
         onClick={props.onToggle}
       >
-        <Icon path={VOICE} />
+        <Icon path={props.icon} />
       </button>
       {props.open ? (
-        <div className="oc-voices" role="menu" aria-label="Bot voice">
-          {props.voices.map((voice) => {
-            const checked = voice.id === props.speaking;
+        <div className="oc-voices" role="menu" aria-label={props.menuLabel}>
+          {props.options.map((option) => {
+            const checked = option.id === props.picked;
             return (
               <button
-                key={voice.id}
+                key={option.id}
                 type="button"
                 role="menuitemradio"
                 aria-checked={checked}
                 autoFocus={checked}
                 className="oc-voice"
-                onClick={() => props.onPick(voice.id)}
+                onClick={() => props.onPick(option.id)}
               >
                 <span>
-                  <b>{voice.label}</b>
-                  {voice.hint ? <small>{voice.hint}</small> : null}
+                  <b>{option.label}</b>
+                  {option.hint ? <small>{option.hint}</small> : null}
                 </span>
                 {checked ? <Icon path={CHECK} /> : null}
               </button>
@@ -1208,6 +1297,8 @@ const VOICE =
 const SPEAKER =
   "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z";
 const CHECK = "M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+const ASPECT =
+  "M19 12h-2v3h-3v2h5v-5zM7 9h3V7H5v5h2V9zm14-6H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16.01H3V4.99h18v14.02z";
 const BROWSER =
   "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95c-.32-1.25-.78-2.45-1.38-3.56 1.84.63 3.37 1.91 4.33 3.56zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2s.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56-1.84-.63-3.37-1.9-4.33-3.56zm2.95-8H5.08c.96-1.66 2.49-2.93 4.33-3.56C8.81 5.55 8.35 6.75 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2s.07-1.35.16-2h4.68c.09.65.16 1.32.16 2s-.07 1.34-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95c-.96 1.65-2.49 2.93-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2s-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z";
 const COMPUTER =

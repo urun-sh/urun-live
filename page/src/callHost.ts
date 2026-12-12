@@ -54,6 +54,10 @@
 // clip's or export's mp4, which arrives as `clip-data` chunks on the socket; `create-edit {version,
 // op}` and `create-export {aspect}` change the workspace, and a stale or bad edit is answered with
 // `create-refused`.
+//
+// Screen shape: `{type: "aspect", width, height}` is the caller's screen shape as a ratio (the call's stage, or
+// the shape picked in the aspect menu), sent at every `ready` and again at every change: the bot sizes its shared
+// browser to it and asks its avatar's video for the matching orientation.
 
 import { type AvatarRoom, joinAvatarRoom, roomGrantOf } from "./avatarRoom";
 import { cameraStills } from "./cameraStills";
@@ -194,6 +198,8 @@ export type HostCall = {
   showTab(id: string): void;
   /** The caller finished the step the agent handed them. */
   handoffDone(): void;
+  /** The caller's screen shape (a ratio): the bot sizes its shared browser and its avatar to it. */
+  setAspect(width: number, height: number): void;
   /** Turn Create mode on or off; the bot answers with `create-timeline`. */
   setCreate(on: boolean): void;
   /** Ask for a ready clip's or export's mp4; it comes as `create-media`. */
@@ -290,6 +296,9 @@ export function startCall(options: CallHostOptions): HostCall {
   /** Create mode's last workspace (a clip the next one sends without a thumb keeps this one's). */
   let timeline: CreateTimeline | null = null;
   const media = new MediaAssembler();
+  /** The caller's screen shape; sent once the bot is ready (`ready`), and on every change. */
+  let aspect: { width: number; height: number } | null = null;
+  let ready = false;
 
   const socket = new WebSocket(`${hostUrl.replace(/^http/, "ws").replace(/\/$/, "")}/voice/call`);
 
@@ -731,6 +740,8 @@ export function startCall(options: CallHostOptions): HostCall {
       case "ready":
         // The session is up: its voice should run direct soon (the bot's answer to voice-direct).
         if (!voiceDirect || sessionVoice === null) awaitDirect("voice", DIRECT_JOIN_MS);
+        ready = true;
+        if (aspect) send({ type: "aspect", ...aspect });
         return onNotice({ type: "ready", sessionId: frame.sessionId as string | undefined });
       case "status":
         return onNotice({ type: "status", text: String(frame.text ?? "") });
@@ -905,6 +916,12 @@ export function startCall(options: CallHostOptions): HostCall {
     },
     handoffDone() {
       send({ type: "handoff-done" });
+    },
+    setAspect(width: number, height: number) {
+      if (!(width > 0 && height > 0)) return;
+      if (aspect && aspect.width * height === aspect.height * width) return;
+      aspect = { width, height };
+      if (ready) send({ type: "aspect", ...aspect });
     },
     setCreate(on: boolean) {
       send({ type: "create", on });

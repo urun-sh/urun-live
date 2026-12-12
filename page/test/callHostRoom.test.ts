@@ -364,3 +364,25 @@ describe("callHost fallback peer", () => {
     expect(stills[0].stopped).toBe(true);
   });
 });
+
+describe("callHost screen shape", () => {
+  const aspects = (socket: FakeSocket) => socket.sent.filter((frame) => frame.type === "aspect");
+
+  it("holds the caller's shape until the bot is ready, then sends each change once", () => {
+    const socket = openCall();
+    call.setAspect(390, 844);
+    expect(aspects(socket)).toEqual([]);
+
+    socket.receive({ type: "ready", sessionId: "s1" });
+    call.setAspect(780, 1688); // the same shape
+    call.setAspect(844, 390);
+    expect(aspects(socket)).toEqual([
+      { type: "aspect", width: 390, height: 844 },
+      { type: "aspect", width: 844, height: 390 },
+    ]);
+
+    // A restarted session (a voice pick) is told again.
+    socket.receive({ type: "ready", sessionId: "s2" });
+    expect(aspects(socket).at(-1)).toEqual({ type: "aspect", width: 844, height: 390 });
+  });
+});

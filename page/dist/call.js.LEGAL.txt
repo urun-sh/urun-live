@@ -1,3 +1,10 @@
+/**
+ * @license MIT
+ * Face detection after pico.js, Copyright (c) 2013 Nenad Markus (https://github.com/nenadmarkus/picojs), with pico's
+ * `facefinder` cascade (https://github.com/nenadmarkus/pico): a cascade of pixel-comparison trees run over a
+ * greyscale picture at several sizes, then clustered.
+ */
+
 Bundled license information:
 
 scheduler/cjs/scheduler.production.js:

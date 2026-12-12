@@ -34,6 +34,8 @@ Another extension can take a spoken request before the coding agent sees it, for
 
 A call host connects a web call page to the session with `/urun-live bridge <ws-url>`. The bridge carries JSON control frames and the call's audio and video. The frame schema is documented at the top of `src/bridge-audio.ts`. Unknown frame types are ignored both ways.
 
+The page fills the caller's screen. It sends the screen's shape as `aspect {width, height}` after `ready` and on every rotate or resize, or the shape the caller picks from the Shape control (9:16, 16:9, 1:1, 4:3; Match screen by default). The avatar is cropped to fill the stage while it matches the screen, and framed at the picked shape after a pick. The crop follows the avatar's face: twice a second the page finds it in a small greyscale copy of the frame (`faceFinder.ts`, pico's cascade) and eases `object-position` onto it (`faceFrame.ts`). A bot that handles `aspect` sizes its shared browser to it and asks the avatar for a matching stream; others ignore the frame, and the page still fills the screen.
+
 ## Avatar video
 
 The avatar runs in a separate Node process (`video/ltx-tap.mjs`), so WebRTC and audio decoding stay out of omp. Its dependencies are installed with `npm ci --omit=optional` in `video/`. Without them, voice calls still work, and only `video on` refuses to start.
