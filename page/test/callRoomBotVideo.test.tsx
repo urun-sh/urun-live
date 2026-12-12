@@ -5,12 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CallHostOptions } from "../src/callHost";
 
-const { started } = vi.hoisted(() => ({ started: [] as CallHostOptions[] }));
+const { started, aspects } = vi.hoisted(() => ({ started: [] as CallHostOptions[], aspects: [] as number[][] }));
 vi.mock("../src/callHost", () => ({
   prewarmCall: async () => null,
   startCall: (options: CallHostOptions) => {
     started.push(options);
-    return { mute() {}, setCamera: async () => null, setBotVideo() {}, resumeAudio: async () => {}, hangUp() {} };
+    return {
+      mute() {},
+      setCamera: async () => null,
+      setBotVideo() {},
+      setAspect: (width: number, height: number) => aspects.push([width, height]),
+      resumeAudio: async () => {},
+      hangUp() {},
+    };
   },
 }));
 
@@ -23,12 +30,14 @@ let root: Root | null = null;
 
 beforeEach(() => {
   started.length = 0;
+  aspects.length = 0;
 });
 
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
   container.remove();
+  testWindow.happyDOM.setViewport({ width: 1024, height: 768 });
 });
 
 async function liveCallWithBotVideo() {
@@ -47,6 +56,15 @@ async function liveCallWithBotVideo() {
 }
 
 const botVideo = () => container.querySelector<HTMLVideoElement>("video.oc-botvideo");
+// happy-dom's window: vitest types it as the DOM's Window, without happy-dom's own test API.
+const testWindow = window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } };
+/** Turns the phone: the window's new size, and its resize. */
+async function turn(width: number, height: number) {
+  await act(async () => {
+    testWindow.happyDOM.setViewport({ width, height });
+    window.dispatchEvent(new Event("resize"));
+  });
+}
 
 describe("CallRoom bot video", () => {
   it("plays the avatar's WebRTC track in a video element, with no image or canvas path", async () => {
@@ -70,5 +88,29 @@ describe("CallRoom bot video", () => {
     const next = new MediaStream();
     await act(async () => onNotice({ type: "video-stream", stream: next }));
     expect(botVideo()?.srcObject).toBe(next);
+  });
+
+  it("fills the caller's screen with the avatar, tells the bot its shape at join and on every turn, and frames a picked shape", async () => {
+    await turn(390, 844);
+    const onNotice = await liveCallWithBotVideo();
+    await act(async () => onNotice({ type: "video-stream", stream: new MediaStream() }));
+    expect(aspects.at(-1)).toEqual([390, 844]);
+    expect(botVideo()?.dataset.fit).toBe("fill");
+
+    await turn(844, 390);
+    expect(aspects.at(-1)).toEqual([844, 390]);
+
+    const shape = container.querySelector<HTMLButtonElement>('button[aria-label="Shape: Match screen"]');
+    await act(async () => shape?.click());
+    const square = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Call shape"] button')].find(
+      (option) => option.textContent?.startsWith("1:1"),
+    );
+    await act(async () => square?.click());
+    expect(aspects.at(-1)).toEqual([1, 1]);
+    expect(botVideo()?.dataset.fit).toBe("frame");
+    expect(botVideo()?.style.getPropertyValue("--oc-ar")).toBe("1");
+    // A picked shape holds while the phone turns.
+    await turn(390, 844);
+    expect(aspects.at(-1)).toEqual([1, 1]);
   });
 });
