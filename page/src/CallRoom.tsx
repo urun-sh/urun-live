@@ -16,6 +16,7 @@ import { useControlKeyboard, useControlPointer } from "./callScreenControl";
 import { CreateStrip } from "./create/CreateStrip";
 import type { CreateTimeline } from "./create/createTimeline";
 import { type MonitorSource, ProgramMonitor } from "./create/ProgramMonitor";
+import { useFaceFraming } from "./faceFrame";
 import {
   CHAT_MAX_CHARS,
   prewarmCall,
@@ -405,6 +406,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const elapsed = liveSince ? Math.max(0, Math.floor((now - liveSince) / 1000)) : 0;
   const clock = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
   const botVideoOn = shown.botVideo === "on" && botStream !== null;
+  const frameFace = useFaceFraming(botVideoOn);
   const createOn = inCall && create?.on === true;
   const monitoring = createOn && create && monitor ? { timeline: create, ...monitor } : null;
   // The monitor plays on the stage: a shared screen steps aside until Live.
@@ -422,11 +424,12 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const botTile = botVideoOn ? (
     <video
       className="oc-botvideo"
-      // Cover-framed: filling the caller's screen, or the picked shape's frame on the stage.
+      // Cover-framed: filling the caller's screen, or the picked shape's frame on the stage; the crop follows the face.
       data-fit={pickedShape ? "frame" : "fill"}
       style={pickedShape ? ({ "--oc-ar": pickedShape.width / pickedShape.height } as CSSProperties) : undefined}
       ref={(video) => {
         if (video && video.srcObject !== botStream) video.srcObject = botStream;
+        frameFace(video);
       }}
       autoPlay
       muted
