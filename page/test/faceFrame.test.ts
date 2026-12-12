@@ -41,4 +41,19 @@ describe("face framing", () => {
     expect(track.x).toBeGreaterThan(0.5);
     expect(track.x).toBeLessThan(0.7);
   });
+
+  it("holds the face through a missed sample and goes back to the frame's centre after 2 s without one", () => {
+    const track = new FaceTrack();
+    expect(track.miss()).toBe(false); // nothing seen yet: the crop is already centred
+    track.see(0.7, 0.4);
+    expect(track.miss()).toBe(false);
+    track.see(0.7, 0.4);
+    expect([track.miss(), track.miss(), track.miss()]).toEqual([false, false, false]);
+    expect(track.x).toBe(0.7);
+    expect(track.miss()).toBe(true);
+    expect([track.x, track.y]).toEqual([0.5, 0.5]);
+    // Found again: taken whole, not eased in from the centre.
+    track.see(0.3, 0.4);
+    expect(track.x).toBe(0.3);
+  });
 });
