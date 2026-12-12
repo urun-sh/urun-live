@@ -1,7 +1,8 @@
 // Face framing: the avatar's video is cover-cropped to fill the caller's screen (or the picked shape), and a crop
 // centred on the frame is not centred on the face, so a tall phone screen can cut the face in half. Twice a second
 // a small greyscale copy of the frame is searched for the face (faceFinder.ts), and `object-position` moves the crop
-// to it, smoothed so a nod or a missed frame does not jolt it; call.css eases each move.
+// to it, smoothed so a nod or a missed frame does not jolt it; call.css eases each move. With no face for 2 s (the
+// avatar turned away, a scene without a person) the crop goes back to the frame's centre.
 
 import { useCallback, useEffect, useRef } from "react";
 
@@ -19,6 +20,8 @@ const MIN_SCORE = 20;
 const FOLLOW = 0.35;
 /** Where the face sits in a crop that cuts the frame top and bottom: a little above the middle. */
 const HEADROOM = 0.4;
+/** Samples in a row without a face before the crop goes back to the frame's centre: 2 s. */
+const LOST_AFTER = 4;
 
 /** The share of the frame an `object-fit: cover` box shows, per axis (1: that axis is not cropped). */
 export function coverShown(frame: { width: number; height: number }, box: { width: number; height: number }) {
@@ -36,17 +39,32 @@ export function coverPosition(face: number, shown: number, at: number): number {
   return (start / (1 - shown)) * 100;
 }
 
-/** The face's smoothed centre, as shares of the frame: the first sighting is taken whole, later ones eased in. */
+/**
+ * The face's smoothed centre, as shares of the frame: the first sighting is taken whole, later ones eased in. A
+ * missed sample keeps it; `LOST_AFTER` in a row drop it, back to the frame's centre.
+ */
 export class FaceTrack {
   x = 0.5;
   y = 0.5;
   #seen = false;
+  #misses = 0;
 
   see(x: number, y: number) {
     const follow = this.#seen ? FOLLOW : 1;
     this.#seen = true;
+    this.#misses = 0;
     this.x += (x - this.x) * follow;
     this.y += (y - this.y) * follow;
+  }
+
+  /** A sample without a face; true when that drops the track. */
+  miss(): boolean {
+    if (!this.#seen || ++this.#misses < LOST_AFTER) return false;
+    this.#seen = false;
+    this.#misses = 0;
+    this.x = 0.5;
+    this.y = 0.5;
+    return true;
   }
 }
 
@@ -85,7 +103,11 @@ export function useFaceFraming(on: boolean): (video: HTMLVideoElement | null) =>
         pixels[i] = (2 * rgba[4 * i] + 7 * rgba[4 * i + 1] + rgba[4 * i + 2]) / 10;
       }
       const face = findFaces(classify, pixels, rows, cols, MIN_FACE)[0];
-      if (!face || face.score < MIN_SCORE) return;
+      if (!face || face.score < MIN_SCORE) {
+        // Lost: the stylesheet's centred crop, eased like any other move.
+        if (track.miss()) element.style.objectPosition = "";
+        return;
+      }
       track.see(face.col / cols, face.row / rows);
       const x = coverPosition(track.x, shown.x, 0.5);
       const y = coverPosition(track.y, shown.y, HEADROOM);
