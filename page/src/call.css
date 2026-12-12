@@ -163,10 +163,11 @@ body {
 .oc-botvideo {
   width: 100%;
   height: 100%;
-  /* The avatar fills the caller's screen whatever its shape: the stage crops it, centred. */
+  /* The avatar fills the caller's screen whatever its shape: the stage crops it, on the face (faceFrame.ts). */
   object-fit: cover;
   background: #000;
   animation: oc-fade 320ms var(--oc-ease);
+  transition: object-position 1s var(--oc-ease);
 }
 /* A picked shape: the largest frame of it the stage holds, centred, the avatar cover-framed inside. */
 .oc-stage > .oc-botvideo[data-fit="frame"] {
