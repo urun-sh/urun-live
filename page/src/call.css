@@ -157,14 +157,23 @@ body {
   background: radial-gradient(120% 90% at 50% 40%, var(--oc-raised), var(--oc-surface) 70%);
   box-shadow: inset 0 0 0 1px var(--oc-stroke);
   overflow: hidden;
+  /* A picked shape's avatar frame sizes itself to the stage from this. */
+  container-type: size;
 }
 .oc-botvideo {
   width: 100%;
   height: 100%;
-  /* The avatar is 16:9; show the whole frame on a portrait phone rather than crop the face. */
-  object-fit: contain;
+  /* The avatar fills the caller's screen whatever its shape: the stage crops it, centred. */
+  object-fit: cover;
   background: #000;
   animation: oc-fade 320ms var(--oc-ease);
+}
+/* A picked shape: the largest frame of it the stage holds, centred, the avatar cover-framed inside. */
+.oc-stage > .oc-botvideo[data-fit="frame"] {
+  width: min(100cqw, 100cqh * var(--oc-ar));
+  height: auto;
+  aspect-ratio: var(--oc-ar);
+  border-radius: var(--oc-r-lg);
 }
 .oc-avatar {
   position: relative;
@@ -715,7 +724,8 @@ body {
    fit a 360px screen with no sideways scroll. */
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) {
   .oc-top {
-    padding-right: 128px;
+    /* Room for the shape, chat and captions buttons over the header. */
+    padding-right: 180px;
   }
   .oc-stage {
     margin: 0;
@@ -747,12 +757,17 @@ body {
   }
   /* Over the video: glass. */
   .oc-controls > .oc-cc,
-  .oc-controls > .oc-chatbtn {
+  .oc-controls > .oc-chatbtn,
+  .oc-controls > .oc-aspectwrap {
     position: absolute;
     z-index: 4;
     top: max(12px, env(safe-area-inset-top));
     width: 44px;
     height: 44px;
+  }
+  .oc-controls > .oc-cc,
+  .oc-controls > .oc-chatbtn,
+  .oc-aspectwrap > .oc-btn {
     backdrop-filter: blur(16px) saturate(140%);
     -webkit-backdrop-filter: blur(16px) saturate(140%);
   }
@@ -761,6 +776,15 @@ body {
   }
   .oc-controls > .oc-chatbtn {
     right: calc(max(12px, env(safe-area-inset-right)) + 52px);
+  }
+  .oc-controls > .oc-aspectwrap {
+    right: calc(max(12px, env(safe-area-inset-right)) + 104px);
+    flex: none;
+    min-width: 0;
+    aspect-ratio: auto;
+  }
+  .oc-aspectwrap > .oc-btn[data-open="false"] {
+    background: var(--oc-glass);
   }
   .oc-controls > .oc-cc[data-off="true"],
   .oc-controls > .oc-chatbtn[data-off="true"] {
@@ -1160,12 +1184,13 @@ body {
   top: 128px;
 }
 
-/* The agent's pointer on the shared browser, over the screen's 16:9 box; it never takes a tap. */
+/* The agent's pointer on the shared browser, over the screen's letterboxed box (its frame's shape,
+   `--oc-sar`, follows the call's); it never takes a tap. */
 .oc-screenmap {
   position: absolute;
   inset: 0;
-  width: min(100cqw, 100cqh * 16 / 9);
-  height: min(100cqh, 100cqw * 9 / 16);
+  width: min(100cqw, 100cqh * var(--oc-sar, 16 / 9));
+  height: min(100cqh, 100cqw / var(--oc-sar, 16 / 9));
   margin: auto;
   pointer-events: none;
 }
@@ -1739,7 +1764,7 @@ body {
    beside the screen, and room for the notch on either side. Last, so it wins over min-width: 900px. */
 @media (orientation: landscape) and (max-height: 500px) {
   .oc-top {
-    padding: max(8px, env(safe-area-inset-top)) 128px 16px max(16px, env(safe-area-inset-left));
+    padding: max(8px, env(safe-area-inset-top)) 180px 16px max(16px, env(safe-area-inset-left));
   }
   .oc-name {
     font-size: 15px;

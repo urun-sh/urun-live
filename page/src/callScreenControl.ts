@@ -60,6 +60,12 @@ export function useControlPointer(send: ((input: HostInput) => void) | null) {
     const screen = event.currentTarget.querySelector(".oc-screen");
     return screen ? screenPoint(screen, event.clientX, event.clientY) : null;
   }
+  /** The shared frame's width over its height (16:9 until its video has a size). */
+  function frameRatio(event: StageEvent) {
+    const screen = event.currentTarget.querySelector(".oc-screen");
+    const video = screen instanceof HTMLVideoElement && screen.videoWidth && screen.videoHeight ? screen : null;
+    return video ? video.videoWidth / video.videoHeight : 16 / 9;
+  }
   function flushMove() {
     cancelAnimationFrame(moveFrame.current);
     moveFrame.current = 0;
@@ -105,9 +111,10 @@ export function useControlPointer(send: ((input: HostInput) => void) | null) {
     if (!before) return;
     touches.current.set(event.pointerId, point);
     if (touches.current.size >= 2) {
-      // Each finger carries half the scroll; dragging content up scrolls down, as on the phone.
+      // Each finger carries half the scroll; dragging content up scrolls down, as on the phone. The
+      // frame's width in pixels follows its shape (the call's: portrait on a phone held upright).
       const dy = ((before.y - point.y) * FRAME_HEIGHT_PX) / 2;
-      const dx = ((before.x - point.x) * FRAME_HEIGHT_PX * (16 / 9)) / 2;
+      const dx = ((before.x - point.x) * FRAME_HEIGHT_PX * frameRatio(event)) / 2;
       send({ kind: "wheel", x: point.x, y: point.y, dx, dy });
       return;
     }

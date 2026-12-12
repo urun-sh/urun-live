@@ -14,6 +14,7 @@ vi.mock("../src/callHost", () => ({
       mute() {},
       setCamera: async () => null,
       setBotVideo() {},
+      setAspect() {},
       setShare: (target: string, on: boolean) => sent.push({ type: "share", target, on }),
       resumeAudio: async () => {},
       hangUp() {},

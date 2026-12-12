@@ -20,6 +20,7 @@ vi.mock("../src/callHost", () => ({
       mute() {},
       setCamera: async () => null,
       setBotVideo() {},
+      setAspect() {},
       resumeAudio: async () => {},
       hangUp() {},
       setCreate: record("setCreate"),
