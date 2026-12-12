@@ -119,6 +119,8 @@ export type CallNotice =
   | { type: "tabs"; tabs: BrowserTab[]; shown?: string; back: boolean; forward: boolean }
   /** The agent hands the caller a step on the shared screen (on), until they press Done (off). */
   | { type: "handoff"; on: boolean; reason?: string }
+  /** The agent looks at the caller's camera (on), for a few seconds after each picture it takes (off). */
+  | { type: "looking"; on: boolean }
   /** Create mode's workspace, after every change. */
   | { type: "create-timeline"; timeline: CreateTimeline }
   /** A clip's or export's mp4, whole, once its last chunk is in. */
@@ -657,6 +659,8 @@ export function startCall(options: CallHostOptions): HostCall {
           on: frame.on === true,
           ...(typeof frame.reason === "string" && frame.reason ? { reason: frame.reason } : {}),
         });
+      case "looking":
+        return onNotice({ type: "looking", on: frame.on === true });
       case "timeline": {
         const next = timelineOf(frame, timeline);
         if (!next) return;

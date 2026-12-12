@@ -134,6 +134,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   /** What the caller is typing in the browser's address bar; null shows the tab's URL. */
   const [address, setAddress] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<string | null>(null);
+  /** The agent is looking at the caller's camera: the self-view says so while it does. */
+  const [looking, setLooking] = useState(false);
   /** Create mode's workspace, from the bot; its strip shows while `on`. */
   const [create, setCreate] = useState<CreateTimeline | null>(null);
   /** Clip and export files the bot sent, as object URLs by id; `requested` are on their way. */
@@ -218,6 +220,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         return setTabs({ list: notice.tabs, shown: notice.shown, back: notice.back, forward: notice.forward });
       case "handoff":
         return setHandoff(notice.on ? (notice.reason ?? "a step on the shared screen") : null);
+      case "looking":
+        return setLooking(notice.on);
       case "create-timeline":
         if (!notice.timeline.on) setMonitor(null);
         return setCreate(notice.timeline);
@@ -250,6 +254,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         setSpeaking(false);
         setAgent("idle");
         setLog([]);
+        setLooking(false);
         setPointer(null);
         setTabs({ list: [] });
         setHandoff(null);
@@ -513,6 +518,12 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         <span>You</span>
       )}
       {shown.mic === "muted" ? <Icon path={MIC_OFF} className="oc-selfmuted" /> : null}
+      {looking ? (
+        <span className="oc-looking" role="status" aria-label={`${botName} is looking at your camera`}>
+          <Icon path={EYE} />
+          Looking
+        </span>
+      ) : null}
     </aside>
   ) : null;
 
@@ -1296,6 +1307,9 @@ const HANG_UP =
 const PAUSE = "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
 const PLAY = "M8 5v14l11-7z";
 const STOP = "M6 6h12v12H6z";
+/** An eye: the agent is looking at the caller's camera. */
+const EYE =
+  "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z";
 /** A clapperboard. */
 const MOVIE =
   "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z";
