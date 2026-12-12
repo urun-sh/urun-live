@@ -310,6 +310,39 @@ body {
   color: #fff;
   box-shadow: 0 1px 4px oklch(0% 0 0 / 40%);
 }
+/* The agent is looking at the caller's camera: an accent ring and a pill on the self-view. */
+.oc-self:has(.oc-looking) {
+  box-shadow:
+    inset 0 0 0 2px var(--oc-accent-ring),
+    var(--oc-shadow);
+}
+.oc-looking {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px 2px 6px;
+  border-radius: 999px;
+  background: var(--oc-accent);
+  color: var(--oc-text);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  box-shadow: 0 1px 4px oklch(0% 0 0 / 40%);
+  animation: oc-looking-in var(--oc-fast) var(--oc-ease);
+}
+.oc-looking svg {
+  width: 12px;
+  height: 12px;
+}
+@keyframes oc-looking-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
 
 .oc-captions {
   position: absolute;
