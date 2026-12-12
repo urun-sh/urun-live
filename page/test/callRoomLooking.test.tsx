@@ -10,7 +10,7 @@ vi.mock("../src/callHost", () => ({
   prewarmCall: async () => null,
   startCall: (options: CallHostOptions) => {
     started.push(options);
-    return { mute() {}, setCamera: async () => null, setBotVideo() {}, resumeAudio: async () => {}, hangUp() {} };
+    return { mute() {}, setCamera: async () => null, setBotVideo() {}, setAspect() {}, resumeAudio: async () => {}, hangUp() {} };
   },
 }));
 
