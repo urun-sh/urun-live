@@ -127,6 +127,41 @@ describe("callHost avatar direct", () => {
     expect(rooms[0].disconnected).toBe(false);
   });
 
+  it("joins again when the same room comes back on a new generation or url", () => {
+    const socket = openCall();
+    socket.receive({ type: "avatar", ...grant, expiresAt: 1 });
+
+    socket.receive({ type: "avatar", ...grant, gen: 5, token: "viewer-2", expiresAt: 2 });
+    socket.receive({ type: "avatar", ...grant, gen: 5, url: "https://sfu.iad.example", token: "viewer-3", expiresAt: 3 });
+
+    expect(rooms.map((room) => room.grant)).toEqual([
+      grant,
+      { ...grant, gen: 5, token: "viewer-2" },
+      { ...grant, gen: 5, url: "https://sfu.iad.example", token: "viewer-3" },
+    ]);
+    expect(rooms.map((room) => room.disconnected)).toEqual([true, true, false]);
+    expect(rooms.flatMap((room) => room.refreshed)).toEqual([]);
+  });
+
+  it("leaves the avatar on the bridge in a browser that cannot receive H.264 video", () => {
+    vi.stubGlobal("RTCRtpReceiver", { getCapabilities: () => ({ codecs: [{ mimeType: "video/VP8" }, { mimeType: "video/AV1" }] }) });
+    const socket = openCall();
+
+    socket.receive({ type: "avatar", ...grant, expiresAt: 1 });
+
+    expect(rooms).toEqual([]);
+    expect(directFrames(socket)).toEqual([]);
+  });
+
+  it("joins in a browser that lists H.264 among its receive codecs", () => {
+    vi.stubGlobal("RTCRtpReceiver", { getCapabilities: () => ({ codecs: [{ mimeType: "video/VP8" }, { mimeType: "video/H264" }] }) });
+    const socket = openCall();
+
+    socket.receive({ type: "avatar", ...grant, expiresAt: 1 });
+
+    expect(rooms).toHaveLength(1);
+  });
+
   it("leaves the room when the bot's video goes off, and gives the avatar back to the bridge", () => {
     const socket = openCall();
     socket.receive({ type: "avatar", ...grant, expiresAt: 1 });
