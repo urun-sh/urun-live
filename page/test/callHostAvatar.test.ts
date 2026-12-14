@@ -99,13 +99,13 @@ afterEach(() => {
 });
 
 describe("callHost avatar direct", () => {
-  it("plays the avatar's room over WebRTC and tells the bot once its video plays", () => {
+  it("plays the avatar's room on the SDK's own transport pick (QUIC first) and tells the bot once its video plays", () => {
     const socket = openCall();
 
     socket.receive({ type: "avatar", ...grant, expiresAt: 1_900_000_000 });
     expect(rooms).toHaveLength(1);
     expect(rooms[0].grant).toEqual(grant);
-    expect(rooms[0].negotiated).toEqual([{ allowWebTransport: false }]);
+    expect(rooms[0].negotiated).toEqual([]);
     expect(directFrames(socket)).toEqual([]);
 
     rooms[0].tracks.get("video")?.(videoTrack);
