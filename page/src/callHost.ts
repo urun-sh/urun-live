@@ -8,10 +8,11 @@
 // room, and its avatar through the avatar's room (below). The host still offers one WebRTC peer
 // for every stream, `{type: "rtc.offer", sdp, iceServers, camera}`, and the page holds that offer,
 // answering it with `rtc.answer` only as the fallback: when a stream the bot sends does not run
-// direct within DIRECT_JOIN_MS of when it should (DIRECT_LOST_MS once it ran direct), or when the
-// caller takes the shared screen, whose control frames ride only the peer. A peer once answered
-// stays, and the hang-up report names why it was (`fallback`). While no peer runs, the camera goes
-// to the bot as `camera {mime, data}` JPEG stills on the socket (cameraStills.ts).
+// direct within DIRECT_JOIN_MS of when it should (DIRECT_LOST_MS once it ran direct), when the
+// bot's `ready {rooms: false}` says its session has no room of its own (answered at once), or
+// when the caller takes the shared screen, whose control frames ride only the peer. A peer once
+// answered stays, and the hang-up report names why it was (`fallback`). While no peer runs, the
+// camera goes to the bot as `camera {mime, data}` JPEG stills on the socket (cameraStills.ts).
 //
 // On the peer, the bot's voice (Opus), its avatar (H.264) and the mic ride it, and captions come on
 // its "captions" data channel (or the socket when that channel is full). `camera` is the mid of a
@@ -742,8 +743,10 @@ export function startCall(options: CallHostOptions): HostCall {
       case "ended":
         return end(typeof frame.reason === "string" && frame.reason ? frame.reason : "Call ended.");
       case "ready":
-        // The session is up: its voice should run direct soon (the bot's answer to voice-direct).
-        if (!voiceDirect || sessionVoice === null) awaitDirect("voice", DIRECT_JOIN_MS);
+        // A session with no room of its own carries the voice on the peer: answer it now.
+        if (frame.rooms === false) usePeer("no rooms");
+        // Otherwise its voice should run direct soon (the bot's answer to voice-direct).
+        else if (!voiceDirect || sessionVoice === null) awaitDirect("voice", DIRECT_JOIN_MS);
         ready = true;
         if (aspect) send({ type: "aspect", ...aspect });
         return onNotice({ type: "ready", sessionId: frame.sessionId as string | undefined });
