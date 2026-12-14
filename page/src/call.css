@@ -856,10 +856,12 @@ body {
   }
   .oc-stop-share,
   .oc-take-control,
-  .oc-keyboard {
+  .oc-keyboard,
+  .oc-fullscreen {
     min-height: 40px;
   }
-  .oc-keyboard {
+  .oc-keyboard,
+  .oc-fullscreen {
     min-width: 40px;
   }
   .oc-agent button,
@@ -978,7 +980,8 @@ body {
 }
 .oc-stop-share,
 .oc-take-control,
-.oc-keyboard {
+.oc-keyboard,
+.oc-fullscreen {
   padding: 7px 14px;
   border: 0;
   border-radius: 999px;
@@ -1014,7 +1017,8 @@ body {
 .oc-take-control[data-driving="true"]:hover {
   background: oklch(86.07% 0 0);
 }
-.oc-keyboard {
+.oc-keyboard,
+.oc-fullscreen {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1025,9 +1029,29 @@ body {
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   color: var(--oc-text);
 }
-.oc-keyboard svg {
+.oc-keyboard svg,
+.oc-fullscreen svg {
   width: 20px;
   height: 20px;
+}
+.oc-fullscreen {
+  gap: 6px;
+}
+.oc-fullscreen:hover {
+  background: var(--oc-raised-hover);
+}
+/* Full screen, the way back is a labelled button, not only an icon. A phone has no room for the
+   label beside Take control and Stop sharing: there the icon stays where the caller tapped it. */
+.oc-fullscreen[data-on="true"] {
+  padding: 7px 14px 7px 10px;
+}
+@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) {
+  .oc-fullscreen[data-on="true"] {
+    padding: 7px;
+  }
+  .oc-fullscreen span {
+    display: none;
+  }
 }
 /* A mouse and keyboard drive the screen as they are; only a touch screen needs the Keyboard button. */
 @media (hover: hover) and (pointer: fine) {
@@ -1272,6 +1296,19 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+/* Full screen: the browser bar and the screen fill the display edge to edge, clear of a phone's notch. */
+.oc-presentmain:fullscreen {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: var(--oc-bg);
+}
+.oc-presentmain:fullscreen .oc-tabs {
+  margin-block: 8px;
+}
+.oc-presentmain:fullscreen .oc-stage {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 .oc-tabs {
   display: flex;

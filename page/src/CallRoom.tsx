@@ -81,6 +81,9 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * the screen pinches to zoom. On a phone the stage is full-bleed and the self-view is a small tile
  * that drags to any corner, as in Meet; the screen stays on while the call is live.
  *
+ * Full screen (the stage's button, the Fullscreen API) puts the shared screen, its browser bar and
+ * its stage buttons on the caller's whole display; Exit full screen or Esc brings the call back.
+ *
  * Take control hands the caller the bot's shared screen (a captcha, a login) until Give back: the
  * bot's `control` notice says who drives, and while the caller does, their clicks, drags, wheel,
  * keys and pastes on the stage go to the bot instead of zooming it. On a phone a tap clicks, one
@@ -155,6 +158,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const [screenFrame, setScreenFrame] = useState<Shape | null>(null);
   const aspectWrap = useRef<HTMLDivElement | null>(null);
   const selfDrag = useCornerDrag();
+  const presentMain = useRef<HTMLDivElement | null>(null);
+  const fullscreen = useFullscreen(presentMain);
 
   const shown = ack ?? local;
 
@@ -549,7 +554,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
 
       {presenting ? (
         <div className="oc-present">
-          <div className="oc-presentmain">
+          <div className="oc-presentmain" ref={presentMain}>
             {browserShown ? (
               <nav className="oc-tabs" aria-label={`${botName}'s browser`}>
                 {tabs.list.length > 1 ? (
@@ -680,42 +685,57 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
                     {screen.title && !driving ? <span>{screen.title}</span> : null}
                   </p>
                 )}
-                {share.browser || share.computer ? (
-                  <div className="oc-stage-actions">
-                    {driving ? (
+                <div className="oc-stage-actions">
+                  {share.browser || share.computer ? (
+                    <>
+                      {driving ? (
+                        <button
+                          type="button"
+                          className="oc-keyboard"
+                          aria-label="Keyboard"
+                          onClick={() => typingField.current?.focus()}
+                        >
+                          <Icon path={KEYBOARD} />
+                        </button>
+                      ) : null}
                       <button
                         type="button"
-                        className="oc-keyboard"
-                        aria-label="Keyboard"
-                        onClick={() => typingField.current?.focus()}
+                        className="oc-take-control"
+                        data-driving={driving}
+                        onClick={() => {
+                          if (driving) typingField.current?.blur();
+                          call.current?.setControl(!driving);
+                        }}
                       >
-                        <Icon path={KEYBOARD} />
+                        {driving ? "Give back" : "Take control"}
                       </button>
-                    ) : null}
+                      <button
+                        type="button"
+                        className="oc-stop-share"
+                        aria-label="Stop sharing"
+                        onClick={() => {
+                          if (share.browser) call.current?.setShare("browser", false);
+                          if (share.computer) call.current?.setShare("computer", false);
+                        }}
+                      >
+                        Stop sharing
+                      </button>
+                    </>
+                  ) : null}
+                  {fullscreen.supported ? (
                     <button
                       type="button"
-                      className="oc-take-control"
-                      data-driving={driving}
-                      onClick={() => {
-                        if (driving) typingField.current?.blur();
-                        call.current?.setControl(!driving);
-                      }}
+                      className="oc-fullscreen"
+                      data-on={fullscreen.on}
+                      aria-label={fullscreen.on ? "Exit full screen" : "Full screen"}
+                      title={fullscreen.on ? "Exit full screen (Esc)" : "Full screen"}
+                      onClick={fullscreen.toggle}
                     >
-                      {driving ? "Give back" : "Take control"}
+                      <Icon path={fullscreen.on ? FULLSCREEN_EXIT : FULLSCREEN} />
+                      {fullscreen.on ? <span>Exit full screen</span> : null}
                     </button>
-                    <button
-                      type="button"
-                      className="oc-stop-share"
-                      aria-label="Stop sharing"
-                      onClick={() => {
-                        if (share.browser) call.current?.setShare("browser", false);
-                        if (share.computer) call.current?.setShare("computer", false);
-                      }}
-                    >
-                      Stop sharing
-                    </button>
-                  </div>
-                ) : null}
+                  ) : null}
+                </div>
               </div>
               {driving ? (
                 <textarea
@@ -961,6 +981,29 @@ function useCornerDrag() {
     },
   };
   return { corner, props };
+}
+
+/**
+ * Full screen for `target` (the Fullscreen API): whether this browser allows it here (an iPhone, or
+ * a frame without allow="fullscreen", does not), whether `target` is full screen now, and a toggle.
+ * `on` follows `fullscreenchange`, so Esc, the browser's own exit and `target` leaving the page all
+ * end it.
+ */
+function useFullscreen(target: RefObject<HTMLElement | null>) {
+  const [supported, setSupported] = useState(false);
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    setSupported(document.fullscreenEnabled === true);
+    const onChange = () => setOn(document.fullscreenElement !== null && document.fullscreenElement === target.current);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, [target]);
+  const toggle = useCallback(() => {
+    // A refusal (the browser's permission, no user gesture) leaves the layout as it is.
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    else void target.current?.requestFullscreen().catch(() => undefined);
+  }, [target]);
+  return { supported, on, toggle };
 }
 
 const ZOOM_MAX = 4;
@@ -1310,6 +1353,8 @@ const HANG_UP =
 const PAUSE = "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
 const PLAY = "M8 5v14l11-7z";
 const STOP = "M6 6h12v12H6z";
+const FULLSCREEN = "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z";
+const FULLSCREEN_EXIT = "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z";
 /** An eye: the agent is looking at the caller's camera. */
 const EYE =
   "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z";
