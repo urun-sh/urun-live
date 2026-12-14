@@ -59,7 +59,7 @@
 // the shape picked in the aspect menu), sent at every `ready` and again at every change: the bot sizes its shared
 // browser to it and asks its avatar's video for the matching orientation.
 
-import { type AvatarRoom, joinAvatarRoom, roomGrantOf } from "./avatarRoom";
+import { type AvatarRoom, browserReceivesH264, joinAvatarRoom, roomGrantOf, sameLeg } from "./avatarRoom";
 import { cameraStills } from "./cameraStills";
 import {
   type CreateAspect,
@@ -371,11 +371,15 @@ export function startCall(options: CallHostOptions): HostCall {
     stopWaiting("avatar");
   }
 
-  /** An `avatar` frame: join its room, or hand the joined room its fresh token. */
+  /**
+   * An `avatar` frame: join its room, or hand the joined leg its fresh token. A browser that cannot receive the room's
+   * H.264 never joins: the bridge keeps carrying the avatar.
+   */
   function onAvatar(frame: Record<string, unknown>) {
     const next = roomGrantOf(frame);
     if (!next) return;
-    if (avatar?.room === next.room) return avatar.refresh(next);
+    if (avatar && sameLeg(avatar.grant, next)) return avatar.refresh(next);
+    if (!browserReceivesH264()) return;
     leaveAvatar();
     const room = joinAvatarRoom(next, {
       onVideo: (stream) => onNotice({ type: "video-stream", stream }),
