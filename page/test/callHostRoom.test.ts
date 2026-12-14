@@ -321,6 +321,19 @@ describe("callHost fallback peer", () => {
     });
   });
 
+  it("answers the held offer at once when the host's ready says it has no rooms", async () => {
+    const socket = openCall();
+    socket.receive(offer);
+    socket.receive({ type: "ready", rooms: false });
+    await settle();
+    expect(FakePeer.all).toHaveLength(1);
+    expect(answers(socket)).toEqual([{ type: "rtc.answer", sdp: "answer" }]);
+
+    call.hangUp();
+    await settle();
+    expect(socket.sent.find((frame) => frame.type === "rtc.report")).toMatchObject({ stats: { fallback: "no rooms" } });
+  });
+
   it("answers the held offer when the caller takes the screen, and sends the take once control opens", async () => {
     const socket = openCall();
     socket.receive(offer);
