@@ -1,6 +1,6 @@
 // The bot's avatar played straight from its LTX room. With participant tokens the bot
 // sends `avatar {url, token, gen, room, expiresAt}`: a play-only token for the avatar's SFU room,
-// again at each refresh (same room, new token) and for a new room. The page joins that room as a
+// again at each refresh (same room and generation, new token) and for a new room or generation. The page joins that room as a
 // viewer leg over WebRTC (WebTransport off, as the console's LTX playground) and plays its "video"
 // and "audio" tracks, so the avatar's lips and voice come from one room and never cross the call host. Once the
 // video plays the page tells the bot (`avatar-direct {room, on:true}`), which stops sending the
@@ -17,8 +17,9 @@ export type AvatarRoomEvents = {
 };
 
 export type AvatarRoom = {
-  readonly room: string;
-  /** The same room's fresh token: the leg's next redial presents it. */
+  /** The grant the leg joined on. */
+  readonly grant: SfuRoomGrant;
+  /** The same leg's fresh token (`sameLeg`): the leg's next redial presents it. */
   refresh(grant: SfuRoomGrant): void;
   /** Mutes (a barge-in) or unmutes (the next reply) the avatar's voice. */
   setVoice(on: boolean): void;
@@ -35,6 +36,26 @@ export function avatarGrantOf(frame: Record<string, unknown>): SfuRoomGrant | nu
   if (typeof gen !== "number" || !Number.isInteger(gen) || gen < 0) return null;
   if (typeof room !== "string" || !room) return null;
   return { url, token, gen, room };
+}
+
+/**
+ * Whether `next` is a fresh token for the leg joined on `joined`: the same url, generation and room. A new generation,
+ * member url or room supersedes the joined leg, which is left for a new one (the console's LTX playground, platform
+ * admin-panel src/urun/ltxPoolSession.ts joinRoom).
+ */
+export function sameLeg(joined: SfuRoomGrant, next: SfuRoomGrant): boolean {
+  return joined.url === next.url && joined.gen === next.gen && joined.room === next.room;
+}
+
+/**
+ * False only when the browser lists its video receive codecs and H.264 is not among them (null: it receives no video
+ * at all). The member streams H.264 only and the SFU refuses a viewer that cannot take it, so no frame would arrive:
+ * the avatar stays on the bridge. A browser without the API joins (the console's ltxBrowserReceivesH264).
+ */
+export function browserReceivesH264(): boolean {
+  const caps = globalThis.RTCRtpReceiver?.getCapabilities?.("video");
+  if (caps === undefined) return true;
+  return caps?.codecs.some((codec) => codec.mimeType.toLowerCase() === "video/h264") ?? false;
 }
 
 export function joinAvatarRoom(grant: SfuRoomGrant, events: AvatarRoomEvents): AvatarRoom {
@@ -89,7 +110,7 @@ export function joinAvatarRoom(grant: SfuRoomGrant, events: AvatarRoomEvents): A
   });
 
   return {
-    room: grant.room,
+    grant,
     refresh(next) {
       video.session.refreshGrant(next);
     },

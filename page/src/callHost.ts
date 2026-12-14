@@ -40,7 +40,7 @@
 // op}` and `create-export {aspect}` change the workspace, and a stale or bad edit is answered with
 // `create-refused`.
 
-import { type AvatarRoom, avatarGrantOf, joinAvatarRoom } from "./avatarRoom";
+import { type AvatarRoom, avatarGrantOf, browserReceivesH264, joinAvatarRoom, sameLeg } from "./avatarRoom";
 import {
   type CreateAspect,
   type CreateEditOp,
@@ -258,11 +258,15 @@ export function startCall(options: CallHostOptions): HostCall {
     avatar = null;
   }
 
-  /** An `avatar` frame: join its room, or hand the joined room its fresh token. */
+  /**
+   * An `avatar` frame: join its room, or hand the joined leg its fresh token. A browser that cannot receive the room's
+   * H.264 never joins: the bridge keeps carrying the avatar.
+   */
   function onAvatar(frame: Record<string, unknown>) {
     const next = avatarGrantOf(frame);
     if (!next) return;
-    if (avatar?.room === next.room) return avatar.refresh(next);
+    if (avatar && sameLeg(avatar.grant, next)) return avatar.refresh(next);
+    if (!browserReceivesH264()) return;
     leaveAvatar();
     const room = joinAvatarRoom(next, {
       onVideo: (stream) => onNotice({ type: "video-stream", stream }),
