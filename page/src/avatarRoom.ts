@@ -1,8 +1,10 @@
 // The bot's avatar played straight from its LTX room. With participant tokens the bot
 // sends `avatar {url, token, gen, room, expiresAt}`: a play-only token for the avatar's SFU room,
 // again at each refresh (same room and generation, new token) and for a new room or generation. The page joins that room as a
-// viewer leg over WebRTC (WebTransport off, as the console's LTX playground) and plays its "video"
-// and "audio" tracks, so the avatar's lips and voice come from one room and never cross the call host. Once the
+// viewer leg on the SDK's own transport pick, QUIC/WebTransport first and WebRTC where the browser or network has no
+// QUIC, as the console's LTX playground. Either way the room's "video" and "audio" arrive as media tracks (on QUIC, the
+// SDK's WebCodecs canvas and WebAudio bridges), and the page plays them; so the avatar's lips and voice come from one
+// room and never cross the call host. Once the
 // video plays the page tells the bot (`avatar-direct {room, on:true}`), which stops sending the
 // avatar down the bridge; a leg that fails or ends says `on:false` and the bridge carries it again.
 import { joinRealtimeVideo, type SfuRoomGrant } from "@urun-sh/openai/realtime-video";
@@ -60,8 +62,7 @@ export function browserReceivesH264(): boolean {
 
 export function joinAvatarRoom(grant: SfuRoomGrant, events: AvatarRoomEvents): AvatarRoom {
   const video = joinRealtimeVideo(grant);
-  // WebRTC only: the avatar's tracks play in plain media elements.
-  video.session.negotiateMediaTransport({ allowWebTransport: false });
+  // No transport claim: the SDK negotiates QUIC first, as the console's LTX playground.
   const voice = new Audio();
   let context: AudioContext | null = null;
   let analyser: AnalyserNode | null = null;
