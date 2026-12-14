@@ -128,3 +128,86 @@ describe("CallRoom share toggles", () => {
     ]);
   });
 });
+
+describe("CallRoom full screen", () => {
+  let fullscreenElement: Element | null = null;
+  const changed = () => document.dispatchEvent(new Event("fullscreenchange"));
+  const requestFullscreen = vi.fn(function (this: Element) {
+    fullscreenElement = this;
+    changed();
+    return Promise.resolve();
+  });
+  const exitFullscreen = vi.fn(() => {
+    fullscreenElement = null;
+    changed();
+    return Promise.resolve();
+  });
+  const button = (name: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
+
+  function allowFullscreen(enabled: boolean) {
+    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, get: () => enabled });
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreenElement });
+    Object.defineProperty(document, "exitFullscreen", { configurable: true, value: exitFullscreen });
+    Object.defineProperty(HTMLElement.prototype, "requestFullscreen", { configurable: true, value: requestFullscreen });
+  }
+
+  async function presentBrowser() {
+    const onNotice = await liveCall();
+    await act(async () => {
+      onNotice({ type: "share", browser: true, computer: false });
+      onNotice({ type: "screen", on: true, title: "Pull request #42", source: "browser" });
+      onNotice(screenStream);
+    });
+    return onNotice;
+  }
+
+  afterEach(() => {
+    fullscreenElement = null;
+    requestFullscreen.mockClear();
+    exitFullscreen.mockClear();
+    for (const key of ["fullscreenEnabled", "fullscreenElement", "exitFullscreen"]) delete (document as unknown as Record<string, unknown>)[key];
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).requestFullscreen;
+  });
+
+  it("puts the shared screen with its browser bar and stage buttons full screen, and Exit full screen brings the call back", async () => {
+    allowFullscreen(true);
+    await presentBrowser();
+
+    await act(async () => button("Full screen")!.click());
+    expect(requestFullscreen).toHaveBeenCalledTimes(1);
+    const target = requestFullscreen.mock.contexts[0] as Element;
+    expect(target.contains(screenEl())).toBe(true);
+    expect(target.querySelector('input[aria-label="Address"]')).not.toBeNull();
+    expect(target.querySelector(".oc-film")).toBeNull();
+    const exit = button("Exit full screen");
+    expect(exit?.textContent).toBe("Exit full screen");
+    expect(target.contains(exit)).toBe(true);
+    expect(target.contains(button("Stop sharing"))).toBe(true);
+
+    await act(async () => exit!.click());
+    expect(exitFullscreen).toHaveBeenCalledTimes(1);
+    expect(button("Exit full screen")).toBeNull();
+    expect(button("Full screen")).not.toBeNull();
+  });
+
+  it("follows the browser's own exit (Esc)", async () => {
+    allowFullscreen(true);
+    await presentBrowser();
+    await act(async () => button("Full screen")!.click());
+    expect(button("Exit full screen")).not.toBeNull();
+
+    await act(async () => {
+      fullscreenElement = null;
+      changed();
+    });
+    expect(button("Exit full screen")).toBeNull();
+    expect(button("Full screen")).not.toBeNull();
+  });
+
+  it("offers no full screen where the browser allows none", async () => {
+    allowFullscreen(false);
+    await presentBrowser();
+    expect(button("Full screen")).toBeNull();
+    expect(button("Stop sharing")).not.toBeNull();
+  });
+});
