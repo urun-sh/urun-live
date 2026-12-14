@@ -174,6 +174,8 @@ export type CallHostOptions = {
   botId: string;
   /** The host's pre-warmed bridge (POST /voice/prewarm); the start frame attaches to it. */
   warmId?: string;
+  /** The caller's nearest region (`nearestRegion`); the bot starts its voice session there. */
+  region?: string;
   /** Shown when the host cannot be reached; says where calls work from. */
   unreachable?: string;
   onNotice: (notice: CallNotice) => void;
@@ -218,21 +220,47 @@ export type HostCall = {
 /**
  * Ask the host to call the bot into its bridge now, so it is already waiting when the page joins.
  * Null when this host has no pre-warm (404/405) or cannot be reached: the start frame then calls
- * the bot itself, as before.
+ * the bot itself, as before. `region` is the caller's nearest region, where the bot starts the call.
  */
 export async function prewarmCall(
   hostUrl: string,
   grant: string,
   botId: string,
+  region?: string,
 ): Promise<string | null> {
   const response = await fetch(`${hostUrl.replace(/\/$/, "")}/voice/prewarm`, {
     method: "POST",
     headers: { authorization: `Bearer ${grant}`, "content-type": "application/json" },
-    body: JSON.stringify({ botId }),
+    body: JSON.stringify({ botId, ...(region ? { region } : {}) }),
   }).catch(() => null);
   if (!response?.ok) return null;
   const data = (await response.json().catch(() => ({}))) as { warmId?: unknown };
   return typeof data.warmId === "string" && data.warmId ? data.warmId : null;
+}
+
+/** The uRun regions a call can start in, by the hub that serves each. */
+const REGION_HUBS: Record<string, string> = {
+  lax: "https://hub.lax.prod.cloud.urun.sh",
+  east: "https://hub.east.prod.cloud.urun.sh",
+};
+
+/**
+ * The region nearest the caller: the one whose hub answers this browser first (the call's media
+ * goes to and from the caller, so the call starts there, not where the bot's host runs). Undefined
+ * when no hub answers within `timeoutMs`; the bot then dials from its own region, as before.
+ */
+export async function nearestRegion(timeoutMs = 1_000): Promise<string | undefined> {
+  const probes = new AbortController();
+  const timedOut = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => timedOut.resolve(undefined), timeoutMs);
+  const answered = Object.entries(REGION_HUBS).map(([region, hub]) =>
+    // An opaque answer is enough: only who answers first counts.
+    fetch(`${hub}/healthz`, { mode: "no-cors", cache: "no-store", signal: probes.signal }).then(() => region),
+  );
+  const region = await Promise.race([Promise.any(answered).catch(() => undefined), timedOut.promise]);
+  clearTimeout(timer);
+  probes.abort();
+  return region;
 }
 
 /** The offer's ICE servers, keeping only well-formed entries. */
@@ -247,7 +275,7 @@ function iceServersOf(value: unknown): RTCIceServer[] {
 }
 
 export function startCall(options: CallHostOptions): HostCall {
-  const { hostUrl, grant, botId, warmId, onNotice, unreachable = UNREACHABLE } = options;
+  const { hostUrl, grant, botId, warmId, region, onNotice, unreachable = UNREACHABLE } = options;
   let ended = false;
   let opened = false;
   let stream: MediaStream | null = null;
@@ -705,7 +733,7 @@ export function startCall(options: CallHostOptions): HostCall {
     opened = true;
     if (typeof RTCPeerConnection !== "function") return end("This browser cannot make calls (no WebRTC).");
     // `rtc` opens the leg on a host from before every call was WebRTC.
-    send({ type: "start", grant, botId, ...(warmId ? { warmId } : {}), rtc: true, screen: true });
+    send({ type: "start", grant, botId, ...(warmId ? { warmId } : {}), ...(region ? { region } : {}), rtc: true, screen: true });
     startMic().catch((error: unknown) =>
       end(`Could not start the microphone: ${error instanceof Error ? error.message : String(error)}`),
     );

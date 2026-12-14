@@ -19,6 +19,7 @@ import { type MonitorSource, ProgramMonitor } from "./create/ProgramMonitor";
 import { useFaceFraming } from "./faceFrame";
 import {
   CHAT_MAX_CHARS,
+  nearestRegion,
   prewarmCall,
   startCall,
   type AgentState,
@@ -276,8 +277,10 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
     if (started.current) return;
     started.current = true;
     void (async () => {
-      const warm = warmId ?? (await prewarmCall(hostUrl, grant, botId)) ?? undefined;
-      call.current = startCall({ hostUrl, grant, botId, warmId: warm, unreachable, onNotice });
+      // The caller's region, where the bot starts the call; a call link's own warm dial has already started.
+      const region = warmId ? undefined : await nearestRegion();
+      const warm = warmId ?? (await prewarmCall(hostUrl, grant, botId, region)) ?? undefined;
+      call.current = startCall({ hostUrl, grant, botId, warmId: warm, region, unreachable, onNotice });
     })();
   }, [botId, grant, onNotice, hostUrl, warmId, unreachable]);
 
