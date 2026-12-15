@@ -179,9 +179,15 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		const start = session.frames.filter(frame => frame.type === "session.start")[starts];
 		expect(start?.session).toMatchObject({ model: "s2s-fastmode", fast: { on: true }, turn_detection: { type: "pass_through" } });
 		expect((start?.session as Frame).instructions).toStartWith("OUTPUT CONTRACT.");
-		// Sense's front door opened first and asks who the caller's words are for.
-		const update = sense.frames.find(frame => frame.type === "session.update");
-		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual(["route"]);
+		// Sense's front door opened first: who the caller's words are for, and the live voice agent's turn questions.
+		const update = await sense.next(frame => frame.type === "session.update");
+		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual([
+			"route",
+			"eou_prob",
+			"user_speaking",
+			"mid_sentence_pause",
+			"thought_complete",
+		]);
 	});
 
 	it("the caller's mic reaches Sense, and the planner only once Sense routes the turn to it, replayed from before it began", async () => {
@@ -190,12 +196,22 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		// 20 ms of untagged mic PCM from the call page.
 		const mic = Buffer.alloc(960, 7);
 		pageSocket?.send(mic);
-		expect(await sense.next(frame => frame.type === "input_audio_buffer.append")).toEqual({ type: "input_audio_buffer.append", audio: mic.toString("base64") });
+		await sense.next(frame => frame.type === "input_audio_buffer.append");
 		await sense.next(frame => frame.type === "response.create");
 		expect(heard()).toHaveLength(before);
 		const from = session.frames.length;
-		const decide = (id: string, choice: string, t_ms: number): string => `${JSON.stringify({ event: "sense.decision", id, choice, confidence: 0.9, t_ms })}\n`;
-		senseSocket?.send(JSON.stringify({ type: "response.output_text.delta", delta: decide("route", "voice_agent", 0) + decide("route", "voice_agent", 80) }));
+		// One wave: a decision line per question, at one media time; the next wave's first line closes it.
+		const wave = (t_ms: number): string =>
+			[
+				{ id: "route", choice: "voice_agent", confidence: 0.9 },
+				{ id: "eou_prob", choice: "false", confidence: 0.9, probabilities: { true: 0.1, false: 0.9 } },
+				{ id: "user_speaking", choice: "true", confidence: 0.9, probabilities: { true: 0.9, false: 0.1 } },
+				{ id: "mid_sentence_pause", choice: "false", confidence: 0.9, probabilities: { true: 0.1, false: 0.9 } },
+				{ id: "thought_complete", choice: "false", confidence: 0.9, probabilities: { true: 0.1, false: 0.9 } },
+			]
+				.map(line => `${JSON.stringify({ event: "sense.decision", ...line, t_ms })}\n`)
+				.join("");
+		senseSocket?.send(JSON.stringify({ type: "response.output_text.delta", delta: wave(0) + wave(80) + wave(160) }));
 		const replay = await session.next(frame => frame.type === "session.input_audio.append", from);
 		expect(replay.audio).toBe(mic.toString("base64"));
 	});

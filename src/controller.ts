@@ -21,6 +21,7 @@
  */
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { SessionEvent } from "@urun-sh/sense";
 import { type Act, framePath, parseAct } from "./act";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
@@ -36,7 +37,7 @@ import { LiveConnection } from "./connection";
 import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
 import { checkOnPage, runDomStep } from "./dom";
 import { Executor, PLANNER_INSTRUCTIONS, PLANNER_MODEL, type StepAction, type Surface } from "./executor";
-import { dialSense, FrontDoor } from "./front-door";
+import { FrontDoor, openSense } from "./front-door";
 import { parseOverlay } from "./overlay";
 import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
@@ -1165,7 +1166,7 @@ export class LiveController {
 	async #moveFast(on: boolean): Promise<boolean> {
 		const credentials = this.#credentials;
 		if (!on || !credentials) return this.#switchSession(on, this.#voice);
-		const sense = await dialSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
+		const sense = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
 		const door = new FrontDoor({
 			sense,
 			planner: pcm => this.#connection?.send(inputAudioAppend(pcm)),
@@ -1180,10 +1181,11 @@ export class LiveController {
 			return false;
 		}
 		this.#frontDoor = door;
-		sense.onClose((code, reason) =>
+		// The SDK redials a lane that ends on its own; `redial_failed` is the end of Sense.
+		sense.onEvent((event: SessionEvent) =>
 			this.#guard(() => {
-				if (this.#frontDoor !== door) return;
-				this.#notify(`uRun Live fast mode ends: Sense closed (${code ?? "?"} ${reason || "no reason"}).`, "warning");
+				if (this.#frontDoor !== door || event.type !== "redial_failed") return;
+				this.#notify(`uRun Live fast mode ends: Sense is unavailable (${event.message ?? "no reason"}).`, "warning");
 				this.setFast(false);
 			}),
 		);
