@@ -6,7 +6,7 @@
  * A name matches exactly first, else as a case-insensitive substring (Playwright's getByRole).
  */
 import { type BrowserTab, runBrowserAct } from "./act";
-import type { StepAction } from "./executor";
+import type { StepAction } from "./program";
 
 interface AXNode {
 	ignored?: boolean;

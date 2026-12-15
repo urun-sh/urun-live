@@ -36,9 +36,10 @@ import { liveWebSocketUrl, normalizeBaseUrl, type UrunCredentials } from "./conf
 import { LiveConnection } from "./connection";
 import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
 import { checkOnPage, runDomStep } from "./dom";
-import { Executor, PLANNER_INSTRUCTIONS, PLANNER_MODEL, type StepAction, type Surface } from "./executor";
+import { Executor, PLANNER_MODEL, type Surface } from "./executor";
 import { FrontDoor, openSense } from "./front-door";
 import { parseOverlay } from "./overlay";
+import { PLANNER_INSTRUCTIONS, type StepAction } from "./program";
 import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
 import { ScreenRoom } from "./screen-room";
