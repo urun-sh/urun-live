@@ -14,6 +14,7 @@
 		"extensions": ["./src/index.ts"]
 	},
 	"dependencies": {
+		"@msgpack/msgpack": "^3.1.3",
 		"@urun-sh/sense": "^0.2.10"
 	},
 	"peerDependencies": {
