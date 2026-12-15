@@ -1,7 +1,8 @@
 // bun test test/: ⚡ fast mode's executor (executor.ts) against a scripted screen; no session, no browser.
 import { describe, expect, it } from "bun:test";
 
-import { Executor, parseStatement, ProgramStream, type StepAction, type Surface } from "../src/executor";
+import { Executor, type Surface } from "../src/executor";
+import { parseStatement, ProgramStream, type StepAction } from "../src/program";
 
 const PROGRAM = [
 	"Sure, here it is:",
