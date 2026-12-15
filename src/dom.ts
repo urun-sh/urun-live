@@ -1,12 +1,13 @@
 /**
  * ⚡ Fast mode's DOM steps on the shared browser (executor.ts), over the shown tab's CDP session: a
- * control found by its accessible role and name is clicked or filled, and the page itself answers
- * whether the step worked, in milliseconds, where Sense would take a still and a model call.
+ * control found by its accessible role and name is clicked, filled, or has text in it restyled, and
+ * the page itself answers whether the step worked, in milliseconds, where Sense would take a still
+ * and a model call.
  *
  * A name matches exactly first, else as a case-insensitive substring (Playwright's getByRole).
  */
 import { type BrowserTab, runBrowserAct } from "./act";
-import type { StepAction } from "./executor";
+import type { StepAction } from "./program";
 
 interface AXNode {
 	ignored?: boolean;
@@ -46,10 +47,65 @@ const SELECT_ALL = `function () {
 	getSelection().addRange(range);
 }`;
 
-/** Runs a dom step: a click at the control's centre (scrolled into view), or its text replaced as if typed. */
-export async function runDomStep(tab: BrowserTab, action: Extract<StepAction, { kind: "dom.click" | "dom.fill" }>, signal: AbortSignal): Promise<void> {
+/**
+ * Restyles every case-insensitive occurrence of `text` in a rich-text field through the editor's
+ * own commands (execCommand), so the page's undo and model see it as typed formatting; text that
+ * spans formatting (a whole paragraph with a styled word in it) matches the element holding exactly
+ * it. A style field left unset stays as it is. Returns how many occurrences it restyled.
+ */
+function formatFn(text: string, style: object): string {
+	return `function () {
+	const st = ${JSON.stringify(style)}, needle = ${JSON.stringify(text.toLowerCase())};
+	this.focus();
+	document.execCommand("styleWithCSS", false, true);
+	const ranges = [];
+	const walk = document.createTreeWalker(this, NodeFilter.SHOW_TEXT);
+	for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+		const hay = node.textContent.toLowerCase();
+		for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length)) {
+			const range = document.createRange();
+			range.setStart(node, i);
+			range.setEnd(node, i + needle.length);
+			ranges.push(range);
+		}
+	}
+	if (!ranges.length) {
+		const whole = [...this.querySelectorAll("*")].filter(el => el.innerText.trim().toLowerCase() === needle.trim());
+		const el = whole.find(el => !whole.some(other => other !== el && el.contains(other)));
+		if (el) {
+			const range = document.createRange();
+			range.selectNodeContents(el);
+			ranges.push(range);
+		}
+	}
+	const sel = getSelection();
+	for (const range of ranges.reverse()) {
+		sel.removeAllRanges();
+		sel.addRange(range);
+		for (const cmd of ["underline", "bold", "italic"]) if (cmd in st && document.queryCommandState(cmd) !== st[cmd]) document.execCommand(cmd);
+		if (st.color) document.execCommand("foreColor", false, st.color);
+		if (st.font) document.execCommand("fontName", false, st.font);
+		if (st.size) {
+			const span = document.createElement("span");
+			span.style.fontSize = st.size + "px";
+			const picked = sel.getRangeAt(0);
+			span.appendChild(picked.extractContents());
+			picked.insertNode(span);
+		}
+	}
+	sel.removeAllRanges();
+	return ranges.length;
+}`;
+}
+
+/** Runs a dom step: a click at the control's centre (scrolled into view), its text replaced as if typed, or text in it restyled. */
+export async function runDomStep(tab: BrowserTab, action: Extract<StepAction, { kind: "dom.click" | "dom.fill" | "dom.format" }>, signal: AbortSignal): Promise<void> {
 	const node = await findControl(tab, action.role, action.name);
 	if (action.kind === "dom.click") return runBrowserAct(tab, { kind: "click", target: { ax_ref: String(node) } }, signal);
+	if (action.kind === "dom.format") {
+		if ((await onNode(tab, node, formatFn(action.text, action.style))) === 0) throw new Error(`"${action.text}" is not in ${action.role} "${action.name}"`);
+		return;
+	}
 	await onNode(tab, node, SELECT_ALL);
 	if (signal.aborted) throw new Error("preempted by the user");
 	await tab.send("Input.insertText", { text: action.text });

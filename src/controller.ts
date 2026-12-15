@@ -39,10 +39,12 @@ import type { HumanInput } from "./human-input";
 import { liveWebSocketUrl, normalizeBaseUrl, type UrunCredentials } from "./config";
 import { LiveConnection } from "./connection";
 import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
+import { browserDexterScreen, desktopDexterScreen, dropOnPage, dropTarget, HeldDexter } from "./dexter-held";
 import { checkOnPage, runDomStep } from "./dom";
-import { Executor, PLANNER_INSTRUCTIONS, PLANNER_MODEL, type StepAction, type Surface } from "./executor";
+import { Executor, PLANNER_MODEL, type Surface } from "./executor";
 import { FrontDoor, openSense } from "./front-door";
 import { parseOverlay } from "./overlay";
+import { Marks, PLANNER_INSTRUCTIONS, type StepAction, timeNow } from "./program";
 import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
 import { ScreenRoom } from "./screen-room";
@@ -79,6 +81,8 @@ const SHARE_IDLE_MS = 60_000;
 const FAST_SEAT_MS = 10_000;
 /** ⚡ fast mode's Sense: one yes/no question about a still of the shown screen (`/v1/systemone`). */
 const SENSE_MODEL = "sense-latest";
+/** Planner audio after this long a gap is a new turn the front door handed it: it opens with the wall clock. */
+const PLANNER_TURN_GAP_MS = 1_000;
 
 export interface Message {
 	role?: string;
@@ -213,8 +217,14 @@ export class LiveController {
 	#acting: AbortController | undefined;
 	/** ⚡ fast mode's executor: runs the planner's programs on the shown screen as they stream. */
 	#executor: Executor | undefined;
+	/** ⚡ fast mode's overlay marks the planner's programs drew on the caller's page. */
+	#marks = new Marks();
 	/** ⚡ fast mode's front door: Sense hears the caller and hands the planner the turns meant for it. */
 	#frontDoor: FrontDoor | undefined;
+	/** ⚡ fast mode's Dexter session, held while fast mode is on: plays the planner's dexter() steps. */
+	#dexter: HeldDexter | undefined;
+	/** dexter() drags the page saw released on their drop target: the page confirms them, not Sense. */
+	#droppedOnTarget = new WeakSet<StepAction>();
 
 	constructor(pi: ExtensionAPI) {
 		this.#pi = pi;
@@ -1160,7 +1170,9 @@ export class LiveController {
 			return;
 		}
 		this.#switching = true;
-		if (!on) this.#stopFast();
+		// Dexter's session opens alongside Sense and the planner's, and is ready by the first dexter() step.
+		if (on) this.#holdDexter();
+		else this.#stopFast();
 		this.#status(on ? "starting fast mode…" : "ending fast mode…");
 		let unavailable = false;
 		void this.#moveFast(on)
@@ -1177,6 +1189,7 @@ export class LiveController {
 				this.#guard(() => {
 					this.#switching = false;
 					if (this.#fast) this.#startFast();
+					else this.#releaseDexter();
 					this.#armShareIdle();
 					this.#status(unavailable ? "⚡ unavailable" : this.#idleStatus());
 					this.#sendFast();
@@ -1198,9 +1211,15 @@ export class LiveController {
 			return true;
 		}
 		const sense = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
+		// Each turn the front door hands the planner opens with the wall clock, for "set it to the current time".
+		let lastAudio = 0;
 		const door = new FrontDoor({
 			sense,
-			planner: pcm => this.#connection?.send(inputAudioAppend(pcm)),
+			planner: pcm => {
+				if (Date.now() - lastAudio > PLANNER_TURN_GAP_MS) this.#connection?.send(userTextItem(timeNow(new Date())));
+				lastAudio = Date.now();
+				this.#connection?.send(inputAudioAppend(pcm));
+			},
 			log: line => this.#notify(line, "info"),
 		});
 		try {
@@ -1229,11 +1248,12 @@ export class LiveController {
 		door.close().catch((error: unknown) => this.#notify(`uRun Live: closing Sense failed: ${error instanceof Error ? error.message : String(error)}`, "warning"));
 	}
 
-	/** Fast mode's parts on the planner session: the screen in its room and the executor. */
+	/** Fast mode's parts on the planner session: the screen in its room, the executor and the held Dexter session. */
 	#startFast(): void {
 		const problem = avatarVideoProblem();
 		if (problem) this.#notify(`uRun Live fast mode: the session cannot see the screen: ${problem}`, "warning");
 		this.#startScreenRoom();
+		this.#holdDexter();
 		this.#executor ??= new Executor({
 			surface: () => this.#surface(),
 			sense: until => this.#sense(until),
@@ -1249,8 +1269,24 @@ export class LiveController {
 		if (door) this.#closeFrontDoor(door);
 		this.#executor?.stop();
 		this.#executor = undefined;
+		this.#marks = new Marks();
 		this.#acting?.abort();
 		this.#stopScreenRoom();
+		this.#releaseDexter();
+	}
+
+	/** Opens the Dexter session fast mode holds, unless one is held; it gets ready in the background. */
+	#holdDexter(): void {
+		const credentials = this.#credentials;
+		if (this.#dexter || !credentials) return;
+		this.#dexter = new HeldDexter({ apiKey: credentials.apiKey, log: line => this.#notify(line, "info") });
+	}
+
+	/** Terminates the held Dexter session. */
+	#releaseDexter(): void {
+		const dexter = this.#dexter;
+		this.#dexter = undefined;
+		void dexter?.close();
 	}
 
 	#sendFast(): void {
@@ -1284,13 +1320,15 @@ export class LiveController {
 		this.#screenRoom = undefined;
 	}
 
-	/** The shown screen as the executor drives it: dom steps on the shared browser's page, keys on either source. */
+	/** The shown screen as the executor drives it: dom steps on the shared browser's page, keys, the pointer and dexter() gestures on either source, overlays on the caller's page. */
 	#surface(): Surface | undefined {
 		const screen = this.#screen?.on ? this.#screen : undefined;
 		if (!screen) return undefined;
 		return {
 			run: action => this.#runStep(action),
 			check: async (action, until, timeoutMs) => {
+				// A drag the page saw land on its drop target is confirmed; Sense confirms any other gesture.
+				if (action.kind === "dexter") return this.#droppedOnTarget.has(action) || undefined;
 				const tab = await screen.browserTab();
 				return tab ? checkOnPage(tab, action, until, timeoutMs) : undefined;
 			},
@@ -1298,12 +1336,52 @@ export class LiveController {
 	}
 
 	async #runStep(action: StepAction): Promise<void> {
-		if (action.kind === "keys.press") return this.#runAct({ kind: "key", keys: [action.key] });
-		if (action.kind === "keys.type") return this.#runAct({ kind: "type", text: action.text });
+		switch (action.kind) {
+			case "keys.press":
+				return this.#runAct({ kind: "key", keys: [action.key] });
+			case "keys.type":
+				return this.#runAct({ kind: "type", text: action.text });
+			case "pointer.click":
+				return this.#runAct({ kind: "click", x: action.x, y: action.y });
+			case "pointer.double_click":
+				return this.#runAct({ kind: "double_click", x: action.x, y: action.y });
+			case "pointer.drag":
+				return this.#runAct({ kind: "drag", path: [{ x: action.x1, y: action.y1 }, { x: action.x2, y: action.y2 }] });
+			case "browser.go":
+				return this.#runAct({ kind: "navigate", url: action.url });
+			case "dexter":
+				return this.#runDexter(action);
+			case "overlay": {
+				const bridge = this.#bridgeReady ? this.#bridge : undefined;
+				if (!bridge) throw new Error("no call page to draw on");
+				for (const overlay of this.#marks.apply(action.op)) bridge.send({ type: "overlay", ...overlay });
+				return;
+			}
+		}
 		await this.#onScreen(async (screen, signal) => {
 			const tab = await screen.browserTab();
 			if (!tab) throw new Error(`${action.kind} needs the shared browser`);
 			await runDomStep(tab, action, signal);
+		});
+	}
+
+	/**
+	 * Plays a dexter() step through the held Dexter session on the shown screen. A drag on the browser
+	 * whose drop target the page shows fails when it was released off it.
+	 */
+	async #runDexter(action: Extract<StepAction, { kind: "dexter" }>): Promise<void> {
+		await this.#onScreen(async (screen, signal) => {
+			const dexter = this.#dexter;
+			if (!dexter) throw new Error("fast mode holds no Dexter session");
+			const tab = await screen.browserTab();
+			const display = screen.shown === "desktop" ? this.#desktop?.display : undefined;
+			if (!tab && !display) throw new Error("no screen is shared");
+			const result = await dexter.play(action.instruction, tab ? await browserDexterScreen(tab) : await desktopDexterScreen(display as string), signal);
+			this.#notify(`uRun Live dexter: ${result.how} in ${result.ms} ms (first move ${result.firstMoveMs ?? "-"} ms, ${result.moves} moves).`, "info");
+			const target = dropTarget(action.instruction);
+			const drop = tab && target && result.release ? await dropOnPage(tab, target, result.release) : undefined;
+			if (drop && !drop.on) throw new Error(`the drag was released at (${drop.x}, ${drop.y}) on "${drop.under}", not on "${target}"`);
+			if (drop) this.#droppedOnTarget.add(action);
 		});
 	}
 
