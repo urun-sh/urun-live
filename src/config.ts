@@ -39,6 +39,34 @@ export function keyFilePath(hostAgentDir?: string): string {
 	return process.env.URUN_LIVE_KEY_FILE?.trim() || path.join(agentDir(hostAgentDir), KEY_FILE_NAME);
 }
 
+/**
+ * Where `/urun-live page` writes its link (`{url, pid}`) for the desktop app in `app/`: the file the
+ * app names in `URUN_LIVE_PAGE_FILE` when it starts omp itself, else `urun-live-page.json` in the
+ * agent dir, so the app can attach to an omp the caller started. The link carries the page's code,
+ * so the file is owner-only like the key file.
+ */
+export function pageLinkFile(hostAgentDir?: string): string {
+	return process.env.URUN_LIVE_PAGE_FILE?.trim() || path.join(agentDir(hostAgentDir), "urun-live-page.json");
+}
+
+export function writePageLink(file: string, url: string): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+	const temp = `${file}.${process.pid}.tmp`;
+	fs.writeFileSync(temp, `${JSON.stringify({ url, pid: process.pid })}\n`, { mode: 0o600 });
+	fs.chmodSync(temp, 0o600);
+	fs.renameSync(temp, file);
+}
+
+/** Removes the link file if this process wrote it (another omp may have served a page since). */
+export function clearPageLink(file: string): void {
+	try {
+		const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+		if (typeof parsed === "object" && parsed !== null && "pid" in parsed && parsed.pid === process.pid) fs.rmSync(file);
+	} catch {
+		// Gone or unreadable: nothing of ours to remove.
+	}
+}
+
 export function readKeyFile(file: string): KeyFile {
 	let raw: string;
 	try {

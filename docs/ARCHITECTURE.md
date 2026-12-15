@@ -19,6 +19,7 @@ Notes for contributors. Each source file opens with a comment that explains it i
 | `src/camera-stills.ts` | The caller's camera, sent to the voice agent as still images |
 | `src/create/` | Create mode: the workspace, shot generator, recorder and export (below) |
 | `src/config.ts`, `src/voices.ts`, `src/prompts.ts` | Key and endpoint, the voice list, prompt text |
+| `app/` | The desktop app: the call page in an Electron window, packaged for macOS, Windows and Linux ([desktop-app.md](desktop-app.md)) |
 
 ## A spoken request
 
