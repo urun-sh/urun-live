@@ -7,6 +7,7 @@ import type { Server, ServerWebSocket } from "bun";
 
 import { browserChordCommands, parseAct, stepsBetween } from "../src/act";
 import { LiveController } from "../src/controller";
+import { DexterSession } from "../src/dexter";
 import { parseServerEvent, sessionStart } from "../src/protocol";
 import { findChromium } from "../src/screen";
 
@@ -81,7 +82,10 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		return JSON.parse((answer.item as Frame).output as string);
 	}
 
+	// Fast mode's held Dexter session stays queued, as on a busy hub, without dialing it.
+	const dexterOpen = DexterSession.open;
 	beforeAll(async () => {
+		DexterSession.open = options => new Promise((_, reject) => options.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
 		server = Bun.serve({
 			port: 0,
 			fetch(request, srv) {
@@ -155,6 +159,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 
 	afterAll(() => {
 		controller.stop();
+		DexterSession.open = dexterOpen;
 		server?.stop(true);
 		bridge?.stop(true);
 	});
