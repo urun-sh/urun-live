@@ -47,7 +47,7 @@ export const BUILTINS: ModuleDef[] = [
 		body: ["step(\"scroll\", do=lambda: pointer.scroll({{x}}, {{y}}, {{dy}}))"],
 		question: {
 			kind: "choice",
-			instructions: "Is the user asking to scroll the screen, and which way?",
+			instructions: "Right now, in the words the user is saying, are they asking to scroll the screen, and which way? While the user is silent, answer none.",
 			criteria: {
 				down: "scroll down",
 				up: "scroll up",
@@ -55,7 +55,7 @@ export const BUILTINS: ModuleDef[] = [
 				up_little: "scroll up a little or a bit",
 				page_down: "a page down, page down, the next page",
 				page_up: "a page up, page up, the previous page",
-				none: "anything else, or nothing",
+				none: "silence, or anything else",
 			},
 			fires: { down: { dy: SCROLL_PX }, up: { dy: -SCROLL_PX }, down_little: { dy: NOTCH_PX }, up_little: { dy: -NOTCH_PX }, page_down: { dy: PAGE_PX }, page_up: { dy: -PAGE_PX } },
 		},
@@ -70,8 +70,8 @@ export const BUILTINS: ModuleDef[] = [
 		body: ["step(\"tab\", do=lambda: keys.press({{key}}))"],
 		question: {
 			kind: "choice",
-			instructions: "Is the user asking to switch browser tabs, and which way?",
-			criteria: { next: "the next tab, switch tab", previous: "the previous tab, the tab before", none: "anything else, or nothing" },
+			instructions: "Right now, in the words the user is saying, are they asking to switch browser tabs, and which way? While the user is silent, answer none.",
+			criteria: { next: "the next tab, switch tab", previous: "the previous tab, the tab before", none: "silence, or anything else" },
 			fires: { next: { key: "Control+Tab" }, previous: { key: "Control+Shift+Tab" } },
 		},
 		arm: { always: true },
@@ -85,8 +85,8 @@ export const BUILTINS: ModuleDef[] = [
 		body: ["step(\"zoom\", do=lambda: keys.press({{key}}))"],
 		question: {
 			kind: "choice",
-			instructions: "Is the user asking to zoom, and which way?",
-			criteria: { in: "zoom in, bigger, enlarge", out: "zoom out, smaller", none: "anything else, or nothing" },
+			instructions: "Right now, in the words the user is saying, are they asking to zoom, and which way? While the user is silent, answer none.",
+			criteria: { in: "zoom in, bigger, enlarge", out: "zoom out, smaller", none: "silence, or anything else" },
 			fires: { in: { key: "Control+=" }, out: { key: "Control+-" } },
 		},
 		arm: { always: true },
@@ -100,8 +100,8 @@ export const BUILTINS: ModuleDef[] = [
 		body: ["step(\"click\", do=lambda: pointer.click({{x}}, {{y}}))"],
 		question: {
 			kind: "noul",
-			instructions: "Is the user asking just to click, here or on what the pointer is on?",
-			criteria: { true: "just 'click', 'click here', 'click that' or 'click it'", false: "anything else, including clicking a named button, link or item" },
+			instructions: "Right now, in the words the user is saying, are they asking just to click, here or on what the pointer is on? While the user is silent, answer false.",
+			criteria: { true: "just 'click', 'click here', 'click that' or 'click it'", false: "silence, or anything else, including clicking a named button, link or item" },
 		},
 		arm: { always: true },
 		origin: "builtin",
@@ -114,8 +114,8 @@ export const BUILTINS: ModuleDef[] = [
 		body: ['answer("Again.")'],
 		question: {
 			kind: "noul",
-			instructions: "Is the user asking to do the same thing again?",
-			criteria: { true: "'again', 'one more time', 'keep going', 'more'", false: "anything else, including 'a little more'" },
+			instructions: "Right now, in the words the user is saying, are they asking to do the same thing again? While the user is silent, answer false.",
+			criteria: { true: "'again', 'one more time', 'keep going', 'more'", false: "silence, or anything else, including 'a little more'" },
 		},
 		arm: { after: ["scroll", "tab", "zoom", "click"] },
 		origin: "builtin",
@@ -128,8 +128,8 @@ export const BUILTINS: ModuleDef[] = [
 		body: ['answer("A little more.")'],
 		question: {
 			kind: "noul",
-			instructions: "Is the user asking for a little more of the same?",
-			criteria: { true: "'a little more', 'a bit more', 'just a little further'", false: "anything else" },
+			instructions: "Right now, in the words the user is saying, are they asking for a little more of the same? While the user is silent, answer false.",
+			criteria: { true: "'a little more', 'a bit more', 'just a little further'", false: "silence, or anything else" },
 		},
 		arm: { after: ["scroll", "zoom"] },
 		origin: "builtin",
@@ -224,9 +224,9 @@ export class FrontDoor {
 		for await (const wave of this.#o.sense.run()) this.#onWave(wave);
 	}
 
-	/** Arms the modules worth asking now; the session's questions change only when the set does. */
+	/** Arms the modules worth asking now; the session's questions change only when the set does, not its order. */
 	#arm(): void {
-		const armed = this.#o.modules.armed(this.#o.context(), ARMED_MAX);
+		const armed = this.#o.modules.armed(this.#o.context(), ARMED_MAX).sort((a, b) => a.name.localeCompare(b.name));
 		const key = armed.map(module => module.name).join(",");
 		if (key === this.#armedKey) return;
 		this.#armed = armed;
