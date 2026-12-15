@@ -22,6 +22,7 @@ import {
 import { CLIP_FRAMES, DEFAULT_AVATAR_LOOK } from "./avatar";
 import { LiveController, lastAssistantText, messageText } from "./controller";
 import { parseEditOp } from "./create/workspace";
+import { homeSkillsDir } from "./skill-store";
 import { composeLtxPrompt } from "./ltxDirector";
 import { type PageHost, servePage } from "./page-host";
 
@@ -66,6 +67,7 @@ function hostAgentDir(pi: ExtensionAPI): string | undefined {
 export default function urunLive(pi: ExtensionAPI): void {
 	const controller = new LiveController(pi);
 	const agentDir = hostAgentDir(pi);
+	controller.setSkillsDir(homeSkillsDir(agentDir));
 	try {
 		const look = readKeyFile(keyFilePath(agentDir)).avatarLook;
 		if (look) controller.setAvatarLook(look);

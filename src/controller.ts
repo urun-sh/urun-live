@@ -48,6 +48,8 @@ import { Marks, PLANNER_INSTRUCTIONS, type StepAction, timeNow } from "./program
 import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
 import { ScreenRoom } from "./screen-room";
+import { SkillStore } from "./skill-store";
+import { type SkillContext, SkillLibrary, shownContext } from "./skills";
 import {
 	chunkText,
 	contextAppend,
@@ -221,6 +223,10 @@ export class LiveController {
 	#marks = new Marks();
 	/** ⚡ fast mode's front door: Sense hears the caller and hands the planner the turns meant for it. */
 	#frontDoor: FrontDoor | undefined;
+	/** ⚡ fast mode's saved skills (skills.ts), and where the shared tab was when a turn last began. */
+	#skills: SkillLibrary | undefined;
+	#skillsDir: string | undefined;
+	#skillContext: SkillContext = {};
 	/** ⚡ fast mode's Dexter session, held while fast mode is on: plays the planner's dexter() steps. */
 	#dexter: HeldDexter | undefined;
 	/** dexter() drags the page saw released on their drop target: the page confirms them, not Sense. */
@@ -506,6 +512,11 @@ export class LiveController {
 		this.#avatarLook = look;
 		const patch = this.#director?.setLook(look);
 		if (patch) this.#video?.set(patch);
+	}
+
+	/** Where ⚡ fast mode's skill library lives (`homeSkillsDir`); without one nothing is saved or called. */
+	setSkillsDir(dir: string): void {
+		this.#skillsDir = dir;
 	}
 
 	/** Create mode's workspace while it is on. */
@@ -1216,7 +1227,12 @@ export class LiveController {
 		const door = new FrontDoor({
 			sense,
 			planner: pcm => {
-				if (Date.now() - lastAudio > PLANNER_TURN_GAP_MS) this.#connection?.send(userTextItem(timeNow(new Date())));
+				if (Date.now() - lastAudio > PLANNER_TURN_GAP_MS) {
+					this.#connection?.send(userTextItem(timeNow(new Date())));
+					const skills = this.#skills?.promptSection(this.#skillContext);
+					if (skills) this.#connection?.send(userTextItem(skills));
+					void this.#refreshSkillContext();
+				}
 				lastAudio = Date.now();
 				this.#connection?.send(inputAudioAppend(pcm));
 			},
@@ -1254,13 +1270,21 @@ export class LiveController {
 		if (problem) this.#notify(`uRun Live fast mode: the session cannot see the screen: ${problem}`, "warning");
 		this.#startScreenRoom();
 		this.#holdDexter();
+		this.#skills ??= this.#skillsDir ? new SkillLibrary(new SkillStore(this.#skillsDir, line => this.#notify(`uRun Live skills: ${line}`, "warning")), { log: line => this.#notify(line, "info") }) : undefined;
+		void this.#refreshSkillContext();
 		this.#executor ??= new Executor({
 			surface: () => this.#surface(),
 			sense: until => this.#sense(until),
 			wake: text => this.#connection?.send(userTextItem(text)),
 			onDone: () => this.#notify("uRun Live fast mode: the task is done.", "info"),
 			log: line => this.#notify(line, "info"),
+			skills: () => this.#skills?.begin(this.#skillContext),
 		});
+	}
+
+	/** The shared tab's URL, for ranking skills: read in the background, so a turn's skills use the screen as of the turn before. */
+	async #refreshSkillContext(): Promise<void> {
+		this.#skillContext = await shownContext(await this.#screen?.browserTab());
 	}
 
 	#stopFast(): void {
