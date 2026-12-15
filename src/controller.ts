@@ -36,6 +36,7 @@ import { liveWebSocketUrl, normalizeBaseUrl, type UrunCredentials } from "./conf
 import { LiveConnection } from "./connection";
 import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
 import { checkOnPage, runDomStep } from "./dom";
+import { HeldDexter } from "./dexter-held";
 import { Executor, PLANNER_MODEL, type Surface } from "./executor";
 import { FrontDoor, openSense } from "./front-door";
 import { parseOverlay } from "./overlay";
@@ -211,6 +212,8 @@ export class LiveController {
 	#marks = new Marks();
 	/** ⚡ fast mode's front door: Sense hears the caller and hands the planner the turns meant for it. */
 	#frontDoor: FrontDoor | undefined;
+	/** ⚡ fast mode's Dexter: the hub session its `dexter(...)` steps play on, held while fast mode is on. */
+	#dexter: HeldDexter | undefined;
 
 	constructor(pi: ExtensionAPI) {
 		this.#pi = pi;
@@ -1174,6 +1177,14 @@ export class LiveController {
 		const sense = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
 		// Each turn the front door hands the planner opens with the wall clock, for "set it to the current time".
 		let lastAudio = 0;
+		// Dexter opens beside Sense and the planner and does not hold them up: a hub queue runs from seconds to minutes.
+		const dexter = new HeldDexter({
+			apiKey: credentials.apiKey,
+			hubUrl: process.env.URUN_LIVE_DEXTER_HUB || undefined,
+			screen: async () => (this.#screen?.on ? this.#screen.dexterScreen() : undefined),
+			log: line => this.#notify(line, "info"),
+		});
+		dexter.start();
 		const door = new FrontDoor({
 			sense,
 			planner: pcm => {
@@ -1185,13 +1196,16 @@ export class LiveController {
 		});
 		const switched = await this.#switchSession(true, this.#voice).catch((error: unknown) => {
 			this.#closeFrontDoor(door);
+			this.#closeDexter(dexter);
 			throw error;
 		});
 		if (!switched) {
 			this.#closeFrontDoor(door);
+			this.#closeDexter(dexter);
 			return false;
 		}
 		this.#frontDoor = door;
+		this.#dexter = dexter;
 		// The SDK redials a lane that ends on its own; `redial_failed` is the end of Sense.
 		sense.onEvent((event: SessionEvent) =>
 			this.#guard(() => {
@@ -1205,6 +1219,10 @@ export class LiveController {
 
 	#closeFrontDoor(door: FrontDoor): void {
 		door.close().catch((error: unknown) => this.#notify(`uRun Live: closing Sense failed: ${error instanceof Error ? error.message : String(error)}`, "warning"));
+	}
+
+	#closeDexter(dexter: HeldDexter): void {
+		dexter.close().catch((error: unknown) => this.#notify(`uRun Live: closing Dexter failed: ${error instanceof Error ? error.message : String(error)}`, "warning"));
 	}
 
 	/** Fast mode's parts on the planner session: the screen in its room and the executor. */
@@ -1225,6 +1243,9 @@ export class LiveController {
 		const door = this.#frontDoor;
 		this.#frontDoor = undefined;
 		if (door) this.#closeFrontDoor(door);
+		const dexter = this.#dexter;
+		this.#dexter = undefined;
+		if (dexter) this.#closeDexter(dexter);
 		this.#executor?.stop();
 		this.#executor = undefined;
 		this.#marks = new Marks();
@@ -1296,6 +1317,21 @@ export class LiveController {
 				for (const overlay of this.#marks.apply(action.op)) bridge.send({ type: "overlay", ...overlay });
 				return;
 			}
+			case "dexter":
+				return this.#onScreen(async (screen, signal) => {
+					const dexter = this.#dexter;
+					const target = await screen.dexterScreen();
+					if (!dexter || !target) throw new Error(dexter ? "no screen is shared" : "Dexter is not open");
+					try {
+						const end = await dexter.play(target, action.instruction, signal);
+						this.#notify(
+							`[dexter] released in ${end.ms} ms (ready wait ${end.readyMs} ms, first move ${end.firstMoveMs ?? "-"} ms, press ${end.pressMs ?? "-"} ms, ${end.moves} moves, ${end.observed} frames; inference ${end.inferenceMs.join("/")} ms, round trip ${end.roundTripMs.join("/")} ms)`,
+							"info",
+						);
+					} finally {
+						target.close();
+					}
+				});
 		}
 		await this.#onScreen(async (screen, signal) => {
 			const tab = await screen.browserTab();

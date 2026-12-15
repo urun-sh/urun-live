@@ -12,8 +12,8 @@
  * actions in order, then:
  *   - on the shared browser, the page itself confirms it (a filled field holds its text, a toggle
  *     reads aria-pressed, text that `until` quotes is shown) before the next step starts;
- *   - where the page cannot tell (the call desktop), Sense answers `until` on fresh stills in the
- *     background and the next step starts at once.
+ *   - where the page cannot tell (the call desktop, or a `dexter(...)` pointer gesture), Sense
+ *     answers `until` on fresh stills in the background and the next step starts at once.
  * Overlay and answer actions draw on the caller's page and need no check. `repeat` runs its actions
  * every `every_s` until Sense says yes to `until`; `when` watches its event with Sense in the
  * background and runs its actions once. `done()` waits for the Sense answers and asks Sense the last
@@ -145,7 +145,8 @@ export class Executor {
 			run.steps.push(step.name);
 			return;
 		}
-		const checked = await surface.check(last, step.until, step.timeoutMs).catch(() => false);
+		// A Dexter gesture leaves nothing the page can name: Sense confirms it.
+		const checked = last.kind === "dexter" ? undefined : await surface.check(last, step.until, step.timeoutMs).catch(() => false);
 		if (checked === false) return this.#fail(run, step.name, `the page does not show it: ${step.until}`);
 		if (checked === undefined) {
 			const confirm = this.#confirm(step);

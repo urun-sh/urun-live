@@ -17,7 +17,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type Act, type BrowserTab, runBrowserAct, runDesktopAct } from "./act";
+import { browserDexterScreen, type DexterScreen, desktopDexterScreen } from "./dexter-held";
 import { BrowserInputMapper, DesktopInput, type HumanInput } from "./human-input";
+import type { X11Input } from "./x11-input";
 
 export const SCREEN_WIDTH = 1920;
 export const SCREEN_HEIGHT = 1080;
@@ -424,12 +426,23 @@ export class ScreenShare {
 			return;
 		}
 		if (this.#shown !== "desktop" || !this.#display) throw new Error("no screen is shared");
-		const display = this.#display;
+		await runDesktopAct(await this.#desktopX11(this.#display), act, signal);
+	}
+
+	/** ⚡ fast mode's `dexter(...)` gestures on the shown source (dexter-held.ts); undefined when none is shown. */
+	async dexterScreen(): Promise<DexterScreen | undefined> {
+		const tab = await this.browserTab();
+		if (tab) return browserDexterScreen(tab);
+		if (this.#shown !== "desktop" || !this.#display) return undefined;
+		return desktopDexterScreen(this.#display, await this.#desktopX11(this.#display));
+	}
+
+	async #desktopX11(display: string): Promise<X11Input> {
 		if (this.#desktopInput?.display !== display) {
 			this.#closeDesktopInput();
 			this.#desktopInput = { display, input: DesktopInput.connect(display) };
 		}
-		await runDesktopAct((await this.#desktopInput.input).x11, act, signal);
+		return (await this.#desktopInput.input).x11;
 	}
 
 	/** A still of the shown source as JPEG (base64), for the agent to see what the caller did. */

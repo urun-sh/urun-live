@@ -13,7 +13,7 @@ Talk to your [omp](https://github.com/can1357/oh-my-pi) or [Pi](https://github.c
 - **Transcripts.** Both sides of the conversation are transcribed live in your session.
 - **Voices.** On a web call, pick one of several voices, or have the agent speak in your own voice.
 - **Create mode.** On a web call, direct short video shots live, cut them into a program, add titles, and export mp4s for 9:16, 1:1 or 16:9. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#create-mode).
-- **⚡ Fast mode.** On a web call, ⚡ (or `/urun-live fast on`) puts Sense at the front door: it hears you first and passes each request, with the words you already said, to a planner that answers with a short task program, run on the shared screen while it is still being written: clicks and typing by control name on the shared browser, keys on either screen, each step checked on the page or by Sense. The voice session can also click, type and scroll itself and draw marks over the screen, without a coding-agent turn. Taking control of the screen stops it at once. Off by default; off, calls behave as before. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#fast-mode).
+- **⚡ Fast mode.** On a web call, ⚡ (or `/urun-live fast on`) puts Sense at the front door: it hears you first and passes each request, with the words you already said, to a planner that answers with a short task program, run on the shared screen while it is still being written: clicks and typing by control name on the shared browser, keys on either screen, pointer gestures (drags, selection boxes, clicks on things with no name) by Dexter on a session held for the call, each step checked on the page or by Sense. The voice session can also click, type and scroll itself and draw marks over the screen, without a coding-agent turn. Taking control of the screen stops it at once. Off by default; off, calls behave as before. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#fast-mode).
 
 ## Requirements
 
@@ -87,6 +87,7 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `URUN_LIVE_XVFB` | `Xvfb` on `PATH` | The X server binary for the desktop share |
 | `URUN_LIVE_DESKTOP_SESSION` | `urun-desktop-session` on `PATH` | The desktop session started on the shared desktop |
 | `URUN_LIVE_NODE` | `node` | The Node.js binary that runs avatar video |
+| `URUN_LIVE_DEXTER_HUB` | `https://hub.lax.prod.cloud.urun.sh` | The hub ⚡ fast mode opens its Dexter session on |
 
 ## How it works
 

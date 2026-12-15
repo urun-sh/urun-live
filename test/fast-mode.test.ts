@@ -94,6 +94,8 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 					});
 				}
 				if (pathname === "/second") return new Response("<!doctype html><title>second</title>", { headers: { "content-type": "text/html" } });
+				// ⚡ on opens Dexter here (URUN_LIVE_DEXTER_HUB below), never on the real hub with the stub key.
+				if (pathname === "/v1/sessions") return new Response("stub hub: no dexter here", { status: 401 });
 				const data = new URL(request.url).searchParams.get("model") === "sense-latest:bf16" ? "sense" : "session";
 				return srv.upgrade(request, { data }) ? undefined : new Response("no", { status: 400 });
 			},
@@ -127,6 +129,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 			ui: { setStatus() {}, setWidget() {}, notify: (message: string) => notices.push({ text: message }) },
 			isIdle: () => true,
 		};
+		process.env.URUN_LIVE_DEXTER_HUB = `http://127.0.0.1:${server.port}`;
 		await controller.start(ctx as never, { apiKey: "stub", baseUrl: `http://127.0.0.1:${server.port}`, source: "env" }, { audio: false, bridge: { url: `ws://127.0.0.1:${bridge.port}` } });
 		const { cdpUrl } = await controller.setShare("browser", true);
 		const opened = (await (await fetch(`${cdpUrl}/json/new?http://127.0.0.1:${server.port}/fixture`, { method: "PUT" })).json()) as { webSocketDebuggerUrl: string };
@@ -155,6 +158,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 
 	afterAll(() => {
 		controller.stop();
+		delete process.env.URUN_LIVE_DEXTER_HUB;
 		server?.stop(true);
 		bridge?.stop(true);
 	});

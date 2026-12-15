@@ -45,6 +45,9 @@ describe("parseStatement", () => {
 		});
 		expect(parseStatement(`step("say", until="Done?", do=lambda: keys.type("a\\nb"))`)).toMatchObject({ step: { actions: [{ kind: "keys.type", text: "a\nb" }] } });
 		expect(parseStatement(`step("wait", until="Is it loaded?", do=None)`)).toEqual({ kind: "step", step: { name: "wait", until: "Is it loaded?", timeoutMs: 5000, actions: [] } });
+		expect(parseStatement(`step("trash", until="Is it gone?", do=lambda: dexter('Drag the "report.txt" icon onto the "Trash" icon'))`)).toMatchObject({
+			step: { actions: [{ kind: "dexter", instruction: 'Drag the "report.txt" icon onto the "Trash" icon' }] },
+		});
 		expect(parseStatement("done()")).toEqual({ kind: "done" });
 		expect(parseStatement("cancel()")).toEqual({ kind: "cancel" });
 	});
@@ -68,7 +71,7 @@ describe("parseStatement", () => {
 	});
 
 	it("says why a statement is not one it can run", () => {
-		expect(parseStatement(`step("x", until="y?", do=lambda: dexter("draw"))`)).toBe("unknown action dexter");
+		expect(parseStatement(`step("x", until="y?", do=lambda: mouse.drag("draw"))`)).toBe("unknown action mouse.drag");
 		expect(parseStatement(`print("hi")`)).toBe("unknown action print");
 		expect(parseStatement(`keys.press("Enter")`)).toBe("keys.press must be inside a step");
 		expect(parseStatement(`dom.format("textbox", "Body", "x")`)).toBe("dom.format needs a style");
@@ -148,6 +151,15 @@ describe("Executor", () => {
 		answer.resolve(true);
 		await done;
 		expect(log.at(-1)).toBe("sense Is B shown?");
+	});
+
+	it("a dexter step is confirmed by Sense even where the page could check, and the page is never asked", async () => {
+		const { log, executor, done } = harness({ check: () => false });
+		executor.feed("```python\n");
+		executor.feed(`step("trash", until="Is the 'report.txt' icon gone?", do=lambda: dexter('Drag the "report.txt" icon onto the "Trash" icon'))\n`);
+		executor.feed("done()\n```");
+		await done;
+		expect(log.slice(0, 2)).toEqual(["run dexter", "sense Is the 'report.txt' icon gone?"]);
 	});
 
 	it("a step the page says did not work stops the program and wakes the planner with what did", async () => {
