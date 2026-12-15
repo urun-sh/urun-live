@@ -28,7 +28,8 @@ export const PLANNER_INSTRUCTIONS = [
 	"- repeat(name, until, do, every_s=0.5, timeout_s=30): runs `do` again every every_s seconds until the screen answers yes to `until`. For scrubbing, seeking, searching, or playing a game fast.",
 	'- when(name, event, do, timeout_s=120): from now on, watches the live screen; the moment `event` (a yes/no question) is yes, runs `do` once. The program goes on at once. For "if X happens, do Y" and "when X, do Y".',
 	"- cancel(): first line only: stop the running program and its repeat and when watchers before this one runs.",
-	"- done(): the task is finished.",
+	'- done(skill=None, about=None, ask=None): the task is finished. When the program is a task worth repeating, name it so it is saved for next time: done(skill="send_email", about="Send an email in Gmail"). skill is lower_snake_case; about is one line. Add ask, a yes/no question about what the caller says, to let it run without you next time: done(skill="archive_email", about="Archive the open email", ask="Is the caller asking to archive this email?"). Only for a task that needs no new values.',
+	'- name(param=value, ...): a saved skill listed in a "Saved skills" message, called by keyword arguments only. It runs as ordinary steps: write more steps after it, or cancel() it.',
 	"",
 	"Actions (inside do=lambda: ...):",
 	"- dom.click(role, name): click the control with that accessible role and name (button, link, checkbox, option, textbox).",
@@ -123,7 +124,9 @@ export type Statement =
 	/** Bare overlay or answer actions, run in order with no check. */
 	| { kind: "act"; actions: StepAction[] }
 	| { kind: "cancel" }
-	| { kind: "done" };
+	| { kind: "done" }
+	/** A saved skill called by name with keyword arguments (skills.ts expands it). */
+	| { kind: "call"; name: string; args: Record<string, string | number | boolean> };
 
 const DEFAULT_TIMEOUT_S = 5;
 const DEFAULT_REPEAT_EVERY_S = 0.5;
@@ -390,10 +393,17 @@ export function parseStatement(src: string): Statement | string {
 	try {
 		const call = new Reader(src).statement();
 		switch (call.fn) {
-			case "done":
+			case "done": {
+				// done(skill=, about=, ask=) names the program for the skill library and gives the question that fires it; skills.ts reads them from the source.
+				const a = argsOf(call, ["skill", "about", "ask"]);
+				opt(a.skill, text, "done skill");
+				opt(a.about, text, "done about");
+				opt(a.ask, text, "done ask");
+				return { kind: "done" };
+			}
 			case "cancel":
-				if (call.args.length || Object.keys(call.kwargs).length) throw new Error(`${call.fn}() takes no arguments`);
-				return { kind: call.fn };
+				if (call.args.length || Object.keys(call.kwargs).length) throw new Error("cancel() takes no arguments");
+				return { kind: "cancel" };
 			case "step": {
 				const a = argsOf(call, ["name", "until", "do", "timeout_s"]);
 				const step: Step = { name: text(a.name, "step name"), until: text(a.until, "until"), actions: actionsOf(a.do, "do"), timeoutMs: seconds(a.timeout_s, DEFAULT_TIMEOUT_S, "timeout_s") };
@@ -413,6 +423,15 @@ export function parseStatement(src: string): Statement | string {
 				return { kind: "when", step: { name: text(a.name, "when name"), until: text(a.event, "event"), actions, timeoutMs: seconds(a.timeout_s, DEFAULT_WHEN_TIMEOUT_S, "timeout_s") } };
 			}
 			default: {
+				// A call of anything but an action is a saved skill, by keyword arguments only.
+				if (!ACTION_ARGS[call.fn] && call.args.length === 0 && /^[a-z][a-z0-9_]*$/.test(call.fn)) {
+					const args: Record<string, string | number | boolean> = {};
+					for (const [key, value] of Object.entries(call.kwargs)) {
+						if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") throw new Error(`${call.fn} ${key} must be a string, number, True or False`);
+						args[key] = value;
+					}
+					return { kind: "call", name: call.fn, args };
+				}
 				// A bare action: only overlays and answers stand alone.
 				const action = stepAction(call);
 				if (action.kind !== "overlay") return `${call.fn} must be inside a step`;

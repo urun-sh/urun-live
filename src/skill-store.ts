@@ -15,7 +15,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { agentDir } from "./config";
+import { homeDir } from "./home/home";
 import type { Module, ModuleArm, ModuleDef, ModuleOrigin, ModuleParam, ModuleQuestion, ModuleStats, ParamType, ParamValue } from "./module";
 import { ProgramStream } from "./program";
 
@@ -139,8 +139,7 @@ export function parseModuleDef(value: unknown): ModuleDef | string {
 
 /** The agent home's skills folder: `$URUN_LIVE_HOME/skills`, else `<agent dir>/urun-live/home/skills`. */
 export function homeSkillsDir(hostAgentDir?: string): string {
-	const home = process.env.URUN_LIVE_HOME?.trim() || path.join(agentDir(hostAgentDir), "urun-live", "home");
-	return path.join(home, "skills");
+	return path.join(homeDir(hostAgentDir), "skills");
 }
 
 /** The folder a skill lives in: the Agent Skills name rule allows no underscore. */
