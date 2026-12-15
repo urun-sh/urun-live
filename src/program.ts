@@ -1,59 +1,135 @@
 /**
  * ⚡ Fast mode's program SDK: the planner's instructions and the grammar of the task programs it
  * writes. {@link ProgramStream} cuts the planner's streamed reply into statements and
- * {@link parseStatement} reads each one; the executor (executor.ts) runs them.
+ * {@link parseStatement} reads each one; the executor (executor.ts) runs them. {@link Marks} turns
+ * the program's overlay actions into the page's overlay frames.
+ *
+ *   step(name, until, do=lambda: <action> | [<action>, ...], timeout_s=5)
+ *   repeat(name, until, do, every_s=0.5, timeout_s=30)    when(name, event, do, timeout_s=120)
+ *   cancel()    done()    <overlay or answer action>
+ *
+ * Actions: dom.click/fill/format, keys.press/type, pointer.click/double_click/drag, browser.go,
+ * answer, overlay.text/box/circle/arrow/checklist/check/clear. Programs are continuous: a new one
+ * appends after the one running unless it opens with cancel().
  */
+import type { Overlay } from "./overlay";
+import { SCREEN_HEIGHT, SCREEN_WIDTH } from "./screen";
 
 /** The planner's whole instructions; the live surface takes them only at `session.start`. */
 export const PLANNER_INSTRUCTIONS = [
-	"OUTPUT CONTRACT. Your whole reply is ONE task program and nothing else: the first line of your reply is exactly ```python and the last line is exactly ```. Between the fences, every line is a top-level call to step(...) or done(), in task order, ending with done(). Never reply in prose, never ask a question, never call a tool, never repeat the user's words.",
+	"OUTPUT CONTRACT. Your whole reply is ONE task program and nothing else: the first line of your reply is exactly ```python and the last line is exactly ```. Between the fences, every line is a top-level call, in task order, ending with done(). Never reply in prose, never call a tool, never repeat the user's words. To say something to the user, show it on screen with answer(...) inside the program.",
 	"",
-	"The program is Python that a runtime executes block by block while you are still writing: each top-level call runs the moment it is complete.",
+	`The program is Python that a runtime executes line by line while you are still writing: each top-level call runs the moment it is complete. Points are pixels of the screen you see (${SCREEN_WIDTH}x${SCREEN_HEIGHT}). A user message starting "Time now:" is the wall clock.`,
 	"",
-	"Injected globals (never import anything):",
-	"- step(name, until, do=None, timeout_s=5.0): runs `do` (a zero-argument lambda) at once, then checks `until`. `until` is ONE yes/no question about what is visible on screen once the step has worked. If it stays no for timeout_s, the program stops and you are asked for a new tail.",
-	"- dom.click(role, name): click the control with that accessible role and name.",
-	"- dom.fill(role, name, text): replace the text of a field.",
-	'- keys.press(key): press one key ("Enter", "ArrowLeft", "Control+a").',
-	"- keys.type(text): type text into the focused element.",
+	'CONTINUOUS. You hear the user live and they often chain clauses ("go to Hacker News, then open the top story"). Act on each clause the moment you have heard it: write its step at once, before the user has finished talking. A later program APPENDS: it runs after the program still running. Start a program with cancel() only when the user stops, corrects or replaces what is running ("stop", "no", "instead", "close it"); cancel() ends the running program and every repeat and when.',
+	"",
+	"Statements (injected globals; never import anything):",
+	"- step(name, until, do=None, timeout_s=5.0): runs `do` (a zero-argument lambda: one action, or a list of actions run in order) at once, then checks `until`, ONE yes/no question about what is visible on screen once the step has worked. If it stays no for timeout_s, the program stops and you are asked for a new tail.",
+	"- repeat(name, until, do, every_s=0.5, timeout_s=30): runs `do` again every every_s seconds until the screen answers yes to `until`. For scrubbing, seeking, searching, or playing a game fast.",
+	'- when(name, event, do, timeout_s=120): from now on, watches the live screen; the moment `event` (a yes/no question) is yes, runs `do` once. The program goes on at once. For "if X happens, do Y" and "when X, do Y".',
+	"- cancel(): first line only: stop the running program and its repeat and when watchers before this one runs.",
 	"- done(): the task is finished.",
 	"",
-	"Rules:",
-	`- \`until\` asks about the screen only, never about what you did, and its last character is always "?". Text the user dictated goes inside single quotes with its own punctuation, then the "?": until="Does the message body say 'Meet at noon.'?".`,
-	"- One step per user-visible change. A message starting [fast loop] reports a step that did not work: answer with a new program for the rest of the task.",
+	"Actions (inside do=lambda: ...):",
+	"- dom.click(role, name): click the control with that accessible role and name (button, link, checkbox, option, textbox).",
+	'- dom.fill(role, name, text): replace the text of a field. A field that confirms on Enter needs keys.press("Enter") after.',
+	"- dom.format(role, name, text, underline=None, bold=None, italic=None, color=None, font=None, size=None): restyle EVERY occurrence of `text` inside a rich-text field (size in px, font a CSS font name). For one whole paragraph, pass the paragraph's exact text.",
+	'- keys.press(key): one key or chord ("Enter", "ArrowLeft", "Control+z", "Escape").',
+	"- keys.type(text): type text into the focused element.",
+	"- pointer.click(x, y), pointer.double_click(x, y), pointer.drag(x1, y1, x2, y2): the mouse at screen pixels. Draw on a canvas with pointer.drag after picking the tool.",
+	"- browser.go(url): open a URL in the shared tab.",
+	"- answer(text): show a short text answer on screen (top centre). Use it for questions, confirmations, and anything you would say.",
+	"- overlay.text(id, text, x=None, y=None, color=None, size=None): a label on screen at x,y (size in px, colour a CSS colour). Same id replaces it; omitted fields keep their value.",
+	"- overlay.box(id, x, y, w, h, color=None), overlay.circle(id, x, y, d, color=None), overlay.arrow(id, x1, y1, x2, y2, color=None): drawn hints.",
+	"- overlay.checklist(id, items, x=None, y=None): a checklist (a list of strings) on screen; overlay.check(id, index) ticks item `index` (0-based).",
+	'- overlay.clear(id): removes that mark; overlay.clear("all") removes every mark.',
+	"Overlay actions and answer(...) may also stand alone as top-level statements.",
 	"",
-	'Example. Task: send an email to alex@example.com, subject Lunch, body "Meet at noon.". Screen: Gmail inbox; button "Compose"; links Inbox, Starred, Sent.',
+	"Rules:",
+	`- \`until\` and \`event\` ask about the screen only, never about what you did, and end with "?". Text the user dictated goes inside single quotes with its own punctuation, then the "?": until="Does the message body say 'Meet at noon.'?".`,
+	"- One step per user-visible change. Prefer dom over pointer. Picking a tool is its own step. A message starting [fast loop] reports a step that did not work: answer with a new program for the rest of the task.",
+	'- "That", "it" and "this" mean the last thing you showed or changed. A style change to an overlay keeps its text: overlay.text with the same id and only the changed field.',
+	'- Before an irreversible action (send, delete, export over a file, buy), do NOT do it: show answer("Send it? Say yes to send.") and done(). Do it only after the user says yes.',
+	"",
+	'Example. Task: send an email to alex@example.com, subject Lunch, body "Meet at noon.". Screen: Gmail inbox; button "Compose".',
 	"```python",
 	`step("compose", until="Is a 'New Message' compose window open?", do=lambda: dom.click("button", "Compose"))`,
 	`step("to", until="Does the To field show alex@example.com?", do=lambda: dom.fill("textbox", "To", "alex@example.com"))`,
 	`step("subject", until="Does the Subject field show Lunch?", do=lambda: dom.fill("textbox", "Subject", "Lunch"))`,
 	`step("body", until="Does the message body say 'Meet at noon.'?", do=lambda: dom.fill("textbox", "Message Body", "Meet at noon."))`,
-	`step("send", until="Is a 'Message sent' toast shown?", do=lambda: dom.click("button", "Send"))`,
+	'answer("Send it? Say yes to send.")',
+	"done()",
+	"```",
+	"",
+	"Example. Task: when the light turns green, press Go, and label the light. Screen: camera view; traffic light at (960,300).",
+	"```python",
+	'overlay.text("light", "Light", x=960, y=180)',
+	`when("green", event="Is the traffic light green?", do=lambda: [dom.click("button", "Go"), answer("Green: pressed Go.")])`,
 	"done()",
 	"```",
 ].join("\n");
+
+/** A text style dom.format applies; unset fields stay as they are. */
+export interface TextStyle {
+	underline?: boolean;
+	bold?: boolean;
+	italic?: boolean;
+	color?: string;
+	font?: string;
+	/** Pixels. */
+	size?: number;
+}
+
+/** One overlay action, in screen pixels; Marks turns it into the page's overlay frames. */
+export type OverlayOp =
+	| { op: "text"; id: string; text?: string; x?: number; y?: number; color?: string; size?: number }
+	| { op: "box"; id: string; x: number; y: number; w: number; h: number; color?: string }
+	| { op: "circle"; id: string; x: number; y: number; d: number; color?: string }
+	| { op: "arrow"; id: string; x1: number; y1: number; x2: number; y2: number; color?: string }
+	| { op: "checklist"; id: string; items: string[]; x?: number; y?: number }
+	| { op: "check"; id: string; index: number }
+	| { op: "clear"; id: string };
 
 /** What one step does on the screen. */
 export type StepAction =
 	| { kind: "dom.click"; role: string; name: string }
 	| { kind: "dom.fill"; role: string; name: string; text: string }
+	| { kind: "dom.format"; role: string; name: string; text: string; style: TextStyle }
 	| { kind: "keys.press"; key: string }
-	| { kind: "keys.type"; text: string };
+	| { kind: "keys.type"; text: string }
+	| { kind: "pointer.click" | "pointer.double_click"; x: number; y: number }
+	| { kind: "pointer.drag"; x1: number; y1: number; x2: number; y2: number }
+	| { kind: "browser.go"; url: string }
+	| { kind: "overlay"; op: OverlayOp };
 
 export interface Step {
 	name: string;
-	/** One yes/no question about the screen once the step has worked. */
+	/** One yes/no question about the screen once the step has worked (for `when`, the event). */
 	until: string;
-	/** None: the step only waits for `until`. */
-	action?: StepAction;
+	/** Run in order; none: the step only waits for `until`. */
+	actions: StepAction[];
 	timeoutMs: number;
 }
 
-export type Statement = { kind: "step"; step: Step } | { kind: "done" };
+export type Statement =
+	| { kind: "step"; step: Step }
+	/** Runs the actions every `everyMs` until `until` is yes; the step fails at its timeout. */
+	| { kind: "repeat"; step: Step; everyMs: number }
+	/** Watches `until` (the event) in the background; runs the actions once when it is yes. */
+	| { kind: "when"; step: Step }
+	/** Bare overlay or answer actions, run in order with no check. */
+	| { kind: "act"; actions: StepAction[] }
+	| { kind: "cancel" }
+	| { kind: "done" };
 
 const DEFAULT_TIMEOUT_S = 5;
+const DEFAULT_REPEAT_EVERY_S = 0.5;
+const DEFAULT_REPEAT_TIMEOUT_S = 30;
+const DEFAULT_WHEN_TIMEOUT_S = 120;
+/** Where answer(...) shows: top centre. */
+const ANSWER_AT = { x: SCREEN_WIDTH / 2, y: 80 };
 
-type Value = string | number | null | Call;
+type Value = string | number | boolean | null | Call | Value[];
 interface Call {
 	fn: string;
 	args: Value[];
@@ -107,6 +183,7 @@ class Reader {
 	#value(): Value {
 		const char = this.#peek();
 		if (char === '"' || char === "'") return this.#string();
+		if (char === "[") return this.#list();
 		const number = /^-?\d+(\.\d+)?/.exec(this.src.slice(this.#i));
 		if (number) {
 			this.#i += number[0].length;
@@ -114,11 +191,24 @@ class Reader {
 		}
 		const name = this.#ident();
 		if (name === "None") return null;
+		if (name === "True" || name === "False") return name === "True";
 		if (name === "lambda") {
 			this.#eat(":");
-			return this.#call(this.#ident());
+			return this.#peek() === "[" ? this.#list() : this.#call(this.#ident());
 		}
 		return this.#call(name);
+	}
+
+	#list(): Value[] {
+		const items: Value[] = [];
+		this.#eat("[");
+		while (this.#peek() !== "]") {
+			items.push(this.#value());
+			if (this.#peek() === ",") this.#i += 1;
+			else if (this.#peek() !== "]") throw new Error(`expected , or ] at ${this.#i}`);
+		}
+		this.#i += 1;
+		return items;
 	}
 
 	#call(fn: string): Call {
@@ -149,39 +239,265 @@ function text(value: Value | undefined, what: string): string {
 	return value;
 }
 
+function num(value: Value | undefined, what: string): number {
+	if (typeof value !== "number") throw new Error(`${what} must be a number`);
+	return value;
+}
+
+/** An optional argument: undefined when absent or None. */
+function opt<T>(value: Value | undefined, read: (value: Value, what: string) => T, what: string): T | undefined {
+	return value === undefined || value === null ? undefined : read(value, what);
+}
+
+function bool(value: Value, what: string): boolean {
+	if (typeof value !== "boolean") throw new Error(`${what} must be True or False`);
+	return value;
+}
+
+/** A call's arguments by name: positional ones take `names` in order, keywords override. */
+function argsOf(call: Call, names: string[]): Record<string, Value | undefined> {
+	const out: Record<string, Value | undefined> = {};
+	names.forEach((name, i) => {
+		out[name] = call.args[i];
+	});
+	for (const [key, value] of Object.entries(call.kwargs)) {
+		if (!names.includes(key)) throw new Error(`${call.fn} takes no ${key}`);
+		out[key] = value;
+	}
+	if (call.args.length > names.length) throw new Error(`${call.fn} takes ${names.length} arguments`);
+	return out;
+}
+
+const ACTION_ARGS: Record<string, string[]> = {
+	"dom.click": ["role", "name"],
+	"dom.fill": ["role", "name", "text"],
+	"dom.format": ["role", "name", "text", "underline", "bold", "italic", "color", "font", "size"],
+	"keys.press": ["key"],
+	"keys.type": ["text"],
+	"pointer.click": ["x", "y"],
+	"pointer.double_click": ["x", "y"],
+	"pointer.drag": ["x1", "y1", "x2", "y2"],
+	"browser.go": ["url"],
+	answer: ["text"],
+	"overlay.text": ["id", "text", "x", "y", "color", "size"],
+	"overlay.box": ["id", "x", "y", "w", "h", "color"],
+	"overlay.circle": ["id", "x", "y", "d", "color"],
+	"overlay.arrow": ["id", "x1", "y1", "x2", "y2", "color"],
+	"overlay.checklist": ["id", "items", "x", "y"],
+	"overlay.check": ["id", "index"],
+	"overlay.clear": ["id"],
+};
+
 function stepAction(call: Call): StepAction {
-	const [a, b, c] = call.args;
+	const names = ACTION_ARGS[call.fn];
+	if (!names) throw new Error(`unknown action ${call.fn}`);
+	const a = argsOf(call, names);
+	const s = (key: string) => text(a[key], `${call.fn} ${key}`);
+	const n = (key: string) => num(a[key], `${call.fn} ${key}`);
+	const color = opt(a.color, text, `${call.fn} color`);
 	switch (call.fn) {
 		case "dom.click":
-			return { kind: "dom.click", role: text(a, "dom.click role"), name: text(b, "dom.click name") };
+			return { kind: "dom.click", role: s("role"), name: s("name") };
 		case "dom.fill":
-			return { kind: "dom.fill", role: text(a, "dom.fill role"), name: text(b, "dom.fill name"), text: text(c, "dom.fill text") };
+			return { kind: "dom.fill", role: s("role"), name: s("name"), text: s("text") };
+		case "dom.format": {
+			const style: TextStyle = {};
+			for (const key of ["underline", "bold", "italic"] as const) {
+				const value = opt(a[key], bool, `dom.format ${key}`);
+				if (value !== undefined) style[key] = value;
+			}
+			const font = opt(a.font, text, "dom.format font");
+			const size = opt(a.size, num, "dom.format size");
+			if (color !== undefined) style.color = color;
+			if (font !== undefined) style.font = font;
+			if (size !== undefined) style.size = size;
+			if (Object.keys(style).length === 0) throw new Error("dom.format needs a style");
+			return { kind: "dom.format", role: s("role"), name: s("name"), text: s("text"), style };
+		}
 		case "keys.press":
-			return { kind: "keys.press", key: text(a, "keys.press key") };
+			return { kind: "keys.press", key: s("key") };
 		case "keys.type":
-			return { kind: "keys.type", text: text(a, "keys.type text") };
+			return { kind: "keys.type", text: s("text") };
+		case "pointer.click":
+		case "pointer.double_click":
+			return { kind: call.fn, x: n("x"), y: n("y") };
+		case "pointer.drag":
+			return { kind: "pointer.drag", x1: n("x1"), y1: n("y1"), x2: n("x2"), y2: n("y2") };
+		case "browser.go":
+			return { kind: "browser.go", url: s("url") };
+		case "answer":
+			return { kind: "overlay", op: { op: "text", id: "answer", text: s("text"), x: ANSWER_AT.x, y: ANSWER_AT.y } };
+		case "overlay.text": {
+			const op: OverlayOp = { op: "text", id: s("id") };
+			const label = opt(a.text, text, "overlay.text text");
+			const x = opt(a.x, num, "overlay.text x");
+			const y = opt(a.y, num, "overlay.text y");
+			const size = opt(a.size, num, "overlay.text size");
+			if (label !== undefined) op.text = label;
+			if (x !== undefined) op.x = x;
+			if (y !== undefined) op.y = y;
+			if (color !== undefined) op.color = color;
+			if (size !== undefined) op.size = size;
+			return { kind: "overlay", op };
+		}
+		case "overlay.box":
+			return { kind: "overlay", op: { op: "box", id: s("id"), x: n("x"), y: n("y"), w: n("w"), h: n("h"), ...(color ? { color } : {}) } };
+		case "overlay.circle":
+			return { kind: "overlay", op: { op: "circle", id: s("id"), x: n("x"), y: n("y"), d: n("d"), ...(color ? { color } : {}) } };
+		case "overlay.arrow":
+			return { kind: "overlay", op: { op: "arrow", id: s("id"), x1: n("x1"), y1: n("y1"), x2: n("x2"), y2: n("y2"), ...(color ? { color } : {}) } };
+		case "overlay.checklist": {
+			const items = a.items;
+			if (!Array.isArray(items) || items.length === 0 || !items.every(item => typeof item === "string")) throw new Error("overlay.checklist items must be a list of strings");
+			const op: OverlayOp = { op: "checklist", id: s("id"), items: items as string[] };
+			const x = opt(a.x, num, "overlay.checklist x");
+			const y = opt(a.y, num, "overlay.checklist y");
+			if (x !== undefined) op.x = x;
+			if (y !== undefined) op.y = y;
+			return { kind: "overlay", op };
+		}
+		case "overlay.check":
+			return { kind: "overlay", op: { op: "check", id: s("id"), index: n("index") } };
 		default:
-			throw new Error(`unknown action ${call.fn}`);
+			return { kind: "overlay", op: { op: "clear", id: s("id") } };
 	}
+}
+
+/** A `do`: one action call, or a list of them. */
+function actionsOf(value: Value | undefined, what: string): StepAction[] {
+	if (value === undefined || value === null) return [];
+	const calls = Array.isArray(value) ? value : [value];
+	return calls.map(call => {
+		if (typeof call !== "object" || call === null || Array.isArray(call)) throw new Error(`${what} must be a lambda of actions`);
+		return stepAction(call);
+	});
+}
+
+function seconds(value: Value | undefined, fallback: number, what: string): number {
+	const s = value ?? fallback;
+	if (typeof s !== "number" || s <= 0) throw new Error(`${what} must be a positive number`);
+	return s * 1000;
 }
 
 /** One complete statement of the program, or the reason it is not one. */
 export function parseStatement(src: string): Statement | string {
 	try {
 		const call = new Reader(src).statement();
-		if (call.fn === "done") return { kind: "done" };
-		if (call.fn !== "step") return `unknown statement ${call.fn}`;
-		const [name, until, run, timeout] = call.args;
-		const { name: nameKw = name, until: untilKw = until, do: doKw = run, timeout_s: timeoutKw = timeout } = call.kwargs;
-		if (doKw !== undefined && doKw !== null && typeof doKw !== "object") throw new Error("do must be a lambda");
-		const timeoutS = timeoutKw ?? DEFAULT_TIMEOUT_S;
-		if (typeof timeoutS !== "number" || timeoutS <= 0) throw new Error("timeout_s must be a positive number");
-		const step: Step = { name: text(nameKw, "step name"), until: text(untilKw, "until"), timeoutMs: timeoutS * 1000 };
-		if (doKw) step.action = stepAction(doKw);
-		return { kind: "step", step };
+		switch (call.fn) {
+			case "done":
+			case "cancel":
+				if (call.args.length || Object.keys(call.kwargs).length) throw new Error(`${call.fn}() takes no arguments`);
+				return { kind: call.fn };
+			case "step": {
+				const a = argsOf(call, ["name", "until", "do", "timeout_s"]);
+				const step: Step = { name: text(a.name, "step name"), until: text(a.until, "until"), actions: actionsOf(a.do, "do"), timeoutMs: seconds(a.timeout_s, DEFAULT_TIMEOUT_S, "timeout_s") };
+				return { kind: "step", step };
+			}
+			case "repeat": {
+				const a = argsOf(call, ["name", "until", "do", "every_s", "timeout_s"]);
+				const actions = actionsOf(a.do, "do");
+				if (actions.length === 0) throw new Error("repeat needs do");
+				const step: Step = { name: text(a.name, "repeat name"), until: text(a.until, "until"), actions, timeoutMs: seconds(a.timeout_s, DEFAULT_REPEAT_TIMEOUT_S, "timeout_s") };
+				return { kind: "repeat", step, everyMs: seconds(a.every_s, DEFAULT_REPEAT_EVERY_S, "every_s") };
+			}
+			case "when": {
+				const a = argsOf(call, ["name", "event", "do", "timeout_s"]);
+				const actions = actionsOf(a.do, "do");
+				if (actions.length === 0) throw new Error("when needs do");
+				return { kind: "when", step: { name: text(a.name, "when name"), until: text(a.event, "event"), actions, timeoutMs: seconds(a.timeout_s, DEFAULT_WHEN_TIMEOUT_S, "timeout_s") } };
+			}
+			default: {
+				// A bare action: only overlays and answers stand alone.
+				const action = stepAction(call);
+				if (action.kind !== "overlay") return `${call.fn} must be inside a step`;
+				return { kind: "act", actions: [action] };
+			}
+		}
 	} catch (error) {
 		return error instanceof Error ? error.message : String(error);
 	}
+}
+
+/** Where a checklist goes without x, y, and its line height. */
+const CHECKLIST_AT = { x: 80, y: 160 };
+const CHECKLIST_LINE = 44;
+
+/**
+ * The overlay marks a program has drawn, so each overlay action becomes the page's overlay frames:
+ * overlay.text with the same id keeps the fields it omits, a checklist is one text mark per item
+ * ("☐ item", "☑ item" once checked), and clear("all") clears every mark.
+ */
+export class Marks {
+	#marks = new Map<string, Overlay>();
+	#lists = new Map<string, { items: string[]; checked: Set<number>; x: number; y: number }>();
+
+	/** The frames that show `op`, or the reason it cannot be shown. */
+	apply(op: OverlayOp): Overlay[] {
+		switch (op.op) {
+			case "text": {
+				const before = this.#marks.get(op.id);
+				const prev = before?.shape === "text" ? before : undefined;
+				const label = op.text ?? prev?.text;
+				const x = op.x ?? prev?.x;
+				const y = op.y ?? prev?.y;
+				if (!label) throw new Error(`overlay.text ${op.id} needs text`);
+				if (x === undefined || y === undefined) throw new Error(`overlay.text ${op.id} needs x, y`);
+				const color = op.color ?? prev?.style?.color;
+				const size = op.size ?? prev?.style?.size;
+				return [this.#put({ id: op.id, shape: "text", x, y, text: label, ...style(color, size) })];
+			}
+			case "box":
+				return [this.#put({ id: op.id, shape: "box", x: op.x, y: op.y, w: op.w, h: op.h, ...style(op.color) })];
+			case "circle":
+				return [this.#put({ id: op.id, shape: "circle", x: op.x, y: op.y, w: op.d, ...style(op.color) })];
+			case "arrow":
+				return [this.#put({ id: op.id, shape: "arrow", x: op.x1, y: op.y1, w: op.x2 - op.x1, h: op.y2 - op.y1, ...style(op.color) })];
+			case "checklist": {
+				const frames = this.#clear(op.id);
+				const list = { items: op.items, checked: new Set<number>(), x: op.x ?? CHECKLIST_AT.x, y: op.y ?? CHECKLIST_AT.y };
+				this.#lists.set(op.id, list);
+				return [...frames, ...list.items.map((_, i) => this.#item(op.id, i))];
+			}
+			case "check": {
+				const list = this.#lists.get(op.id);
+				if (!list || op.index < 0 || op.index >= list.items.length) throw new Error(`no checklist ${op.id} item ${op.index}`);
+				list.checked.add(op.index);
+				return [this.#item(op.id, op.index)];
+			}
+			case "clear":
+				return this.#clear(op.id);
+		}
+	}
+
+	#item(id: string, i: number): Overlay {
+		const list = this.#lists.get(id);
+		if (!list) throw new Error(`no checklist ${id}`);
+		const mark = list.checked.has(i) ? "☑" : "☐";
+		return this.#put({ id: `${id}.${i}`, shape: "text", x: list.x, y: list.y + i * CHECKLIST_LINE, text: `${mark} ${list.items[i]}` });
+	}
+
+	#put(overlay: Overlay): Overlay {
+		this.#marks.set(overlay.id, overlay);
+		return overlay;
+	}
+
+	#clear(id: string): Overlay[] {
+		const ids = id === "all" ? [...this.#marks.keys()] : this.#lists.has(id) ? [...this.#marks.keys()].filter(key => key.startsWith(`${id}.`)) : this.#marks.has(id) ? [id] : [];
+		if (id === "all") this.#lists.clear();
+		else this.#lists.delete(id);
+		for (const key of ids) this.#marks.delete(key);
+		return ids.map(key => ({ id: key, shape: "clear" }));
+	}
+}
+
+function style(color?: string, size?: number): { style?: Overlay["style"] } {
+	if (color === undefined && size === undefined) return {};
+	return { style: { ...(color !== undefined ? { color } : {}), ...(size !== undefined ? { size } : {}) } };
+}
+
+/** The text item that tells the planner the wall clock, sent before each turn it hears. */
+export function timeNow(now: Date): string {
+	return `Time now: ${now.toISOString().slice(0, 19).replace("T", " ")} UTC`;
 }
 
 export type ProgramEvent = { kind: "start" } | { kind: "statement"; src: string } | { kind: "end" };
