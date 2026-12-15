@@ -25,7 +25,7 @@
  * earlier program and watcher the moment it parses.
  */
 
-import { ProgramStream, parseStatement, type Statement, type Step, type StepAction } from "./program";
+import { ProgramStream, parseStatement, type Statement, type Step, type StepAction, type Watch } from "./program";
 import type { ProgramLog } from "./skills";
 
 /** The voice session's model while fast mode is on: the planner. */
@@ -148,9 +148,17 @@ export class Executor {
 	}
 
 	async #step(run: Run, step: Step): Promise<void> {
-		run.lastUntil = step.until;
+		const until = step.until;
+		if (until === undefined) {
+			// An instant command (front-door.ts): its actions, unchecked.
+			const error = await this.#act(step.actions);
+			if (error) return this.#fail(run, step.name, error);
+			run.steps.push(step.name);
+			return;
+		}
+		run.lastUntil = until;
 		if (step.actions.length === 0) {
-			if (!(await this.#confirm(step))) return this.#fail(run, step.name, `the screen never showed: ${step.until}`);
+			if (!(await this.#confirm(until, step.timeoutMs))) return this.#fail(run, step.name, `the screen never showed: ${until}`);
 			run.steps.push(step.name);
 			return;
 		}
@@ -164,13 +172,13 @@ export class Executor {
 			run.steps.push(step.name);
 			return;
 		}
-		const checked = await surface.check(last, step.until, step.timeoutMs).catch(() => false);
-		if (checked === false) return this.#fail(run, step.name, `the page does not show it: ${step.until}`);
+		const checked = await surface.check(last, until, step.timeoutMs).catch(() => false);
+		if (checked === false) return this.#fail(run, step.name, `the page does not show it: ${until}`);
 		if (checked === undefined) {
-			const confirm = this.#confirm(step);
+			const confirm = this.#confirm(until, step.timeoutMs);
 			run.confirms.push(confirm);
 			void confirm.then(ok => {
-				if (!ok) this.#fail(run, step.name, `the screen never showed: ${step.until}`);
+				if (!ok) this.#fail(run, step.name, `the screen never showed: ${until}`);
 			});
 		}
 		run.steps.push(step.name);
@@ -188,7 +196,7 @@ export class Executor {
 	}
 
 	/** Runs the actions every `everyMs` while Sense watches `until`; stops at yes, fails at the timeout. */
-	async #repeat(run: Run, step: Step, everyMs: number): Promise<void> {
+	async #repeat(run: Run, step: Watch, everyMs: number): Promise<void> {
 		run.lastUntil = step.until;
 		const deadline = Date.now() + step.timeoutMs;
 		let seen = false;
@@ -219,7 +227,7 @@ export class Executor {
 	}
 
 	/** Watches the event with Sense in the background; runs the actions once when it is yes. */
-	async #when(run: Run, step: Step): Promise<void> {
+	async #when(run: Run, step: Watch): Promise<void> {
 		const deadline = Date.now() + step.timeoutMs;
 		while (!run.stopped && Date.now() < deadline) {
 			const started = Date.now();
@@ -235,12 +243,12 @@ export class Executor {
 		}
 	}
 
-	/** Sense on `until` until it says yes or the step's time (at least {@link SENSE_CONFIRM_MIN_MS}) runs out. */
-	async #confirm(step: Step): Promise<boolean> {
-		const deadline = Date.now() + Math.max(step.timeoutMs, SENSE_CONFIRM_MIN_MS);
+	/** Sense on `until` until it says yes or `timeoutMs` (at least {@link SENSE_CONFIRM_MIN_MS}) runs out. */
+	async #confirm(until: string, timeoutMs: number): Promise<boolean> {
+		const deadline = Date.now() + Math.max(timeoutMs, SENSE_CONFIRM_MIN_MS);
 		while (Date.now() < deadline) {
 			const started = Date.now();
-			if (await this.#o.sense(step.until).catch(() => false)) return true;
+			if (await this.#o.sense(until).catch(() => false)) return true;
 			await Bun.sleep(Math.max(0, SENSE_POLL_MS - (Date.now() - started)));
 		}
 		return false;

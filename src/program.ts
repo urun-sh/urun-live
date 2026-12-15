@@ -38,6 +38,7 @@ export const PLANNER_INSTRUCTIONS = [
 	'- keys.press(key): one key or chord ("Enter", "ArrowLeft", "Control+z", "Escape").',
 	"- keys.type(text): type text into the focused element.",
 	"- pointer.click(x, y), pointer.double_click(x, y), pointer.drag(x1, y1, x2, y2): the mouse at screen pixels. Draw on a canvas with pointer.drag after picking the tool.",
+	"- pointer.scroll(x, y, dy): the mouse wheel at screen pixels, dy pixels down (negative: up).",
 	"- dexter(instruction): ONE mouse gesture by a vision model that sees only the screen: click, drag an item to a place, or drag a selection box. Start with the verb (Click, Drag, Double-click, Right-click, Scroll). Name each target by its visible text in double quotes (only the first two or three words of a long text), then its kind (button, icon, text) and where it is. A drag names the item and its destination. No coordinates, no final period.",
 	"- browser.go(url): open a URL in the shared tab.",
 	"- answer(text): show a short text answer on screen (top centre). Use it for questions, confirmations, and anything you would say.",
@@ -51,6 +52,7 @@ export const PLANNER_INSTRUCTIONS = [
 	`- \`until\` and \`event\` ask about the screen only, never about what you did, and end with "?". Text the user dictated goes inside single quotes with its own punctuation, then the "?": until="Does the message body say 'Meet at noon.'?".`,
 	"- When a step moves, deletes or drops something, `until` asks about the end state on the whole screen: is the item shown nowhere any more, or does the target show it took it (a full Trash, a new count)? Never ask only whether it left where it started: an item dropped beside its target has left too.",
 	"- One step per user-visible change. Prefer dom over dexter, and dexter over pointer. Picking a tool is its own step. A message starting [fast loop] reports a step that did not work: answer with a new program for the rest of the task.",
+	'- The front door does these by itself the moment the user says them: scroll up or down, next or previous tab, zoom in or out, click (where the pointer is), "again" and "a little more". When that is all the user asked, reply exactly <wait>.',
 	'- "That", "it" and "this" mean the last thing you showed or changed. A style change to an overlay keeps its text: overlay.text with the same id and only the changed field.',
 	'- Before an irreversible action (send, delete, export over a file, buy), do NOT do it: show answer("Send it? Say yes to send.") and done(). Do it only after the user says yes.',
 	"",
@@ -101,6 +103,7 @@ export type StepAction =
 	| { kind: "keys.press"; key: string }
 	| { kind: "keys.type"; text: string }
 	| { kind: "pointer.click" | "pointer.double_click"; x: number; y: number }
+	| { kind: "pointer.scroll"; x: number; y: number; dy: number }
 	| { kind: "pointer.drag"; x1: number; y1: number; x2: number; y2: number }
 	| { kind: "dexter"; instruction: string }
 	| { kind: "browser.go"; url: string }
@@ -108,19 +111,25 @@ export type StepAction =
 
 export interface Step {
 	name: string;
-	/** One yes/no question about the screen once the step has worked (for `when`, the event). */
-	until: string;
+	/** One yes/no question about the screen once the step has worked (for `when`, the event). None: a step
+	 * that is not checked, the front door's instant commands (front-door.ts). */
+	until?: string;
 	/** Run in order; none: the step only waits for `until`. */
 	actions: StepAction[];
 	timeoutMs: number;
 }
 
+/** A repeat or when: its `until` (the event) is always asked. */
+export interface Watch extends Step {
+	until: string;
+}
+
 export type Statement =
 	| { kind: "step"; step: Step }
 	/** Runs the actions every `everyMs` until `until` is yes; the step fails at its timeout. */
-	| { kind: "repeat"; step: Step; everyMs: number }
+	| { kind: "repeat"; step: Watch; everyMs: number }
 	/** Watches `until` (the event) in the background; runs the actions once when it is yes. */
-	| { kind: "when"; step: Step }
+	| { kind: "when"; step: Watch }
 	/** Bare overlay or answer actions, run in order with no check. */
 	| { kind: "act"; actions: StepAction[] }
 	| { kind: "cancel" }
@@ -283,6 +292,7 @@ const ACTION_ARGS: Record<string, string[]> = {
 	"pointer.click": ["x", "y"],
 	"pointer.double_click": ["x", "y"],
 	"pointer.drag": ["x1", "y1", "x2", "y2"],
+	"pointer.scroll": ["x", "y", "dy"],
 	dexter: ["instruction"],
 	"browser.go": ["url"],
 	answer: ["text"],
@@ -330,6 +340,8 @@ function stepAction(call: Call): StepAction {
 			return { kind: call.fn, x: n("x"), y: n("y") };
 		case "pointer.drag":
 			return { kind: "pointer.drag", x1: n("x1"), y1: n("y1"), x2: n("x2"), y2: n("y2") };
+		case "pointer.scroll":
+			return { kind: "pointer.scroll", x: n("x"), y: n("y"), dy: n("dy") };
 		case "dexter":
 			return { kind: "dexter", instruction: s("instruction") };
 		case "browser.go":
@@ -406,14 +418,17 @@ export function parseStatement(src: string): Statement | string {
 				return { kind: "cancel" };
 			case "step": {
 				const a = argsOf(call, ["name", "until", "do", "timeout_s"]);
-				const step: Step = { name: text(a.name, "step name"), until: text(a.until, "until"), actions: actionsOf(a.do, "do"), timeoutMs: seconds(a.timeout_s, DEFAULT_TIMEOUT_S, "timeout_s") };
+				const step: Step = { name: text(a.name, "step name"), actions: actionsOf(a.do, "do"), timeoutMs: seconds(a.timeout_s, DEFAULT_TIMEOUT_S, "timeout_s") };
+				const until = opt(a.until, text, "until");
+				if (until !== undefined) step.until = until;
+				else if (step.actions.length === 0) throw new Error("a step needs until or do");
 				return { kind: "step", step };
 			}
 			case "repeat": {
 				const a = argsOf(call, ["name", "until", "do", "every_s", "timeout_s"]);
 				const actions = actionsOf(a.do, "do");
 				if (actions.length === 0) throw new Error("repeat needs do");
-				const step: Step = { name: text(a.name, "repeat name"), until: text(a.until, "until"), actions, timeoutMs: seconds(a.timeout_s, DEFAULT_REPEAT_TIMEOUT_S, "timeout_s") };
+				const step: Watch = { name: text(a.name, "repeat name"), until: text(a.until, "until"), actions, timeoutMs: seconds(a.timeout_s, DEFAULT_REPEAT_TIMEOUT_S, "timeout_s") };
 				return { kind: "repeat", step, everyMs: seconds(a.every_s, DEFAULT_REPEAT_EVERY_S, "every_s") };
 			}
 			case "when": {
