@@ -1,26 +1,29 @@
 /**
- * ⚡ The Sense-first orchestrator (item 4227): ONE client-side process holding three long-lived
- * realtime sessions over the platform's own wire (`connectWire` from `@urun-sh/sense`: QUIC, then
- * WebRTC, then WebSocket), each through its public API only:
+ * ⚡ The Sense-first orchestrator (item 4227): fast mode's client-side loop. It holds two Sense
+ * sessions over the platform's own wire (`connectWire` from `@urun-sh/sense`: QUIC, then WebRTC,
+ * then WebSocket) and drives the call's voice session, which runs in planner configuration while
+ * fast mode is on:
  *
- *   Sense (front door)  hears the mic, sees the screen, answers the schema's questions ~12 Hz
- *   voice agent         the planner: hears the user only when Sense routes to it, writes the schema
- *   Dexter              free pointer gestures, one planner-written instruction at a time
+ *   Sense, screen   sees the shared screen; answers the plan's state, action, done and reason
+ *   Sense, audio    hears the mic; answers route and speaking
+ *   voice agent     the planner: hears the user only when Sense routes to it, answers with a plan
  *
- * The planner (the voice agent) writes a {@link SenseSchema} per sub-goal through its
- * `set_sense_schema` tool; {@link senseQuestions} turns it into Sense's questions. Sense never writes
- * text: it picks a `state`, one of the planner's fully specified `actions` (a CONTRACT.md `act`, or a
- * Dexter instruction), one of the planner's `reasons`, and answers `done` (the success predicate).
- * The executor switches on `state`: dom and keys run the action through `act`, dexter hands the
- * instruction to Dexter, working waits, done needs `state=done` AND `done=true`, and blocked or
- * voice_agent wakes the voice agent with the reason. A screen unchanged for {@link STUCK_FRAMES}
- * frames after a step wakes it too: stuck is the orchestrator's call, from the frames themselves.
+ * Screen and audio are separate Sense sessions, and every changed frame gets a fresh screen turn
+ * (the running one is cancelled, the next opens on its end): a held turn kept answering about an
+ * old screen, and mic audio on a screen turn misread the screen (item 4227's two stream blockers).
+ *
+ * The planner (the voice agent) answers each wake with one JSON {@link SenseSchema} in its reply
+ * text ({@link PLANNER_INSTRUCTIONS}); {@link screenQuestions} turns it into Sense's questions.
+ * Sense never writes text: it picks a `state`, one of the planner's fully specified `actions` (a
+ * CONTRACT.md `act`, or a Dexter instruction), one of the planner's `reasons`, and answers `done`
+ * (the success predicate). The executor switches on `state`: dom and keys run the action through
+ * `act`, dexter hands the instruction to Dexter, working waits, done needs `state=done` AND
+ * `done=true`, and blocked or voice_agent wakes the voice agent with the reason. A screen unchanged
+ * for {@link STUCK_FRAMES} frames after a step wakes it too: stuck is the orchestrator's call.
  *
  * Sense listens first. The mic goes to Sense and into {@link MicRing}; on Sense's first stable
  * `route=voice_agent` the ring is replayed into the voice agent from {@link PREROLL_MS} before the
- * utterance began (`input_audio_buffer.append`), then the live remainder streams, so the user never
- * repeats themselves. The s2s voice agent is a duplex engine that owns its turns: it answers once
- * it hears the turn end, no `response.create`.
+ * utterance began, then the live remainder streams, so the user never repeats themselves.
  */
 import { connectWire } from "@urun-sh/sense";
 
@@ -58,6 +61,7 @@ export interface PlannedAction {
 
 /** The planner's schema for one sub-goal: Sense's questions and every option's payload. */
 export interface SenseSchema {
+	goal: string;
 	subgoal: string;
 	done_rule: string;
 	/** When each state applies, for this sub-goal. */
@@ -88,30 +92,23 @@ const ROUTE_RULES: Record<Route, string> = {
 	blocked: "the user is not talking to the agent, or the audio is unclear",
 };
 
-/** The voice agent's one planner tool, registered with `session.update`. */
-export const SET_SENSE_SCHEMA_TOOL = {
-	type: "function",
-	name: "set_sense_schema",
-	description:
-		"Set what the fast screen loop watches for the current sub-goal. Sense picks among your options many times a second and cannot write text, so spell out every action fully.",
-	parameters: {
-		type: "object",
-		properties: {
-			subgoal: { type: "string" },
-			done_rule: { type: "string", description: "The success condition as it looks on screen." },
-			states: { type: "object", description: `One sentence per state saying when it applies: ${STATES.join(", ")}.` },
-			actions: { type: "object", description: "id -> {describe, act} with a CONTRACT act (click/type/key with target), or id -> {describe, dexter} with one concrete gesture." },
-			reasons: { type: "object", description: "id -> a short reason Sense may pick when blocked or handing back to you." },
-		},
-		required: ["subgoal", "done_rule", "states", "actions", "reasons"],
-	},
-} as const;
+/**
+ * The voice session's instructions while fast mode is on: it is the planner. The public live
+ * surface takes instructions only at `session.start` (`session.update` refuses them), so the
+ * fast-mode toggle starts the call's session again with these.
+ */
+export const PLANNER_INSTRUCTIONS = [
+	"You plan for a fast screen loop that drives the user's shared screen. Sense, a small model, watches the screen and picks among your options many times a second; it cannot write text, so you spell out every option fully.",
+	"When the user asks for a task, or a message starting [fast loop] arrives, answer with exactly one JSON object and nothing else:",
+	`{"goal": the user's whole task, "subgoal": the part to do now, "done_rule": the success condition as it looks on screen, "states": one sentence per state saying when it applies (${STATES.join(", ")}), "actions": id -> {"describe": what Sense sees that makes it the next action, "act": a CONTRACT act ({"kind": "click"|"type"|"key"|..., "target": {"css"|"role"|"name": ...}, "text": ...})} or {"describe": ..., "dexter": one concrete pointer gesture}, "reasons": id -> a short reason Sense may pick when blocked or handing back to you}.`,
+	`Never use the id "wait": it is the loop's own.`,
+].join("\n");
 
 /** The schema, or the reason it is not one. */
 export function parseSchema(raw: unknown): SenseSchema | string {
 	if (typeof raw !== "object" || raw === null) return "the schema is not an object";
 	const s = raw as Record<string, unknown>;
-	if (typeof s.subgoal !== "string" || typeof s.done_rule !== "string") return "subgoal and done_rule must be strings";
+	if (typeof s.goal !== "string" || typeof s.subgoal !== "string" || typeof s.done_rule !== "string") return "goal, subgoal and done_rule must be strings";
 	const states = s.states as Record<string, unknown> | undefined;
 	for (const state of STATES) if (typeof states?.[state] !== "string") return `states.${state} must be a sentence`;
 	const actions = s.actions as Record<string, PlannedAction> | undefined;
@@ -130,13 +127,13 @@ export function parseSchema(raw: unknown): SenseSchema | string {
 	return raw as SenseSchema;
 }
 
-/** Sense's instructions envelope for `schema`: what it answers on every wave. */
-export function senseQuestions(goal: string, schema: SenseSchema): Record<string, unknown> {
+/** Sense's screen envelope for `schema`: what it answers on every wave of a screen turn. */
+export function screenQuestions(schema: SenseSchema): Record<string, unknown> {
 	return {
 		questions: {
 			state: {
 				type: "choice",
-				instructions: `Goal: ${goal}. Sub-goal: ${schema.subgoal}. Which state is the agent in, given the screen now?`,
+				instructions: `Goal: ${schema.goal}. Sub-goal: ${schema.subgoal}. Which state is the agent in, given the screen now?`,
 				criteria: Object.fromEntries(STATES.map(state => [state, schema.states[state]])),
 			},
 			action: {
@@ -146,11 +143,47 @@ export function senseQuestions(goal: string, schema: SenseSchema): Record<string
 			},
 			done: { type: "noul", instructions: `Is this true on the screen now: ${schema.done_rule}` },
 			reason: { type: "choice", instructions: "If the agent cannot simply go on, why?", criteria: { ...schema.reasons, [WAIT]: "nothing is wrong" } },
-			route: { type: "choice", instructions: "Who should handle what the user is saying now?", criteria: ROUTE_RULES },
-			speaking: { type: "noul", instructions: "Is the user speaking right now?" },
 		},
 		hz: 12.5,
 	};
+}
+
+/** Sense's audio envelope: who handles what the user says, and whether they are speaking. */
+export const AUDIO_QUESTIONS = {
+	questions: {
+		route: { type: "choice", instructions: "Who should handle what the user is saying now?", criteria: ROUTE_RULES },
+		speaking: { type: "noul", instructions: "Is the user speaking right now?" },
+	},
+	hz: 12.5,
+};
+
+/** Every complete top-level JSON object in `text`, and the unfinished one it ends in ("" if none). */
+export function jsonObjects(text: string): { objects: unknown[]; rest: string } {
+	const objects: unknown[] = [];
+	let start = -1;
+	let depth = 0;
+	let inString = false;
+	let escaped = false;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (inString) {
+			if (escaped) escaped = false;
+			else if (c === "\\") escaped = true;
+			else if (c === '"') inString = false;
+		} else if (c === '"' && depth > 0) inString = true;
+		else if (c === "{") {
+			if (depth === 0) start = i;
+			depth += 1;
+		} else if (c === "}" && depth > 0) {
+			depth -= 1;
+			if (depth === 0) {
+				try {
+					objects.push(JSON.parse(text.slice(start, i + 1)));
+				} catch {}
+			}
+		}
+	}
+	return { objects, rest: depth > 0 ? text.slice(start) : "" };
 }
 
 /** One decision line from Sense's stream. */
@@ -220,28 +253,39 @@ export class MicRing {
 	}
 }
 
+/** The call's voice session, as the orchestrator drives it while fast mode is on. */
+export interface VoiceAgent {
+	/** One chunk of mic audio: the replay of the utterance Sense routed, then the live mic. */
+	hear(pcm: Uint8Array): void;
+	/** A line of context, with the latest frame when there is one: the planner's wake. */
+	tell(text: string, jpeg?: Uint8Array): void;
+}
+
 export interface OrchestratorOptions {
-	goal: string;
-	schema: SenseSchema;
-	sense: Wire;
-	voice: Wire;
+	/** Sense on the shared screen: a fresh turn per changed frame. */
+	screen: Wire;
+	/** Sense on the mic: its own session, so audio never rides a screen turn. */
+	audio: Wire;
+	voice: VoiceAgent;
 	/** Runs one CONTRACT.md act on the shown screen (urun-live's runBrowserAct / runDesktopAct). */
 	act(act: Act): Promise<ActResult>;
-	/** Hands one instruction to Dexter; resolves when Dexter reports the gesture done. */
-	dexter(instruction: string): Promise<void>;
-	/** The task ended: done, or the voice agent took it. */
+	/** Hands one instruction to Dexter; resolves when Dexter reports the gesture done. Without it, plans with Dexter actions are refused. */
+	dexter?(instruction: string): Promise<void>;
+	/** The task ended: done. */
 	onEnd?(how: "done"): void;
 	log?(line: string): void;
 }
 
 const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
 
-/** The orchestrator over its three sessions. Feed it the mic and the screen; it routes and runs steps. */
+/** The orchestrator over its sessions. Feed it the mic, the screen and the planner's reply text; it routes and runs steps. */
 export class Orchestrator {
 	#o: OrchestratorOptions;
-	#schema: SenseSchema;
+	/** The plan now running; none until the planner's first. */
+	#schema: SenseSchema | undefined;
 	#ring = new MicRing();
-	#carry = { text: "" };
+	#screenCarry = { text: "" };
+	#audioCarry = { text: "" };
 	#wave: Record<string, Decision> = {};
 	#state = new Stable();
 	#route = new Stable();
@@ -249,7 +293,7 @@ export class Orchestrator {
 	#utteranceMs: number | undefined;
 	/** The voice agent hears the mic live: from Sense's voice_agent route until the user stops. */
 	#handed = false;
-	/** A step is running, or waits for a frame newer than its own. */
+	/** A step is running, or the loop waits for the planner. */
 	#busy = false;
 	#frameSeq = 0;
 	#stepFrame = -1;
@@ -257,33 +301,36 @@ export class Orchestrator {
 	#history: string[] = [];
 	#unchanged = 0;
 	#ended = false;
-	#envelope: string;
-	/** Sense has a decision stream open; it reopens on every turn end. */
-	#turnOpen = false;
+	/** Sense has a screen turn open; a changed frame cancels it and the next opens on its end. */
+	#screenTurn = false;
+	#reopenScreen = false;
+	/** Sense has an audio turn open; the next mic chunk opens one after it ends. */
+	#audioTurn = false;
 	/** The mic's first audio is committed (Sense needs one commit before an audio turn). */
 	#committed = false;
+	/** The planner's reply text not yet read as a plan. */
+	#reply = "";
 
 	constructor(o: OrchestratorOptions) {
 		this.#o = o;
-		this.#schema = o.schema;
-		o.sense.onMessage(raw => this.#onSense(raw));
-		o.voice.onMessage(raw => this.#onVoice(raw));
-		o.voice.sendJson({ type: "session.update", session: { type: "realtime", tools: [SET_SENSE_SCHEMA_TOOL] } });
-		this.#envelope = JSON.stringify(senseQuestions(o.goal, o.schema));
-		o.sense.sendJson({ type: "session.update", session: { modalities: ["text"], instructions: this.#envelope } });
+		o.screen.onMessage(raw => this.#onScreen(raw));
+		o.audio.onMessage(raw => this.#onAudio(raw));
+		o.audio.sendJson({ type: "session.update", session: { modalities: ["text"], instructions: JSON.stringify(AUDIO_QUESTIONS) } });
 	}
 
-	/** 40 ms of 24 kHz PCM16 mic audio at media time `tMs`; the call's mic streams always (silence too), and it opens Sense's turns. */
+	/** 40 ms of 24 kHz PCM16 mic audio at media time `tMs`; the call's mic streams always (silence too). */
 	pushMic(tMs: number, pcm: Uint8Array): void {
 		this.#ring.push(tMs, pcm);
-		const append = { type: "input_audio_buffer.append", audio: b64(pcm) };
-		this.#o.sense.sendJson(append);
-		if (this.#handed) this.#o.voice.sendJson(append);
+		this.#o.audio.sendJson({ type: "input_audio_buffer.append", audio: b64(pcm) });
+		if (this.#handed) this.#o.voice.hear(pcm);
 		if (!this.#committed) {
 			this.#committed = true;
-			this.#o.sense.sendJson({ type: "input_audio_buffer.commit" });
+			this.#o.audio.sendJson({ type: "input_audio_buffer.commit" });
 		}
-		if (!this.#turnOpen) this.#openTurn();
+		if (!this.#audioTurn) {
+			this.#audioTurn = true;
+			this.#o.audio.sendJson({ type: "response.create", response: { instructions: JSON.stringify(AUDIO_QUESTIONS), max_output_tokens: 250_000 } });
+		}
 	}
 
 	/** A new screen frame (JPEG, at most 256 kB): to Sense now, and the latest kept for the voice agent. */
@@ -292,44 +339,94 @@ export class Orchestrator {
 		this.#lastFrame = jpeg;
 		this.#frameSeq += 1;
 		if (this.#stepFrame >= 0) this.#unchanged = same ? this.#unchanged + 1 : 0;
-		this.#o.sense.sendJson(userItem({ type: "input_image", jpeg }));
+		this.#o.screen.sendJson(userItem({ type: "input_image", jpeg }));
+		if (!same) this.#freshScreenTurn();
 		// Stuck is the orchestrator's call, not Sense's: told "the screen did not change" as text, Sense
 		// escalated 0 of 2 times in the 4227 screen run; it reads the screen, not the history.
 		if (this.#unchanged >= STUCK_FRAMES && !this.#busy && !this.#ended) this.#wake("voice_agent", `the screen did not change after the last action, ${this.#unchanged} frames in a row`);
 	}
 
-	/** One `response.create` opens Sense's continuing decision stream under the current envelope. */
-	#openTurn(): void {
-		this.#turnOpen = true;
-		this.#o.sense.sendJson({ type: "response.create", response: { instructions: this.#envelope, max_output_tokens: 250_000 } });
+	/**
+	 * Text of the voice agent's reply as it arrives. In fast mode the voice agent is the planner: each
+	 * complete JSON object in its reply is a plan; one that is not a valid plan is sent back with why.
+	 */
+	plannerText(delta: string): void {
+		const { objects, rest } = jsonObjects(this.#reply + delta);
+		this.#reply = rest;
+		for (const raw of objects) {
+			const schema = parseSchema(raw);
+			const refusal =
+				typeof schema === "string" ? schema : !this.#o.dexter && Object.values(schema.actions).some(a => a.act === undefined) ? "this call has no Dexter: give every action a CONTRACT act" : undefined;
+			if (refusal || typeof schema === "string") {
+				this.#o.voice.tell(`[fast loop] that plan was refused: ${refusal}. Answer with one corrected JSON plan.`);
+				continue;
+			}
+			this.#schema = schema;
+			this.#busy = false;
+			// A new plan starts unstuck: the next step's own frames count again.
+			this.#unchanged = 0;
+			this.#stepFrame = -1;
+			this.#state.reset();
+			this.#o.screen.sendJson({ type: "session.update", session: { modalities: ["text"], instructions: this.#envelope() } });
+			this.#freshScreenTurn();
+		}
 	}
 
-	/** A new schema: registered, and the running turn cancelled so the next one (opened on its end) asks it. */
-	#ask(): void {
-		this.#envelope = JSON.stringify(senseQuestions(this.#o.goal, this.#schema));
-		this.#o.sense.sendJson({ type: "session.update", session: { modalities: ["text"], instructions: this.#envelope } });
-		if (this.#turnOpen) this.#o.sense.sendJson({ type: "response.cancel" });
-		this.#state.reset();
+	#envelope(): string {
+		return this.#schema ? JSON.stringify(screenQuestions(this.#schema)) : "";
 	}
 
-	#onSense(raw: string): void {
-		let event: Record<string, unknown>;
+	/** A fresh screen turn under the current plan: the running one is cancelled and the next opens on its end. */
+	#freshScreenTurn(): void {
+		if (!this.#schema || this.#lastFrame === undefined) return;
+		if (this.#screenTurn) {
+			this.#reopenScreen = true;
+			this.#o.screen.sendJson({ type: "response.cancel" });
+			return;
+		}
+		this.#screenTurn = true;
+		this.#o.screen.sendJson({ type: "response.create", response: { instructions: this.#envelope(), max_output_tokens: 250_000 } });
+	}
+
+	/** The wire event, or undefined when it is not JSON. */
+	#parse(raw: string): Record<string, unknown> | undefined {
 		try {
-			event = JSON.parse(raw);
+			return JSON.parse(raw);
 		} catch {
-			return;
+			return undefined;
 		}
+	}
+
+	#onScreen(raw: string): void {
+		const event = this.#parse(raw);
+		if (!event) return;
 		if (typeof event.type === "string" && TURN_ENDS[event.type]) {
-			// The next mic chunk, 40 ms on, opens the next turn under the envelope current then.
-			this.#turnOpen = false;
+			this.#screenTurn = false;
+			if (this.#reopenScreen) {
+				this.#reopenScreen = false;
+				this.#freshScreenTurn();
+			}
 			return;
 		}
-		if (event.type === "error") this.#o.log?.(`[orchestrator] sense: ${JSON.stringify(event.error)}`);
-		for (const d of decisionsIn(event, this.#carry)) {
+		if (event.type === "error") this.#o.log?.(`[orchestrator] sense screen: ${JSON.stringify(event.error)}`);
+		for (const d of decisionsIn(event, this.#screenCarry)) {
 			this.#wave[d.id] = d;
+			if (d.id === "state") this.#onState(d);
+		}
+	}
+
+	#onAudio(raw: string): void {
+		const event = this.#parse(raw);
+		if (!event) return;
+		if (typeof event.type === "string" && TURN_ENDS[event.type]) {
+			// The next mic chunk, 40 ms on, opens the next turn.
+			this.#audioTurn = false;
+			return;
+		}
+		if (event.type === "error") this.#o.log?.(`[orchestrator] sense audio: ${JSON.stringify(event.error)}`);
+		for (const d of decisionsIn(event, this.#audioCarry)) {
 			if (d.id === "speaking") this.#onSpeaking(d);
 			else if (d.id === "route") this.#onRoute(d);
-			else if (d.id === "state") this.#onState(d);
 		}
 	}
 
@@ -347,13 +444,14 @@ export class Orchestrator {
 		if (this.#route.observe(d) !== "voice_agent" || this.#handed) return;
 		this.#handed = true;
 		const from = (this.#utteranceMs ?? d.t_ms) - PREROLL_MS;
-		for (const pcm of this.#ring.since(from)) this.#o.voice.sendJson({ type: "input_audio_buffer.append", audio: b64(pcm) });
+		for (const pcm of this.#ring.since(from)) this.#o.voice.hear(pcm);
 		this.#o.log?.(`[orchestrator] route voice_agent: replayed the mic from ${from} ms`);
 	}
 
 	#onState(d: Decision): void {
 		const state = this.#state.observe(d) as State | undefined;
-		if (!state || this.#busy || this.#ended) return;
+		const schema = this.#schema;
+		if (!state || !schema || this.#busy || this.#ended) return;
 		// A wave about a frame older than the last step's result is stale.
 		if (this.#stepFrame >= 0 && this.#frameSeq <= this.#stepFrame) return;
 		if (state === "done") {
@@ -364,11 +462,11 @@ export class Orchestrator {
 		}
 		if (state === "working") return;
 		if (state === "blocked" || state === "voice_agent") {
-			this.#wake(state, this.#schema.reasons[this.#wave.reason?.choice ?? ""] ?? state);
+			this.#wake(state, schema.reasons[this.#wave.reason?.choice ?? ""] ?? state);
 			return;
 		}
 		const id = this.#wave.action?.choice;
-		const action = id ? this.#schema.actions[id] : undefined;
+		const action = id ? schema.actions[id] : undefined;
 		if (action) void this.#run(action);
 	}
 
@@ -376,7 +474,7 @@ export class Orchestrator {
 		this.#busy = true;
 		this.#stepFrame = this.#frameSeq;
 		try {
-			if (action.dexter !== undefined) await this.#o.dexter(action.dexter);
+			if (action.dexter !== undefined && this.#o.dexter) await this.#o.dexter(action.dexter);
 			else {
 				const act = parseAct(action.act ?? {});
 				if (typeof act === "string") throw new Error(act);
@@ -387,45 +485,16 @@ export class Orchestrator {
 		} catch (error) {
 			this.#history.push(`FAILED: ${action.describe} (${error instanceof Error ? error.message : String(error)})`);
 		} finally {
-			this.#o.sense.sendJson(userItem({ type: "input_text", text: `Steps so far: ${this.#history.join("; ")}.` }));
 			this.#busy = false;
 		}
 	}
 
-	/** Wakes the voice agent: why, the steps so far and the latest frame. */
+	/** Wakes the planner: why, the steps so far and the latest frame. The loop waits for its next plan. */
 	#wake(state: State, reason: string): void {
 		this.#busy = true;
-		const text = `[fast loop] ${state}: ${reason}. Goal: ${this.#o.goal}. Sub-goal: ${this.#schema.subgoal}. Steps so far: ${this.#history.join("; ") || "none"}. Answer with set_sense_schema.`;
-		this.#o.voice.sendJson(userItem({ type: "input_text", text }));
-		if (this.#lastFrame) this.#o.voice.sendJson(userItem({ type: "input_image", jpeg: this.#lastFrame }));
-	}
-
-	#onVoice(raw: string): void {
-		let event: Record<string, unknown>;
-		try {
-			event = JSON.parse(raw);
-		} catch {
-			return;
-		}
-		if (event.type !== "response.function_call_arguments.done" || event.name !== "set_sense_schema") return;
-		let schema: SenseSchema | string;
-		try {
-			schema = parseSchema(JSON.parse(String(event.arguments)));
-		} catch {
-			schema = "the arguments are not JSON";
-		}
-		if (typeof schema !== "string") {
-			this.#schema = schema;
-			this.#busy = false;
-			// A new plan starts unstuck: the next step's own frames count again.
-			this.#unchanged = 0;
-			this.#stepFrame = -1;
-			this.#ask();
-		}
-		this.#o.voice.sendJson({
-			type: "conversation.item.create",
-			item: { type: "function_call_output", call_id: event.call_id, output: JSON.stringify(typeof schema === "string" ? { ok: false, error: schema } : { ok: true }) },
-		});
+		const schema = this.#schema;
+		const task = schema ? ` Goal: ${schema.goal}. Sub-goal: ${schema.subgoal}.` : "";
+		this.#o.voice.tell(`[fast loop] ${state}: ${reason}.${task} Steps so far: ${this.#history.join("; ") || "none"}. Answer with one JSON plan.`, this.#lastFrame);
 	}
 }
 

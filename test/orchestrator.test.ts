@@ -2,25 +2,13 @@
 import { describe, expect, it } from "bun:test";
 
 import type { Act, ActResult } from "../src/act";
-import { Orchestrator, PREROLL_MS, type SenseSchema, WAIT, type Wire } from "../src/orchestrator";
+import { jsonObjects, Orchestrator, PREROLL_MS, type SenseSchema, WAIT, type Wire } from "../src/orchestrator";
 
 class StubWire implements Wire {
 	sent: Record<string, unknown>[] = [];
 	#listener: (raw: string) => void = () => {};
-	#waiters: { match: (event: Record<string, unknown>) => boolean; resolve: () => void }[] = [];
 	sendJson(obj: unknown): void {
-		const event = obj as Record<string, unknown>;
-		this.sent.push(event);
-		for (const waiter of this.#waiters.filter(w => w.match(event))) {
-			this.#waiters.splice(this.#waiters.indexOf(waiter), 1);
-			waiter.resolve();
-		}
-	}
-	/** Resolves on the next sent event that matches. */
-	next(match: (event: Record<string, unknown>) => boolean): Promise<void> {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		this.#waiters.push({ match, resolve });
-		return promise;
+		this.sent.push(obj as Record<string, unknown>);
 	}
 	onMessage(cb: (raw: string) => void): void {
 		this.#listener = cb;
@@ -40,6 +28,7 @@ class StubWire implements Wire {
 }
 
 const SCHEMA: SenseSchema = {
+	goal: "email Jordan",
 	subgoal: "open the draft to Jordan",
 	done_rule: "a compose window addressed to Jordan is open",
 	states: {
@@ -59,110 +48,132 @@ const SCHEMA: SenseSchema = {
 };
 
 function setup() {
-	const sense = new StubWire();
-	const voice = new StubWire();
+	const screen = new StubWire();
+	const audio = new StubWire();
+	const heard: Uint8Array[] = [];
+	const told: { text: string; jpeg?: Uint8Array }[] = [];
 	const acts: Act[] = [];
 	const ends: string[] = [];
 	const orchestrator = new Orchestrator({
-		goal: "email Jordan",
-		schema: SCHEMA,
-		sense,
-		voice,
+		screen,
+		audio,
+		voice: { hear: pcm => heard.push(pcm), tell: (text, jpeg) => told.push({ text, jpeg }) },
 		act: async (act: Act): Promise<ActResult> => {
 			acts.push(act);
 			return { ok: true, ms: 1 };
 		},
-		dexter: async () => {},
 		onEnd: how => ends.push(how),
 	});
-	return { sense, voice, acts, ends, orchestrator };
+	return { screen, audio, heard, told, acts, ends, orchestrator };
 }
 
 const chunk = (tMs: number): Uint8Array => new Uint8Array([tMs % 256, (tMs >> 8) % 256]);
+/** Lets a started step's act and its bookkeeping settle. */
+const settle = (): Promise<void> => Bun.sleep(0);
 
 describe("Sense-first orchestrator", () => {
-	it("hands the utterance to the voice agent from the preroll before speech began, then the live mic", () => {
-		const { sense, voice, orchestrator } = setup();
+	it("keeps the mic on its own Sense session and hands the utterance to the voice agent from the preroll", () => {
+		const { screen, audio, heard, orchestrator } = setup();
 		for (let t = 0; t < 3_000; t += 40) orchestrator.pushMic(t, chunk(t));
-		sense.decide("speaking", "true", 1_200);
-		sense.decide("route", "voice_agent", 2_000);
-		expect(voice.of("input_audio_buffer.append")).toHaveLength(0);
-		sense.decide("route", "voice_agent", 2_040);
-		const replayed = voice.of("input_audio_buffer.append");
+		expect(audio.of("input_audio_buffer.append")).toHaveLength(3_000 / 40);
+		expect(audio.of("response.create")).toHaveLength(1);
+		expect(screen.sent).toEqual([]);
+		audio.decide("speaking", "true", 1_200);
+		audio.decide("route", "voice_agent", 2_000);
+		expect(heard).toHaveLength(0);
+		audio.decide("route", "voice_agent", 2_040);
 		const firstMs = 1_200 - PREROLL_MS;
-		expect(replayed).toHaveLength((3_000 - firstMs) / 40);
-		expect(replayed[0].audio).toBe(Buffer.from(chunk(firstMs)).toString("base64"));
+		expect(heard).toHaveLength((3_000 - firstMs) / 40);
+		expect(heard[0]).toEqual(chunk(firstMs));
 		orchestrator.pushMic(3_000, chunk(3_000));
-		expect(voice.of("input_audio_buffer.append")).toHaveLength(replayed.length + 1);
+		expect(heard).toHaveLength((3_000 - firstMs) / 40 + 1);
+	});
+
+	it("gives every changed frame a fresh screen turn, and none to an unchanged one", () => {
+		const { screen, orchestrator } = setup();
+		orchestrator.pushFrame(new Uint8Array([1]));
+		expect(screen.of("response.create")).toHaveLength(0);
+		orchestrator.plannerText(JSON.stringify(SCHEMA));
+		expect(screen.of("response.create")).toHaveLength(1);
+		orchestrator.pushFrame(new Uint8Array([1]));
+		expect(screen.of("response.cancel")).toHaveLength(0);
+		orchestrator.pushFrame(new Uint8Array([2]));
+		expect(screen.of("response.cancel")).toHaveLength(1);
+		expect(screen.of("response.create")).toHaveLength(1);
+		screen.receive({ type: "response.cancelled" });
+		expect(screen.of("response.create")).toHaveLength(2);
+		expect(screen.sent.filter(e => JSON.stringify(e).includes("input_audio"))).toEqual([]);
 	});
 
 	it("runs the action Sense picks once its state is stable, and not again on a wave about the old frame", async () => {
-		const { sense, acts, orchestrator } = setup();
-		const reported = (): Promise<void> => sense.next(e => JSON.stringify(e).includes("Steps so far"));
+		const { screen, acts, orchestrator } = setup();
+		orchestrator.plannerText(JSON.stringify(SCHEMA));
 		orchestrator.pushFrame(new Uint8Array([1]));
-		sense.decide("action", "compose", 100);
-		sense.decide("state", "dom", 100);
+		screen.decide("action", "compose", 100);
+		screen.decide("state", "dom", 100);
 		expect(acts).toHaveLength(0);
-		let stepped = reported();
-		sense.decide("state", "dom", 140);
+		screen.decide("state", "dom", 140);
 		expect(acts).toEqual([{ kind: "click", target: { css: "#compose" } }]);
-		await stepped;
-		sense.decide("state", "dom", 180);
+		await settle();
+		screen.decide("state", "dom", 180);
 		expect(acts).toHaveLength(1);
 		orchestrator.pushFrame(new Uint8Array([2]));
-		sense.decide("action", "to", 220);
-		stepped = reported();
-		sense.decide("state", "keys", 220, 0.9);
-		await stepped;
+		screen.decide("action", "to", 220);
+		screen.decide("state", "keys", 220, 0.9);
+		await settle();
 		expect(acts[1]).toEqual({ kind: "type", text: "jordan@example.com" });
 	});
 
 	it("ends only when state=done and the done predicate holds", () => {
-		const { sense, ends, orchestrator } = setup();
+		const { screen, ends, orchestrator } = setup();
+		orchestrator.plannerText(JSON.stringify(SCHEMA));
 		orchestrator.pushFrame(new Uint8Array([1]));
-		sense.decide("done", "false", 100);
-		sense.decide("state", "done", 100, 0.95);
+		screen.decide("done", "false", 100);
+		screen.decide("state", "done", 100, 0.95);
 		expect(ends).toHaveLength(0);
-		sense.decide("done", "true", 140);
-		sense.decide("state", "done", 140, 0.95);
+		screen.decide("done", "true", 140);
+		screen.decide("state", "done", 140, 0.95);
 		expect(ends).toEqual(["done"]);
 	});
 
-	it("hands back to the voice agent itself when the screen does not change after a step", async () => {
-		const { sense, voice, acts, orchestrator } = setup();
-		const stepped = sense.next(e => JSON.stringify(e).includes("Steps so far"));
+	it("wakes the planner with the frame when the screen does not change after a step, and runs nothing until its next plan", async () => {
+		const { screen, told, acts, orchestrator } = setup();
+		orchestrator.plannerText(JSON.stringify(SCHEMA));
 		orchestrator.pushFrame(new Uint8Array([1]));
-		sense.decide("action", "compose", 100);
-		sense.decide("state", "dom", 100, 0.9);
-		await stepped;
+		screen.decide("action", "compose", 100);
+		screen.decide("state", "dom", 100, 0.9);
+		await settle();
 		expect(acts).toHaveLength(1);
 		orchestrator.pushFrame(new Uint8Array([1]));
-		expect(voice.of("conversation.item.create")).toHaveLength(0);
+		expect(told).toHaveLength(0);
 		orchestrator.pushFrame(new Uint8Array([1]));
-		const woken = voice.of("conversation.item.create").map(e => JSON.stringify(e));
-		expect(woken.some(e => e.includes("the screen did not change after the last action, 2 frames in a row"))).toBe(true);
-		// Woken, the loop waits for the new plan: Sense's waves run nothing meanwhile.
-		sense.decide("state", "dom", 200, 0.9);
+		expect(told.at(-1)?.text).toContain("the screen did not change after the last action, 2 frames in a row");
+		expect(told.at(-1)?.jpeg).toEqual(new Uint8Array([1]));
+		screen.decide("state", "dom", 200, 0.9);
 		expect(acts).toHaveLength(1);
 	});
 
-	it("wakes the voice agent with the picked reason and takes its new schema", () => {
-		const { sense, voice, orchestrator } = setup();
-		orchestrator.pushFrame(new Uint8Array([7]));
-		sense.decide("reason", "stuck", 100);
-		sense.decide("state", "voice_agent", 100, 0.9);
-		const woken = voice.of("conversation.item.create").map(e => JSON.stringify(e));
-		expect(woken.some(e => e.includes("the click did nothing"))).toBe(true);
-		expect(woken.some(e => e.includes("input_image"))).toBe(true);
+	it("reads plans from the planner's streamed reply text and sends a refused one back with why", () => {
+		const { screen, told, orchestrator } = setup();
+		orchestrator.plannerText(`Sure. ${JSON.stringify({ ...SCHEMA, actions: {} })}`);
+		expect(screen.of("session.update")).toHaveLength(0);
+		expect(told.at(-1)?.text).toContain("at least one action");
 
-		const asked = sense.of("session.update").length;
-		voice.receive({ type: "response.function_call_arguments.done", name: "set_sense_schema", call_id: "c1", arguments: JSON.stringify({ ...SCHEMA, actions: {} }) });
-		expect(sense.of("session.update")).toHaveLength(asked);
-		expect(JSON.stringify(voice.sent.at(-1))).toContain("at least one action");
+		const dexter = { ...SCHEMA, actions: { draw: { describe: "draw the box", dexter: "drag a rectangle" } } };
+		orchestrator.plannerText(JSON.stringify(dexter));
+		expect(told.at(-1)?.text).toContain("no Dexter");
 
-		const next = { ...SCHEMA, subgoal: "send it", actions: { send: { describe: "click Send", act: { kind: "click", target: { css: "#send" } } } } };
-		voice.receive({ type: "response.function_call_arguments.done", name: "set_sense_schema", call_id: "c2", arguments: JSON.stringify(next) });
-		const update = sense.of("session.update").at(-1) as { session: { instructions: string } };
-		expect(JSON.parse(update.session.instructions).questions.action.criteria).toEqual({ send: "click Send", [WAIT]: "no listed action fits this screen" });
+		const next = { ...SCHEMA, subgoal: "send it", actions: { send: { describe: "click Send {now}", act: { kind: "click", target: { css: "#send" } } } } };
+		const text = JSON.stringify(next);
+		orchestrator.plannerText(text.slice(0, 40));
+		orchestrator.plannerText(text.slice(40));
+		const update = screen.of("session.update").at(-1) as { session: { instructions: string } };
+		expect(JSON.parse(update.session.instructions).questions.action.criteria).toEqual({ send: "click Send {now}", [WAIT]: "no listed action fits this screen" });
+	});
+});
+
+describe("jsonObjects", () => {
+	it("finds whole objects around prose and keeps an unfinished one", () => {
+		expect(jsonObjects('a {"x": "}"} b {"y": {"z": 1}} c {"w"')).toEqual({ objects: [{ x: "}" }, { y: { z: 1 } }], rest: '{"w"' });
 	});
 });

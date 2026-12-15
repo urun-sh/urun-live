@@ -20,7 +20,7 @@
  */
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { framePath, parseAct } from "./act";
+import { type Act, framePath, parseAct } from "./act";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
@@ -34,6 +34,7 @@ import { liveWebSocketUrl, type UrunCredentials } from "./config";
 import { LiveConnection } from "./connection";
 import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
 import { parseOverlay } from "./overlay";
+import { dial, Orchestrator, type Wire } from "./orchestrator";
 import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
 import { ScreenRoom } from "./screen-room";
@@ -66,6 +67,20 @@ export const CAMERA_STILL_MS = 3_000;
 const BARGE_IN_MS = 1_000;
 /** A share the coding agent has not used for this long, while it is idle, turns off. */
 const SHARE_IDLE_MS = 60_000;
+/** ⚡ fast mode's Sense: the screen and the mic each get one session of it. */
+const SENSE_MODEL = "sense-latest:bf16";
+/** ⚡ fast mode's loop takes a still of the shown screen this often (5 fps). */
+const FRAME_MS = 200;
+/** The mic's PCM16 mono at 24 kHz. */
+const BYTES_PER_MS = 48;
+
+/** ⚡ fast mode's running loop: its orchestrator, its two Sense sessions, the mic's media clock and the frame timer. */
+interface FastLoop {
+	orchestrator: Orchestrator;
+	wires: Wire[];
+	micMs: number;
+	frames: ReturnType<typeof setInterval> | undefined;
+}
 
 export interface Message {
 	role?: string;
@@ -195,6 +210,8 @@ export class LiveController {
 	#actQueue: Promise<void> = Promise.resolve();
 	/** Stops the running act: the caller took the screen, or fast mode or the call ended. */
 	#acting: AbortController | undefined;
+	/** ⚡ fast mode's Sense-first loop (orchestrator.ts): Sense on the screen and on the mic, the session as its planner. */
+	#loop: FastLoop | undefined;
 
 	constructor(pi: ExtensionAPI) {
 		this.#pi = pi;
@@ -544,9 +561,10 @@ export class LiveController {
 		this.#requireConnection().send(userTextItem(text));
 	}
 
-	/** Sends one PCM16 mono 24 kHz chunk of user audio to the session. */
+	/** Sends one PCM16 mono 24 kHz chunk of user audio, as the mic does: to the session, or with fast mode's loop running, to Sense first. */
 	sendAudio(pcm: Uint8Array): void {
-		this.#requireConnection().send(inputAudioAppend(pcm));
+		this.#requireConnection();
+		this.#hear(pcm);
 	}
 
 	/** Streams an audio file to the session as if it were spoken, in real time, then trailing silence. */
@@ -637,6 +655,7 @@ export class LiveController {
 			case "session.output_transcript.delta":
 				this.#pushLine("urun", event.delta);
 				this.#bridge?.send({ type: "transcript", who: "bot", text: event.delta });
+				this.#loop?.orchestrator.plannerText(event.delta);
 				this.#lastBotSpeechAt = Date.now();
 				if (this.#director) this.#onBotSpeech(this.#director, event.delta);
 				break;
@@ -716,10 +735,21 @@ export class LiveController {
 				if (!connection || this.#micMuted) return;
 				// Without headphones, send silence while the assistant is audible so it does not hear itself.
 				const gated = !this.#headphones && this.#speaker.active;
-				connection.send(inputAudioAppend(gated ? new Uint8Array(pcm.length) : pcm));
+				this.#hear(gated ? new Uint8Array(pcm.length) : pcm);
 			},
 			error => this.#fail(error),
 		);
+	}
+
+	/** The caller's mic: to the session, or with fast mode's loop running, to Sense first (it hands the session what is its). */
+	#hear(pcm: Uint8Array): void {
+		const loop = this.#loop;
+		if (!loop) {
+			this.#connection?.send(inputAudioAppend(pcm));
+			return;
+		}
+		loop.orchestrator.pushMic(loop.micMs, pcm);
+		loop.micMs += pcm.length / BYTES_PER_MS;
 	}
 
 	/** Opens the bridge socket: its audio feeds the session (no echo gate; the browser cancels echo). */
@@ -731,7 +761,7 @@ export class LiveController {
 		};
 		return BridgeAudio.open(url, {
 			onAudio: pcm => {
-				if (!this.#micMuted) this.#connection?.send(inputAudioAppend(pcm));
+				if (!this.#micMuted) this.#hear(pcm);
 			},
 			onMute: muted => this.#guard(() => this.setMuted(muted)),
 			// The camera is on from its video-enable; frames alone do not turn it on (the page renders from state).
@@ -790,6 +820,7 @@ export class LiveController {
 		this.#agentPaused = false;
 		this.#acting?.abort();
 		this.#stopScreenRoom();
+		this.#stopLoop();
 		this.#screen?.stop();
 		this.#screen = undefined;
 		this.#share = { browser: false, computer: false };
@@ -1101,9 +1132,11 @@ export class LiveController {
 				const problem = avatarVideoProblem();
 				if (problem) this.#notify(`uRun Live fast mode: the session cannot see the screen: ${problem}`, "warning");
 				this.#startScreenRoom();
+				void this.#startLoop();
 			} else {
 				this.#acting?.abort();
 				this.#stopScreenRoom();
+				this.#stopLoop();
 			}
 			this.#armShareIdle();
 		}
@@ -1141,6 +1174,74 @@ export class LiveController {
 		this.#screenRoom = undefined;
 	}
 
+	/**
+	 * Starts fast mode's Sense-first loop: two Sense sessions (screen and mic apart), the shown screen
+	 * every FRAME_MS, the caller's mic, and the voice session as the planner (its reply text is read
+	 * for plans; it hears the mic only when Sense routes the user to it).
+	 */
+	async #startLoop(): Promise<void> {
+		const credentials = this.#credentials;
+		if (this.#loop || !credentials) return;
+		let wires: Wire[];
+		try {
+			wires = await Promise.all([dial(credentials.baseUrl, credentials.apiKey, SENSE_MODEL), dial(credentials.baseUrl, credentials.apiKey, SENSE_MODEL)]);
+		} catch (error) {
+			this.#notify(`uRun Live fast mode: Sense did not connect: ${error instanceof Error ? error.message : String(error)}`, "warning");
+			return;
+		}
+		// Fast mode went off, or the call ended, while Sense was dialing.
+		if (!this.#fast || !this.#connection || this.#loop) {
+			for (const wire of wires) void wire.close();
+			return;
+		}
+		const [screen, audio] = wires;
+		const orchestrator = new Orchestrator({
+			screen,
+			audio,
+			voice: {
+				hear: pcm => this.#connection?.send(inputAudioAppend(pcm)),
+				tell: (text, jpeg) => {
+					this.#connection?.send(userTextItem(text));
+					if (jpeg) this.#connection?.send(userImageItem("image/jpeg", Buffer.from(jpeg).toString("base64")));
+				},
+			},
+			act: async act => {
+				const started = Date.now();
+				return this.#runAct(act).then(
+					() => ({ ok: true, ms: Date.now() - started }),
+					(failure: unknown) => ({ ok: false, error: failure instanceof Error ? failure.message : String(failure), ms: Date.now() - started }),
+				);
+			},
+			onEnd: () => this.#notify("uRun Live fast mode: the task is done.", "info"),
+			log: line => this.#notify(line, "info"),
+		});
+		const loop: FastLoop = { orchestrator, wires, micMs: 0, frames: undefined };
+		let capturing = false;
+		loop.frames = setInterval(() => {
+			const shown = this.#screen?.on ? this.#screen : undefined;
+			if (!shown || capturing) return;
+			capturing = true;
+			void shown
+				.snapshot()
+				.then(jpeg => {
+					if (jpeg && this.#loop === loop) orchestrator.pushFrame(Buffer.from(jpeg, "base64"));
+				})
+				.catch(() => undefined)
+				.finally(() => {
+					capturing = false;
+				});
+		}, FRAME_MS);
+		this.#loop = loop;
+	}
+
+	#stopLoop(): void {
+		const loop = this.#loop;
+		this.#loop = undefined;
+		if (!loop) return;
+		clearInterval(loop.frames);
+		for (const wire of loop.wires) void wire.close();
+	}
+
 	/** A session function call: ⚡ fast mode's `act` and `overlay`. With fast mode off none is answered, as before it existed. */
 	#onFunctionCall(callId: string, name: string, args: Record<string, unknown>): void {
 		const connection = this.#connection;
@@ -1171,6 +1272,10 @@ export class LiveController {
 	async #act(args: Record<string, unknown>): Promise<void> {
 		const act = parseAct(args);
 		if (typeof act === "string") throw new Error(act);
+		await this.#runAct(act);
+	}
+
+	async #runAct(act: Act): Promise<void> {
 		if (this.#human) throw new Error("the user has control of the screen");
 		const screen = this.#screen?.on ? this.#screen : undefined;
 		if (!this.#fast || !screen) throw new Error(this.#fast ? "no screen is shared" : "fast mode is off");
