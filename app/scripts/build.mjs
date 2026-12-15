@@ -17,7 +17,8 @@ await build({
 	platform: "node",
 	format: "cjs",
 	target: "node22",
-	external: ["electron"],
+	// uiohook-napi is a native module: it ships in the app's node_modules with its prebuilt binaries.
+	external: ["electron", "uiohook-napi"],
 	logLevel: "warning",
 });
 fs.copyFileSync(path.join(root, "src", "bar.html"), path.join(dist, "bar.html"));
