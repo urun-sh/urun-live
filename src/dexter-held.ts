@@ -44,6 +44,12 @@ const WARMUP_MS = 120_000;
 const READY_MS = 30_000;
 const ANSWER_TIMEOUT_MS = 10_000;
 const GESTURE_TIMEOUT_MS = 20_000;
+/**
+ * Rows play at twice control_hz. On prod lax this, with each request sent a round trip early, cut the
+ * desk drag's step about a quarter and landed it 10 of 10 in each of two sessions; 4x gained under 40 ms
+ * more at twice the stills sent up.
+ */
+const SPEED = 2;
 /** Closes that end the hold: Dexter refused the client (4400) or its key (4401). */
 const FATAL_CLOSES = new Set([4400, 4401]);
 const JPEG_QUALITY = 80;
@@ -94,6 +100,8 @@ class Link {
 	/** When the hub session ran and its streams opened. */
 	readonly openedAt = Date.now();
 	config: ServerConfig | undefined;
+	/** The latest request round trip, ms: the ready view's, then each answer's. */
+	rttMs = 0;
 	/** Resolves with the close code and reason once the connection ends. */
 	readonly ended: Promise<{ code: number; reason: string }>;
 	actions: ((message: Actions) => void) | undefined;
@@ -216,7 +224,8 @@ export class HeldDexter {
 			await link.expect(["warmup_done"], WARMUP_MS);
 			const sent = performance.now();
 			await this.#view(link);
-			this.#options.log(`uRun Live: dexter session ${session.id} ready; a view round trip takes ${Math.round(performance.now() - sent)} ms.`);
+			link.rttMs = performance.now() - sent;
+			this.#options.log(`uRun Live: dexter session ${session.id} ready; a view round trip takes ${Math.round(link.rttMs)} ms.`);
 		} catch (error) {
 			await this.#retire(session);
 			throw error;
@@ -295,7 +304,10 @@ function pressesTwice(rows: Row[]): boolean {
 	return [2, 3].some(column => rows.filter((row, i) => row[column] >= 0.5 && !(i > 0 && rows[i - 1][column] >= 0.5)).length >= 2);
 }
 
-/** One step played: upstream's Play over StepPlayer, frame by frame at control_hz. */
+/**
+ * One step played: upstream's Play over StepPlayer, frame by frame at SPEED times control_hz. The next
+ * request goes up a round trip before the rows it follows run out, so its answer is there when they do.
+ */
 class Gesture {
 	#link: Link;
 	#config: ServerConfig;
@@ -351,19 +363,19 @@ class Gesture {
 				notReady = error;
 			});
 			session.send({ type: "instruction", session_id: this.#id, text: this.#instruction, frame_id: 0 });
-			const hz = this.#config.control_hz;
+			const rate = this.#config.control_hz * SPEED;
 			const t0 = performance.now();
 			this.#lastAnswer = Date.now();
 			for (let last = -1; ; ) {
 				if (signal.aborted) throw new Error("preempted by the user");
 				if (this.#link.closed) throw new Error("the dexter connection dropped");
 				if (notReady) throw notReady;
-				const frame = Math.floor(((performance.now() - t0) / 1000) * hz);
+				const frame = Math.floor(((performance.now() - t0) / 1000) * rate);
 				if (frame > last) {
 					last = frame;
-					if (await this.#frame(frame, (performance.now() - t0) / 1000, stills.newest() as Uint8Array)) break;
+					if (await this.#frame(frame, frame / this.#config.control_hz, stills.newest() as Uint8Array)) break;
 				}
-				await sleep(Math.max(0, t0 + ((last + 1) * 1000) / hz - performance.now()));
+				await sleep(Math.max(0, t0 + ((last + 1) * 1000) / rate - performance.now()));
 			}
 			this.#result.ms = Date.now() - this.#began;
 			return this.#result;
@@ -407,16 +419,19 @@ class Gesture {
 		const asked = this.#requestedAt.get(message.read_frame_id);
 		if (asked !== undefined) {
 			this.#requestedAt.delete(message.read_frame_id);
-			this.#result.rttMs.push(Math.round(performance.now() - asked));
+			this.#link.rttMs = performance.now() - asked;
+			this.#result.rttMs.push(Math.round(this.#link.rttMs));
 		}
 		this.#result.inferenceMs.push(message.inference_ms);
 		const start = Math.max(frame, ...this.#steps.map(step => step.start + step.rows.length));
 		const offset = message.first_frame_id - message.read_frame_id;
-		const next = pressesTwice(message.rows) ? start + message.rows.length : start + Math.max(1, message.rows.length - offset);
+		const twice = pressesTwice(message.rows);
+		const next = twice ? start + message.rows.length : start + Math.max(1, message.rows.length - offset);
 		const step: Step = { start, rows: message.rows, next, status: message.step_status };
 		this.#steps = [...this.#steps.filter(kept => kept.start + kept.rows.length > frame), step];
 		this.#awaiting = false;
-		this.#requestAfter = next;
+		// Rows that press twice play out before the next ask; otherwise it goes up a round trip early.
+		this.#requestAfter = twice ? next : next - Math.ceil((this.#link.rttMs / 1000) * this.#config.control_hz * SPEED);
 		if (!this.#ending && (step.status === "complete" || step.status === "impossible")) this.#ending = { how: step.status, frame: start + step.rows.length };
 	}
 
