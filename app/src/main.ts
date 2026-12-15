@@ -8,8 +8,9 @@
  * microphone and camera, nothing else.
  *
  * A global shortcut opens the "control computer" bar (bar.ts): what the caller types there goes to
- * the page as a `say` command (preload.ts), and from the page into the call as their chat. Another
- * mutes and unmutes the mic, and a held key (talk.ts) unmutes it while held: push to talk.
+ * the page as a `say` command (preload.ts), and from the page into the call as their chat. Others
+ * mute the mic, turn ⚡ on or off, stop the agent's turn and show or hide the window; a held key
+ * (talk.ts) unmutes the mic while held: push to talk.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -24,10 +25,18 @@ import { startTalkKey } from "./talk";
 const TITLE = "uRun Live";
 /** Permissions the call page may have: the mic and camera, and fullscreen for the shared screen. */
 const PAGE_PERMISSIONS: Record<string, true> = { media: true, fullscreen: true, "clipboard-sanitized-write": true };
-/** Opens the "control computer" bar from any app, unless settings.json names another. */
-const DEFAULT_BAR_SHORTCUT = "CommandOrControl+Shift+Space";
-/** Mutes and unmutes the mic from any app. Three modifiers, so it seldom takes over an app's own shortcut. */
-const DEFAULT_MIC_SHORTCUT = "CommandOrControl+Shift+Alt+M";
+/**
+ * The app's global shortcuts: each one's menu item, default (settings.json's `shortcuts.<name>`
+ * overrides it) and action. Past the bar's, three modifiers, so they seldom take over an app's own.
+ */
+const SHORTCUTS = {
+	bar: { label: "Control Computer…", fallback: "CommandOrControl+Shift+Space", run: () => bar?.toggle() },
+	mic: { label: "Mute or Unmute", fallback: "CommandOrControl+Shift+Alt+M", run: () => sendCommand({ type: "mic", action: "toggle" }) },
+	fast: { label: "Fast Mode On or Off", fallback: "CommandOrControl+Shift+Alt+F", run: () => sendCommand({ type: "fast" }) },
+	stop: { label: "Stop the Agent", fallback: "CommandOrControl+Shift+Alt+X", run: () => stopAgent() },
+	window: { label: "Show or Hide uRun Live", fallback: "CommandOrControl+Shift+Alt+U", run: () => toggleWindow() },
+} satisfies Record<string, { label: string; fallback: string; run: () => void }>;
+type ShortcutName = keyof typeof SHORTCUTS;
 /** Push to talk, held: freefall's key. On macOS, ⌃Space also switches input sources when that is on. */
 const DEFAULT_TALK_KEY = "Control+Space";
 /** How long the app waits for Accessibility to be allowed after asking, to start push to talk. */
@@ -44,7 +53,7 @@ interface Shortcut {
 	accelerator: string;
 	global: boolean;
 }
-let shortcuts: { bar: Shortcut; mic: Shortcut } | undefined;
+let shortcuts: Record<ShortcutName, Shortcut> | undefined;
 /** Push to talk: running with its key, off, waiting for Accessibility (macOS), or why it cannot run. */
 type Talk = { state: "on"; key: string; stop: () => void } | { state: "off" } | { state: "untrusted"; key: string } | { state: "failed"; problem: string };
 let talk: Talk = { state: "off" };
@@ -56,7 +65,7 @@ interface Settings {
 	 * Global shortcuts, as Electron accelerators (e.g. "Alt+Space"). `talk` is the key held to talk:
 	 * modifiers and Space, a letter, a digit or F1–F24; "" turns push to talk off.
 	 */
-	shortcuts?: { bar?: string; mic?: string; talk?: string };
+	shortcuts?: Partial<Record<ShortcutName | "talk", string>>;
 }
 
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
@@ -178,7 +187,14 @@ function createWindow(): BrowserWindow {
 		minWidth: 480,
 		minHeight: 360,
 		backgroundColor: "#0b0d12",
-		webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+		webPreferences: {
+			preload: path.join(__dirname, "preload.cjs"),
+			contextIsolation: true,
+			sandbox: true,
+			nodeIntegration: false,
+			// Hidden (Show or Hide), the page would otherwise have its timers throttled mid-call.
+			backgroundThrottling: false,
+		},
 	});
 	win.webContents.setWindowOpenHandler(({ url }) => {
 		openExternal(url);
@@ -197,6 +213,34 @@ function createWindow(): BrowserWindow {
 	return win;
 }
 
+function revealWindow(): void {
+	if (!window) return;
+	if (window.isMinimized()) window.restore();
+	window.show();
+	window.focus();
+}
+
+/** Brings the call window to the front, or hides it when it already is. The call goes on hidden. */
+function toggleWindow(): void {
+	if (window?.isVisible() && window.isFocused()) return window.hide();
+	// A global shortcut comes from another app: macOS brings this one forward only when asked to.
+	if (process.platform === "darwin") app.focus({ steal: true });
+	revealWindow();
+}
+
+/** Stops the coding agent's current turn in the omp this app started; the call goes on. */
+function stopAgent(): void {
+	if (omp) {
+		omp.abort();
+		return;
+	}
+	void dialog.showMessageBox({
+		type: "info",
+		message: "Stop works with the omp uRun Live starts",
+		detail: "This window shows the page of an omp you started (or URUN_LIVE_PAGE_URL's): stop its agent there.",
+	});
+}
+
 function buildMenu(): void {
 	const changeFolder: MenuItemConstructorOptions = {
 		label: "Change Agent Folder…",
@@ -210,22 +254,19 @@ function buildMenu(): void {
 		},
 	};
 	// Each shows its global shortcut; it gets a working accelerator of its own only when that one is taken.
-	const controlComputer: MenuItemConstructorOptions = {
-		label: "Control Computer…",
-		accelerator: shortcuts?.bar.accelerator,
-		registerAccelerator: !shortcuts?.bar.global,
-		click: () => bar?.toggle(),
-	};
-	const mute: MenuItemConstructorOptions = {
-		label: "Mute or Unmute",
-		accelerator: shortcuts?.mic.accelerator,
-		registerAccelerator: !shortcuts?.mic.global,
-		click: () => sendCommand({ type: "mic", action: "toggle" }),
-	};
+	const item = (name: ShortcutName): MenuItemConstructorOptions => ({
+		label: SHORTCUTS[name].label,
+		accelerator: shortcuts?.[name].accelerator,
+		registerAccelerator: !shortcuts?.[name].global,
+		click: SHORTCUTS[name].run,
+	});
 	const template: MenuItemConstructorOptions[] = [
 		...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
 		{ label: "File", submenu: [changeFolder, { type: "separator" }, process.platform === "darwin" ? { role: "close" } : { role: "quit" }] },
-		{ label: "Call", submenu: [controlComputer, mute, talkMenuItem()] },
+		{
+			label: "Call",
+			submenu: [item("bar"), item("mic"), talkMenuItem(), item("fast"), item("stop"), { type: "separator" }, item("window")],
+		},
 		{ role: "editMenu" },
 		{ role: "viewMenu" },
 		{ role: "windowMenu" },
@@ -252,7 +293,8 @@ function talkMenuItem(): MenuItemConstructorOptions {
  * Registers a global shortcut: settings.json's, else the default. When neither is free (or settings
  * names no shortcut Electron knows), it is the default for the menu item alone.
  */
-function registerShortcut(name: "bar" | "mic", fallback: string, run: () => void): Shortcut {
+function registerShortcut(name: ShortcutName): Shortcut {
+	const { fallback, run } = SHORTCUTS[name];
 	for (const accelerator of new Set([readSettings().shortcuts?.[name] ?? fallback, fallback])) {
 		try {
 			if (globalShortcut.register(accelerator, run)) return { accelerator, global: true };
@@ -300,8 +342,11 @@ async function main(): Promise<void> {
 	await app.whenReady();
 	guardSession();
 	shortcuts = {
-		bar: registerShortcut("bar", DEFAULT_BAR_SHORTCUT, () => bar?.toggle()),
-		mic: registerShortcut("mic", DEFAULT_MIC_SHORTCUT, () => sendCommand({ type: "mic", action: "toggle" })),
+		bar: registerShortcut("bar"),
+		mic: registerShortcut("mic"),
+		fast: registerShortcut("fast"),
+		stop: registerShortcut("stop"),
+		window: registerShortcut("window"),
 	};
 	startTalk();
 	buildMenu();
@@ -320,11 +365,9 @@ async function main(): Promise<void> {
 if (!app.requestSingleInstanceLock()) {
 	app.quit();
 } else {
-	app.on("second-instance", () => {
-		if (!window) return;
-		if (window.isMinimized()) window.restore();
-		window.focus();
-	});
+	// Opening the app again (or its Dock icon) brings the window back, hidden or minimized.
+	app.on("second-instance", revealWindow);
+	app.on("activate", revealWindow);
 	app.on("will-quit", () => {
 		globalShortcut.unregisterAll();
 		if (talk.state === "on") talk.stop();
