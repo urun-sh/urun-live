@@ -1,7 +1,7 @@
 // DEXTER_E2E=1 bun test test/dexter-e2e.test.ts: ⚡ fast mode's held Dexter against the real `dexter` app on
 // prod lax (URUN_API_KEY, else the key in ~/.config/urun/credentials.json; a Chromium and ffmpeg). The hold
-// plays the desk drag REPS times on the call's own Chromium share, idles past the ~2.5 minutes a dexter
-// session lives, renewing it without a drop, plays once more, and terminates every session it opened.
+// plays the desk drag REPS times on the call's own Chromium share, idles 5 minutes on its one session (a
+// session without a present client was ended at ~2.5), plays once more, and terminates it.
 // Prints one JSON line of timings per step.
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
@@ -13,8 +13,8 @@ import { DEXTER_HUB_URL } from "../src/dexter";
 import { browserDexterScreen, HeldDexter } from "../src/dexter-held";
 import { findChromium, ScreenShare } from "../src/screen";
 
-const REPS = 5;
-const IDLE_MS = 200_000;
+const REPS = 10;
+const IDLE_MS = 300_000;
 const INSTRUCTION = 'Drag the "report.txt" icon onto the "Trash" icon at the bottom right';
 
 function apiKey(): string | undefined {
@@ -109,12 +109,14 @@ describe.skipIf(!process.env.DEXTER_E2E || !key || !chrome)("held Dexter on prod
 				await Bun.sleep(1000);
 			}
 			console.log(JSON.stringify({ idle_ms: Date.now() - idleFrom, sessions: [...sessions], log }));
-			// Renewed, never dropped: a ready session the whole time.
+			// One session, never dropped: ready the whole time.
 			expect(sessions.has(undefined)).toBe(false);
-			expect(sessions.size).toBeGreaterThan(1);
+			expect(sessions.size).toBe(1);
 			wins.push(await play("after-idle"));
 			sessions.add(dexter.sessionId);
-			expect(log).toEqual([]);
+			expect(sessions.size).toBe(1);
+			expect(log).toHaveLength(1);
+			expect(log[0]).toMatch(/ready; a view round trip takes \d+ ms/);
 
 			await dexter.close();
 			for (const id of sessions) {

@@ -5,15 +5,15 @@
  * The session opens when fast mode turns on, alongside Sense and the planner session, and gets ready
  * before any step needs it: config, a view of the whole VIEW-sized screen, and a warmup on a blank
  * still. While no step plays, a keepalive and the same view go up every KEEPALIVE_MS, so the
- * connection carries traffic both ways. Traffic does not keep a `dexter` hub session, though: on prod
- * lax each one stops answering about 2 minutes after it starts running and is ended at about 2.5,
- * idle or not. So the hold renews it: RENEW_MS after a session runs, the next one opens beside it and
- * takes over once ready and no step plays on the old one, which is then terminated. A dropped
- * connection opens a new session, and a failed open retries with backoff. close() (fast mode off,
- * the call over) terminates every session of the hold, and nothing reopens after it.
+ * connection carries traffic both ways. The one session is held for the whole call; once ready, the
+ * round trip of a view is logged with its id, a measure of the path to the GameServer it landed on.
+ * A dropped connection is a fault: it is logged and a new session opens, and a failed open retries
+ * with backoff. close() (fast mode off, the call over) terminates the session, and nothing reopens
+ * after it.
  *
  * A step is upstream's pointer play (vla_client 959f53a `Play` and `StepPlayer`, EndRule.RELEASE).
- * First `session_begin` and the instruction go up. Then at control_hz the newest still and the
+ * `session_begin`, the instruction and the first obs go up together: Dexter handles a connection's
+ * messages in order, so they need not wait for session_ready. Then at control_hz the newest still and the
  * pointer's state go up as obs, asking for rows every request_stride frames. The rows Dexter answers
  * play frame by frame, and a button is held while its value passes button_threshold. The gesture
  * ends when a held button is released, or when rows marked `complete` have played. Rows marked
@@ -35,8 +35,6 @@ import { X11Input } from "./x11-input";
 export const VIEW = { w: 1280, h: 720 } as const;
 const VIEW_RECT: Rect = { x: 0, y: 0, w: VIEW.w, h: VIEW.h };
 export const KEEPALIVE_MS = 20_000;
-/** A session's age, from running, at which the hold opens its replacement: well before Dexter stops answering. */
-export const RENEW_MS = 90_000;
 const RETRY_MS = 2_000;
 const MAX_RETRY_MS = 30_000;
 const REPLY_MS = 10_000;
@@ -88,7 +86,6 @@ export interface HeldDexterOptions {
 	/** Opens one connection; {@link DexterSession.open} unless a test stands in. */
 	open?: (options: DexterOptions) => Promise<DexterLink>;
 	keepaliveMs?: number;
-	renewMs?: number;
 }
 
 /** One ready connection: replies routed to whoever waits for them, `actions` to the playing step. */
@@ -148,11 +145,9 @@ export class HeldDexter {
 	#stop = new AbortController();
 	/** The held connection, once ready: steps play on it. */
 	#link: Link | undefined;
-	/** Every connection opened and not closed yet: the held one, its replacement, the one it replaced. */
+	/** Every connection opened and not closed yet: the held one, or one still opening. */
 	#sessions = new Set<DexterLink>();
 	#playing = false;
-	/** The connection the playing step has. */
-	#playingOn: Link | undefined;
 	#keepalive: ReturnType<typeof setInterval>;
 	#loop: Promise<void>;
 
@@ -177,9 +172,8 @@ export class HeldDexter {
 		this.#link = undefined;
 	}
 
-	/** Opens, holds, renews and reopens the connection until close(). */
+	/** Opens and holds the connection, and reopens it if it drops, until close(). */
 	async #hold(): Promise<void> {
-		const renewMs = this.#options.renewMs ?? RENEW_MS;
 		let wait = RETRY_MS;
 		while (!this.#closed) {
 			let link: Link;
@@ -193,22 +187,15 @@ export class HeldDexter {
 				continue;
 			}
 			wait = RETRY_MS;
-			// A renewal takes over once no step plays on the connection it replaces, which is then terminated.
-			const old = this.#link;
-			while (old && !old.closed && this.#playingOn === old && !this.#closed) await sleep(50);
-			if (this.#closed) return;
 			this.#link = link;
-			if (old) void this.#retire(old.session);
-			const renew = sleep(Math.max(0, renewMs - (Date.now() - link.openedAt)), "renew" as const, { signal: this.#stop.signal }).catch(() => "closed" as const);
-			const end = await Promise.race([link.ended, renew]);
-			if (end === "renew") continue;
+			const end = await link.ended;
 			if (this.#link === link) this.#link = undefined;
-			if (this.#closed || end === "closed") return;
+			if (this.#closed) return;
 			if (FATAL_CLOSES.has(end.code)) {
 				this.#options.log(`uRun Live: Dexter refused this client (${end.code} ${end.reason}); dexter steps fail until fast mode turns on again.`);
 				return;
 			}
-			this.#options.log(`uRun Live: the dexter session dropped (${end.code} ${end.reason}); reopening.`);
+			this.#options.log(`uRun Live: the dexter session ${link.session.id} dropped after ${Math.round((Date.now() - link.openedAt) / 1000)} s (${end.code} ${end.reason}); reopening.`);
 		}
 	}
 
@@ -227,6 +214,9 @@ export class HeldDexter {
 			await this.#view(link);
 			session.send({ type: "warmup", frame: blankJpeg(VIEW.w, VIEW.h) });
 			await link.expect(["warmup_done"], WARMUP_MS);
+			const sent = performance.now();
+			await this.#view(link);
+			this.#options.log(`uRun Live: dexter session ${session.id} ready; a view round trip takes ${Math.round(performance.now() - sent)} ms.`);
 		} catch (error) {
 			await this.#retire(session);
 			throw error;
@@ -284,11 +274,9 @@ export class HeldDexter {
 		this.#playing = true;
 		try {
 			const link = await this.#ready(signal);
-			this.#playingOn = link;
 			return await new Gesture(link, screen, instruction).run(signal);
 		} finally {
 			this.#playing = false;
-			this.#playingOn = undefined;
 			screen.close();
 		}
 	}
@@ -357,8 +345,11 @@ class Gesture {
 			};
 			this.#began = Date.now();
 			session.send({ type: "session_begin", session_id: this.#id });
-			await this.#link.expect(["session_ready"], REPLY_MS);
 			began = true;
+			let notReady: Error | undefined;
+			this.#link.expect(["session_ready"], REPLY_MS).catch((error: Error) => {
+				notReady = error;
+			});
 			session.send({ type: "instruction", session_id: this.#id, text: this.#instruction, frame_id: 0 });
 			const hz = this.#config.control_hz;
 			const t0 = performance.now();
@@ -366,6 +357,7 @@ class Gesture {
 			for (let last = -1; ; ) {
 				if (signal.aborted) throw new Error("preempted by the user");
 				if (this.#link.closed) throw new Error("the dexter connection dropped");
+				if (notReady) throw notReady;
 				const frame = Math.floor(((performance.now() - t0) / 1000) * hz);
 				if (frame > last) {
 					last = frame;

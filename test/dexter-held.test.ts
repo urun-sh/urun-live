@@ -115,18 +115,19 @@ describe("HeldDexter", () => {
 		const held = new HeldDexter({ apiKey: "key-1", log: line => log.push(line), open: hub.open, keepaliveMs: 20 });
 		await until(() => held.sessionId === "hub-1");
 		const [first] = hub.links;
-		expect(first.types()).toEqual(["config", "view", "warmup"]);
+		expect(first.types()).toEqual(["config", "view", "warmup", "view"]);
 		const warmup = first.sent[2] as Extract<ClientMessage, { type: "warmup" }>;
 		expect(warmup.frame).toEqual(blankJpeg(VIEW.w, VIEW.h));
 
 		// Idle: a keepalive and a view, whose view_set keeps the down stream busy, every keepaliveMs.
 		await until(() => first.types().filter(type => type === "keepalive").length >= 2);
-		expect(first.types().slice(3, 5)).toEqual(["keepalive", "view"]);
+		expect(first.types().slice(4, 6)).toEqual(["keepalive", "view"]);
 
 		first.drop(1011, "the worker restarted");
 		await until(() => held.sessionId === "hub-2");
 		expect(hub.links[1].types().slice(0, 3)).toEqual(["config", "view", "warmup"]);
-		expect(log.join("\n")).toContain("dropped (1011 the worker restarted); reopening");
+		expect(log[0]).toMatch(/^uRun Live: dexter session hub-1 ready; a view round trip takes \d+ ms\.$/);
+		expect(log.join("\n")).toContain("the dexter session hub-1 dropped after 0 s (1011 the worker restarted); reopening");
 
 		await held.close();
 		expect(hub.links[1].closes).toBe(1);
@@ -154,27 +155,26 @@ describe("HeldDexter", () => {
 		const held = new HeldDexter({ apiKey: "key-1", log: line => log.push(line), open: hub.open });
 		await until(() => held.sessionId === "hub-1");
 		hub.links[0].drop(4401, "key refused");
-		await until(() => log.length === 1);
+		await until(() => log.length === 2);
 		await held.close();
 		expect(hub.links).toHaveLength(1);
-		expect(log[0]).toContain("refused this client (4401 key refused)");
+		expect(log[1]).toContain("refused this client (4401 key refused)");
 	});
 
-	it("renews the session before Dexter ends it, after the step playing on the old one", async () => {
+	it("holds one session through a step and after it", async () => {
 		const hub = fakeHub();
-		const held = new HeldDexter({ apiKey: "key-1", log: () => {}, open: hub.open, renewMs: 40 });
+		const log: string[] = [];
+		const held = new HeldDexter({ apiKey: "key-1", log: line => log.push(line), open: hub.open, keepaliveMs: 20 });
 		await until(() => held.sessionId === "hub-1");
 		const { screen } = fakeScreen();
-		// The drag outlasts renewMs: its replacement is ready meanwhile and waits for it.
 		const result = await held.play('Drag the "report.txt" icon onto the "Trash" icon', screen, new AbortController().signal);
 		expect(result.how).toBe("released");
-		expect(hub.links[0].types().at(-1)).toBe("session_end");
-		await until(() => hub.links[0].closes === 1);
-		expect(held.sessionId).not.toBe("hub-1");
-		expect(hub.links[1].types().slice(0, 3)).toEqual(["config", "view", "warmup"]);
+		await until(() => hub.links[0].types().filter(type => type === "keepalive").length >= 2);
+		expect(held.sessionId).toBe("hub-1");
+		expect(hub.links).toHaveLength(1);
+		expect(log).toHaveLength(1);
 		await held.close();
-		expect(held.sessionId).toBeUndefined();
-		expect(hub.links.every(link => link.closes === 1)).toBe(true);
+		expect(hub.links[0].closes).toBe(1);
 	});
 
 	it("plays a drag's rows frame by frame and ends at the release, where the press last moved", async () => {
