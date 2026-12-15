@@ -63,20 +63,40 @@ child.stderr.on("data", chunk => (output += chunk));
 let exited;
 child.on("exit", (code, signal) => (exited = { code, signal }));
 
-/** Evaluates `expression` in the window's page, over CDP. */
+/** Evaluates `expression` in a window's page over CDP, awaiting it when it is a promise. */
 async function evaluate(target, expression) {
 	const socket = new WebSocket(target.webSocketDebuggerUrl);
 	await new Promise((resolve, reject) => {
 		socket.onopen = resolve;
 		socket.onerror = reject;
 	});
-	socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
+	socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
 	const reply = await new Promise(resolve => (socket.onmessage = event => resolve(JSON.parse(event.data))));
 	socket.close();
 	return reply.result?.result?.value;
 }
 
+/**
+ * The "control computer" bar: text submitted in its window reaches the call page as the caller's
+ * chat. Here no call is up, so the page lists it as not sent; the chat panel shows it either way.
+ */
+async function barReachesPage(targets, page) {
+	const bar = targets.find(target => target.type === "page" && target.url.endsWith("/bar.html"));
+	if (!bar) return "no bar window";
+	const text = "smoke: hello from the bar";
+	const problem = await evaluate(bar, `window.urunBar.submit(${JSON.stringify(text)})`);
+	if (problem !== null) return `the bar refused: ${JSON.stringify(problem)}`;
+	const open = "document.querySelector('.oc-chat-list') || document.querySelector('.oc-chatbtn, .oc-ended .oc-take-control')?.click()";
+	for (let tries = 0; tries < 20; tries++) {
+		await evaluate(page, open);
+		if ((await evaluate(page, "document.querySelector('.oc-chat-list')?.textContent ?? ''")).includes(text)) return null;
+		await sleep(250);
+	}
+	return "the bar's text never showed in the page's chat";
+}
+
 let verdict;
+let barProblem;
 const deadline = Date.now() + timeoutMs;
 while (Date.now() < deadline && !exited && !verdict) {
 	await sleep(500);
@@ -90,7 +110,10 @@ while (Date.now() < deadline && !exited && !verdict) {
 	const page = targets.find(target => target.type === "page" && /^http:\/\/127\.0\.0\.1:\d+\/call$/.test(target.url));
 	if (!page) continue;
 	const rendered = await evaluate(page, "document.querySelector('#call')?.childElementCount ?? 0").catch(() => 0);
-	if (rendered > 0) verdict = { url: page.url, title: await evaluate(page, "document.title") };
+	if (rendered > 0) {
+		verdict = { url: page.url, title: await evaluate(page, "document.title") };
+		barProblem = await barReachesPage(targets, page);
+	}
 }
 
 child.kill();
@@ -106,11 +129,11 @@ const finish = code => {
 	process.exitCode = code;
 	setTimeout(() => process.exit(code), 10_000).unref();
 };
-if (!verdict) {
+if (!verdict || barProblem) {
 	console.error(output.slice(-4000));
-	console.error(exited ? `app exited early: ${JSON.stringify(exited)}` : `the call page did not render within ${timeoutMs} ms`);
+	console.error(barProblem ?? (exited ? `app exited early: ${JSON.stringify(exited)}` : `the call page did not render within ${timeoutMs} ms`));
 	finish(1);
 } else {
-	console.log(`smoke ok: the window shows ${verdict.url} ("${verdict.title}"), rendered${withOmp ? ", served by the omp the app started" : ""}`);
+	console.log(`smoke ok: the window shows ${verdict.url} ("${verdict.title}"), rendered${withOmp ? ", served by the omp the app started" : ""}; the bar's text reached its chat`);
 	finish(0);
 }

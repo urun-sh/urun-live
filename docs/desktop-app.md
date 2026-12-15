@@ -14,6 +14,14 @@ omp itself is not bundled. The app looks for it on the login shell's PATH, becau
 
 The window shows only the page's origin. Other links open in your browser. The page gets the microphone, the camera, fullscreen and clipboard writes, and no other permission.
 
+## Control computer bar
+
+⌘⇧Space (Ctrl+Shift+Space on Windows and Linux) opens a floating text bar from any app, as does Call > Control Computer…. Enter sends what you typed into the call as if you had said it: to the voice agent, or to the planner in ⚡ fast mode. This is the same path as `/urun-live say`. The bar hides on Esc or when it loses focus. If the call is not live, it says why instead.
+
+The path: the bar window → the main process → the call page's preload (`window.urunDesktop.onCommand`) → `CallRoom`'s chat → the host's `{type:"chat"}` frame → `controller.say` in `src/page-host.ts`. The page echoes the text in its in-call messages, marked sent or not.
+
+To use another shortcut, set `shortcuts.bar` to an [Electron accelerator](https://www.electronjs.org/docs/latest/api/accelerator) in `settings.json` in the app's user data folder (on macOS, `~/Library/Application Support/uRun Live/`). If the shortcut is taken, the app falls back to the default. If both are taken, only the menu item works.
+
 ## Build
 
 Builds and tests run in a uRun sandbox or in CI, not on shared machines.
