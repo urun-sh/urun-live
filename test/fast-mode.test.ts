@@ -179,15 +179,9 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		const start = session.frames.filter(frame => frame.type === "session.start")[starts];
 		expect(start?.session).toMatchObject({ model: "s2s-fastmode", fast: { on: true }, turn_detection: { type: "pass_through" } });
 		expect((start?.session as Frame).instructions).toStartWith("OUTPUT CONTRACT.");
-		// Sense's front door opened first: who the caller's words are for, and the live voice agent's turn questions.
+		// Sense's front door opened first: who the caller's words are for, and whether someone is speaking.
 		const update = await sense.next(frame => frame.type === "session.update");
-		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual([
-			"route",
-			"eou_prob",
-			"user_speaking",
-			"mid_sentence_pause",
-			"thought_complete",
-		]);
+		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual(["route", "user_speaking"]);
 	});
 
 	it("the caller's mic reaches Sense, and the planner only once Sense routes the turn to it, replayed from before it began", async () => {
@@ -204,10 +198,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		const wave = (t_ms: number): string =>
 			[
 				{ id: "route", choice: "voice_agent", confidence: 0.9 },
-				{ id: "eou_prob", choice: "false", confidence: 0.9, probabilities: { true: 0.1, false: 0.9 } },
 				{ id: "user_speaking", choice: "true", confidence: 0.9, probabilities: { true: 0.9, false: 0.1 } },
-				{ id: "mid_sentence_pause", choice: "false", confidence: 0.9, probabilities: { true: 0.1, false: 0.9 } },
-				{ id: "thought_complete", choice: "false", confidence: 0.9, probabilities: { true: 0.1, false: 0.9 } },
 			]
 				.map(line => `${JSON.stringify({ event: "sense.decision", ...line, t_ms })}\n`)
 				.join("");
@@ -307,15 +298,23 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		await page.next(frame => frame.type === "control" && frame.human === false, page.frames.length - 1);
 	}, 30_000);
 
-	it("fast off: the call moves back to the voice agent and calls go unanswered again", async () => {
-		const from = page.frames.length;
+	it("fast off and on again switch the s2s-fastmode session in place, and with fast off calls go unanswered", async () => {
 		const starts = session.frames.filter(frame => frame.type === "session.start").length;
-		pageSocket?.send(JSON.stringify({ type: "fast", on: false }));
-		expect(await page.next(frame => frame.type === "fast", from)).toEqual({ type: "fast", on: false });
-		const start = session.frames.filter(frame => frame.type === "session.start")[starts];
-		expect(start?.session).toMatchObject({ model: "voice-agent" });
-		expect(start?.session).not.toHaveProperty("fast");
-		expect(start?.session).not.toHaveProperty("turn_detection");
+		const toggle = async (on: boolean): Promise<Frame> => {
+			const from = page.frames.length;
+			const sent = session.frames.length;
+			pageSocket?.send(JSON.stringify({ type: "fast", on }));
+			expect(await page.next(frame => frame.type === "fast", from)).toEqual({ type: "fast", on });
+			return session.next(frame => frame.type === "session.update", sent);
+		};
+		const off = await toggle(false);
+		expect(off.session).toMatchObject({ fast: { on: false }, turn_detection: { type: "smart_turn" } });
+		expect(String((off.session as Frame).instructions)).not.toStartWith("OUTPUT CONTRACT.");
+		const on = await toggle(true);
+		expect(on.session).toMatchObject({ fast: { on: true }, turn_detection: { type: "pass_through" } });
+		expect(String((on.session as Frame).instructions)).toStartWith("OUTPUT CONTRACT.");
+		await toggle(false);
+		expect(session.frames.filter(frame => frame.type === "session.start")).toHaveLength(starts);
 		const before = session.frames.length;
 		sessionSocket?.send(JSON.stringify({ type: "response.function_call_arguments.done", call_id: "off_2", name: "act", arguments: "{}" }));
 		// As above: a call left unanswered shows only by waiting.

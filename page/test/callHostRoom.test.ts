@@ -145,7 +145,9 @@ class FakePeer {
 
 const grant = { url: "https://sfu.lax.example", token: "viewer-1", gen: 1, room: "voice-1" };
 const screenTrack = { kind: "video", muted: false, addEventListener() {} };
-const micTrack = { kind: "audio", enabled: true, stop() {} };
+/** The room gets its own copy of the mic: ⚡ fast mode and mute silence it there. */
+const roomMicTrack = { kind: "audio", enabled: true, stop() {} };
+const micTrack = { kind: "audio", enabled: true, stop() {}, clone: () => roomMicTrack };
 const voiceTrack = { kind: "audio", muted: false };
 let notices: CallNotice[];
 
@@ -178,6 +180,7 @@ beforeEach(() => {
   stills.length = 0;
   FakeAudio.all = [];
   FakePeer.all = [];
+  roomMicTrack.enabled = true;
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal("MediaStream", FakeMediaStream);
   vi.stubGlobal("Audio", FakeAudio);
@@ -250,11 +253,11 @@ describe("callHost session room: screen", () => {
 });
 
 describe("callHost session room: voice", () => {
-  it("publishes the mic into the room and plays the session's voice there once the bot answers", async () => {
+  it("publishes a copy of the mic into the room and plays the session's voice there once the bot answers", async () => {
     const socket = openCall();
     socket.receive({ type: "room", ...grant, expiresAt: 1 });
     await micStream;
-    expect(rooms[0].attached).toEqual([["audio", micTrack]]);
+    expect(rooms[0].attached).toEqual([["audio", roomMicTrack]]);
     await rooms[0].attachResult;
     expect(voiceFrames(socket)).toEqual([]);
 
@@ -297,6 +300,23 @@ describe("callHost session room: voice", () => {
 
     rooms[0].tracks.get("audio")?.(voiceTrack);
     expect(voiceFrames(socket)).toEqual([]);
+  });
+
+  it("silences the room's copy of the mic while ⚡ fast mode is on or the mic is muted", async () => {
+    const socket = openCall();
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await micStream;
+    socket.receive({ type: "fast", on: true });
+    expect(roomMicTrack.enabled).toBe(false);
+    socket.receive({ type: "fast", on: false });
+    expect(roomMicTrack.enabled).toBe(true);
+    call.mute(true);
+    expect(roomMicTrack.enabled).toBe(false);
+    socket.receive({ type: "fast", on: true });
+    call.mute(false);
+    expect(roomMicTrack.enabled).toBe(false);
+    socket.receive({ type: "fast", on: false });
+    expect(roomMicTrack.enabled).toBe(true);
   });
 });
 

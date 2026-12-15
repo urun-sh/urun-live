@@ -62,13 +62,13 @@ describe("callHost fast mode", () => {
   it("passes on the bot's marks and their clearing, and drops a mark it cannot place", () => {
     const { socket } = openCall();
     socket.receive({ type: "overlay", id: "o1", shape: "box", x: 10, y: 20, w: 300, h: 40, style: { color: "#0f0" } });
-    socket.receive({ type: "overlay", id: "o2", shape: "text", x: 5, y: 6, text: "Pay here" });
+    socket.receive({ type: "overlay", id: "o2", shape: "text", x: 5, y: 6, text: "Pay here", style: { size: 48 } });
     socket.receive({ type: "overlay", id: "o3", shape: "circle", y: 6 });
     socket.receive({ type: "overlay", id: "o4", shape: "star", x: 1, y: 1 });
     socket.receive({ type: "overlay", id: "o1", shape: "clear" });
     expect(notices.filter((notice) => notice.type === "overlay")).toEqual([
       { type: "overlay", id: "o1", overlay: { id: "o1", shape: "box", x: 10, y: 20, w: 300, h: 40, color: "#0f0" } },
-      { type: "overlay", id: "o2", overlay: { id: "o2", shape: "text", x: 5, y: 6, text: "Pay here" } },
+      { type: "overlay", id: "o2", overlay: { id: "o2", shape: "text", x: 5, y: 6, text: "Pay here", size: 48 } },
       { type: "overlay", id: "o1", overlay: null },
     ]);
   });

@@ -83,12 +83,14 @@ describe("CallRoom fast mode", () => {
       onNotice({ type: "fast", on: true });
       onNotice({ type: "overlay", id: "o1", overlay: { id: "o1", shape: "circle", x: 960, y: 540, w: 120, color: "#0f0" } });
       onNotice({ type: "overlay", id: "o2", overlay: { id: "o2", shape: "arrow", x: 100, y: 100, w: 200, h: 0 } });
-      onNotice({ type: "overlay", id: "o3", overlay: { id: "o3", shape: "text", x: 50, y: 60, text: "Pay here" } });
+      onNotice({ type: "overlay", id: "o3", overlay: { id: "o3", shape: "text", x: 50, y: 60, text: "Pay here", size: 48 } });
     });
     expect(marks()).toEqual(["circle", "g", "text"]);
     const circle = container.querySelector(".oc-overlays circle");
     expect([circle?.getAttribute("cx"), circle?.getAttribute("cy"), circle?.getAttribute("r")]).toEqual(["960", "540", "60"]);
-    expect(container.querySelector(".oc-overlays text")?.textContent).toBe("Pay here");
+    const text = container.querySelector<SVGTextElement>(".oc-overlays text");
+    expect(text?.textContent).toBe("Pay here");
+    expect(text?.style.fontSize).toBe("48px");
 
     await act(async () => onNotice({ type: "overlay", id: "o2", overlay: null }));
     expect(marks()).toEqual(["circle", "text"]);
