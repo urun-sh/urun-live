@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { type Act, runBrowserAct, runDesktopAct } from "./act";
 import { BrowserInputMapper, DesktopInput, type HumanInput } from "./human-input";
 
 export const SCREEN_WIDTH = 1920;
@@ -253,6 +254,8 @@ export class ScreenShare {
 	#order: string[] = [];
 	#active: { targetId: string; sessionId: string } | undefined;
 	#attaching: string | undefined;
+	/** Settles when the latest attach (to `#attaching`) is done. */
+	#attached: Promise<void> = Promise.resolve();
 	/** The call desktop's X display, while the desktop source is on. */
 	#display: string | undefined;
 	#shown: ScreenSource | undefined;
@@ -402,6 +405,26 @@ export class ScreenShare {
 		});
 	}
 
+	/** ⚡ fast mode's `act` on the shown source (act.ts); `signal` stops it between steps. */
+	async act(act: Act, signal: AbortSignal): Promise<void> {
+		if (this.#shown === "browser") {
+			// A tab being attached is the one about to show: the act waits for it.
+			if (this.#attaching) await this.#attached;
+			const cdp = this.#cdp;
+			const sessionId = this.#active?.sessionId;
+			if (!cdp || !sessionId) throw new Error("the shared browser has no tab open");
+			await runBrowserAct({ send: (method, params) => cdp.send(method, params, sessionId), viewport: this.#viewport }, act, signal);
+			return;
+		}
+		if (this.#shown !== "desktop" || !this.#display) throw new Error("no screen is shared");
+		const display = this.#display;
+		if (this.#desktopInput?.display !== display) {
+			this.#closeDesktopInput();
+			this.#desktopInput = { display, input: DesktopInput.connect(display) };
+		}
+		await runDesktopAct((await this.#desktopInput.input).x11, act, signal);
+	}
+
 	/** A still of the shown source as JPEG (base64), for the agent to see what the caller did. */
 	async snapshot(): Promise<string | undefined> {
 		if (this.#shown === "browser") {
@@ -517,7 +540,7 @@ export class ScreenShare {
 		if (this.#stopped) return;
 		const target = this.#cdp ? pickActive(this.#targets, this.#order) : undefined;
 		// The capture follows the browser's tab whichever source is shown, so a switch back has a frame.
-		if (target && this.#active?.targetId !== target.targetId && this.#attaching !== target.targetId) void this.#attach(target.targetId);
+		if (target && this.#active?.targetId !== target.targetId && this.#attaching !== target.targetId) this.#attached = this.#attach(target.targetId);
 		const shown = this.#shown;
 		if (!shown) {
 			this.#stopEncoder();
@@ -570,7 +593,9 @@ export class ScreenShare {
 	 *  a toolbar it never draws (143 px on Chromium 160), and omp's CDP attach leaves the viewport to the window. */
 	async #fitViewport(cdp: Cdp, targetId: string, sessionId: string): Promise<void> {
 		const { result } = (await cdp.send("Runtime.evaluate", { expression: "[outerWidth - innerWidth, outerHeight - innerHeight]", returnByValue: true }, sessionId)) as { result: { value: [number, number] } };
-		const [chromeWidth, chromeHeight] = result.value;
+		// A tab not yet shown reports an outer size of 0: sizing to that leaves a 0-wide window, whose
+		// page is hidden and holds CDP input for 5 s per event.
+		const [chromeWidth, chromeHeight] = result.value.map(size => Math.max(0, size));
 		const { windowId } = (await cdp.send("Browser.getWindowForTarget", { targetId })) as { windowId: number };
 		await cdp.send("Browser.setWindowBounds", { windowId, bounds: { width: SCREEN_WIDTH + chromeWidth, height: SCREEN_HEIGHT + chromeHeight } });
 	}

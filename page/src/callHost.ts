@@ -59,6 +59,11 @@
 // Screen shape: `{type: "aspect", width, height}` is the caller's screen shape as a ratio (the call's stage, or
 // the shape picked in the aspect menu), sent at every `ready` and again at every change: the bot sizes its shared
 // browser to it and asks its avatar's video for the matching orientation.
+//
+// ⚡ Fast mode: a bot that has it sends `{type: "fast", on}` after `ready` and after every change;
+// `{type: "fast", on}` from the page asks for it. While it is on, the voice session acts on the shared
+// screen itself, and `overlay {id, shape, x?, y?, w?, h?, text?, style?: {color?}}` draws on it: points
+// are pixels of the 1920x1080 screen frame, `shape: "clear"` removes `id`.
 
 import { type AvatarRoom, browserReceivesH264, joinAvatarRoom, roomGrantOf, sameLeg } from "./avatarRoom";
 import { cameraStills } from "./cameraStills";
@@ -118,6 +123,18 @@ export type BrowserTab = { id: string; title: string; url: string };
 
 export type AgentState = "idle" | "working" | "paused";
 
+/** A mark fast mode draws on the shared screen; points are pixels of its 1920x1080 frame. */
+export type ScreenOverlay = {
+  id: string;
+  shape: "circle" | "arrow" | "box" | "text";
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  text?: string;
+  color?: string;
+};
+
 export type CallNotice =
   | { type: "ready"; sessionId?: string }
   | { type: "status"; text: string }
@@ -155,6 +172,10 @@ export type CallNotice =
   | ({ type: "create-media" } & CreateMedia)
   /** The bot refused a Create edit or request (a stale version, a clip that is gone). */
   | { type: "create-refused"; reason: string }
+  /** ⚡ fast mode is on or off; a bot that never sends it has no fast mode. */
+  | { type: "fast"; on: boolean }
+  /** Fast mode draws `overlay` on the shared screen, or clears the mark `id` (`overlay` null). */
+  | { type: "overlay"; id: string; overlay: ScreenOverlay | null }
   /** The browser holds audio until a tap: call resumeAudio() from a click handler. */
   | { type: "audio-blocked" }
   | { type: "ended"; reason: string };
@@ -203,6 +224,8 @@ export type HostCall = {
   setAspect(width: number, height: number): void;
   /** Turn Create mode on or off; the bot answers with `create-timeline`. */
   setCreate(on: boolean): void;
+  /** Turn ⚡ fast mode on or off; the bot answers with `fast`. */
+  setFast(on: boolean): void;
   /** Ask for a ready clip's or export's mp4; it comes as `create-media`. */
   fetchCreateMedia(id: string): void;
   /** One edit of the workspace at `version`, the one the page shows. */
@@ -714,6 +737,23 @@ export function startCall(options: CallHostOptions): HostCall {
     if (typeof event.data === "string") onText(event.data);
   };
 
+  function onOverlay(frame: Record<string, unknown>) {
+    const { id, shape } = frame;
+    if (typeof id !== "string" || !id) return;
+    if (shape === "clear") return onNotice({ type: "overlay", id, overlay: null });
+    if (shape !== "circle" && shape !== "arrow" && shape !== "box" && shape !== "text") return;
+    const x = Number(frame.x);
+    const y = Number(frame.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const overlay: ScreenOverlay = { id, shape, x, y };
+    if (Number.isFinite(frame.w)) overlay.w = frame.w as number;
+    if (Number.isFinite(frame.h)) overlay.h = frame.h as number;
+    if (typeof frame.text === "string" && frame.text) overlay.text = frame.text;
+    const color = (frame.style as Record<string, unknown> | undefined)?.color;
+    if (typeof color === "string" && color) overlay.color = color;
+    return onNotice({ type: "overlay", id, overlay });
+  }
+
   /** One JSON frame, from the socket or the peer's captions channel. */
   function onText(data: string) {
     let frame: Record<string, unknown>;
@@ -870,6 +910,11 @@ export function startCall(options: CallHostOptions): HostCall {
       }
       case "create-refused":
         return onNotice({ type: "create-refused", reason: typeof frame.reason === "string" ? frame.reason : "" });
+      case "fast":
+        if (typeof frame.on !== "boolean") return;
+        return onNotice({ type: "fast", on: frame.on });
+      case "overlay":
+        return onOverlay(frame);
       default:
         return; // Unknown types are ignored (schema v2).
     }
@@ -932,6 +977,9 @@ export function startCall(options: CallHostOptions): HostCall {
     },
     setCreate(on: boolean) {
       send({ type: "create", on });
+    },
+    setFast(on: boolean) {
+      send({ type: "fast", on });
     },
     fetchCreateMedia(id: string) {
       send({ type: "create-play", id });

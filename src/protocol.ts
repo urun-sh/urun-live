@@ -12,6 +12,14 @@ export const LIVE_SESSIONS_PATH = "/v1/live/sessions";
 
 export type ContextChannel = "commentary" | "thinking" | "instructions";
 
+/** A token for one SFU room (`session.media`'s `sfu`): what the screen publisher joins with. */
+export interface RoomGrant {
+	url: string;
+	token: string;
+	gen: number;
+	room: string;
+}
+
 export type ServerEvent =
 	| { type: "session.queued"; position: number | null; depth: number | null; waitedMs: number }
 	| { type: "session.started"; sessionId: string }
@@ -20,6 +28,13 @@ export type ServerEvent =
 	| { type: "session.output_audio.delta"; audio: string }
 	/** Carries NO utterance: the request is whatever the user just said (see {@link TranscriptTracker}). */
 	| { type: "session.delegation.created"; id: string; target: string; offsetMs: number }
+	/**
+	 * The session's SFU room, right after `session.started` and again before a short-lived token
+	 * expires. `grant.token` is the dialer's own: it may publish into the room.
+	 */
+	| { type: "session.media"; grant: RoomGrant }
+	/** A function the session calls on this client (⚡ fast mode: `act`, `overlay`), answered with {@link functionCallOutput}. */
+	| { type: "session.function_call"; callId: string; name: string; arguments: Record<string, unknown> }
 	| { type: "session.usage.updated"; seconds: number }
 	| { type: "session.closed"; reason: string }
 	| { type: "error"; code: string; message: string; errorType: string }
@@ -77,6 +92,25 @@ export function parseServerEvent(raw: string): ServerEvent | undefined {
 				offsetMs: num(parsed.offset_ms),
 			};
 		}
+		case "session.media": {
+			const sfu = isRecord(parsed.sfu) ? parsed.sfu : {};
+			const { url, token, gen, room } = sfu;
+			if (typeof url !== "string" || !url || typeof token !== "string" || !token || typeof room !== "string" || !room) return undefined;
+			if (typeof gen !== "number" || !Number.isInteger(gen) || gen < 0) return undefined;
+			return { type: "session.media", grant: { url, token, gen, room } };
+		}
+		case "response.function_call_arguments.done": {
+			const callId = str(parsed.call_id);
+			const name = str(parsed.name);
+			if (!callId || !name) return undefined;
+			let args: unknown;
+			try {
+				args = JSON.parse(str(parsed.arguments) || "{}");
+			} catch {
+				args = undefined;
+			}
+			return { type: "session.function_call", callId, name, arguments: isRecord(args) ? args : {} };
+		}
 		case "session.usage.updated":
 			return { type: "session.usage.updated", seconds: isRecord(parsed.usage) ? num(parsed.usage.seconds) : 0 };
 		case "session.closed":
@@ -109,6 +143,8 @@ export interface SessionConfig {
 	voice?: string;
 	/** History the session starts with: the call so far when a voice pick restarts the session. */
 	input?: readonly MessageItem[];
+	/** ⚡ fast mode on from the start (`session.fast`); off sends nothing, as before fast mode existed. */
+	fast?: boolean;
 }
 
 export function transcriptItem(role: MessageItem["role"], text: string): MessageItem {
@@ -127,12 +163,28 @@ export function sessionStart(config: SessionConfig): string {
 			audio: { format: { type: "audio/pcm", rate: SAMPLE_RATE }, ...(output ? { output } : {}) },
 			delegation: { type: "client" },
 			...(config.input?.length ? { input: config.input } : {}),
+			...(config.fast ? { fast: { on: true } } : {}),
 		},
 	});
 }
 
 export function inputAudioAppend(pcm: Uint8Array): string {
 	return JSON.stringify({ type: "session.input_audio.append", audio: Buffer.from(pcm).toString("base64") });
+}
+
+/** ⚡ fast mode on or off mid-session. */
+export function fastUpdate(on: boolean): string {
+	return JSON.stringify({ type: "session.update", session: { fast: { on } } });
+}
+
+/** The answer to a `session.function_call`: `output` as the call's JSON result. */
+export function functionCallOutput(callId: string, output: object): string {
+	return JSON.stringify({ type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output: JSON.stringify(output) } });
+}
+
+/** The user's own mouse or keyboard took the screen at `at` (epoch ms): the session's action stopped. */
+export function userPreempt(at: number): string {
+	return JSON.stringify({ type: "session.user_preempt", at });
 }
 
 /** Typed text from the user, injected as a conversation item (no microphone needed). */

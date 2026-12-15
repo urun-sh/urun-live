@@ -1,0 +1,272 @@
+// bun test test/: ⚡ fast mode end to end. A stub voice session replays `act` and `overlay` calls
+// against the call's real headless Chromium (needs a Chromium: Playwright's, or URUN_LIVE_CHROMIUM,
+// and ffmpeg for the share's encoder), with a stub call page on the bridge.
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { Server, ServerWebSocket } from "bun";
+
+import { browserChordCommands, parseAct, stepsBetween } from "../src/act";
+import { LiveController } from "../src/controller";
+import { parseServerEvent, sessionStart } from "../src/protocol";
+import { findChromium } from "../src/screen";
+
+type Frame = Record<string, unknown>;
+
+/** Frames one side received, awaitable by shape. */
+class Inbox {
+	frames: Frame[] = [];
+	#waiters: { match: (frame: Frame) => boolean; resolve: (frame: Frame) => void }[] = [];
+
+	push(frame: Frame): void {
+		this.frames.push(frame);
+		for (const waiter of [...this.#waiters]) {
+			if (!waiter.match(frame)) continue;
+			this.#waiters.splice(this.#waiters.indexOf(waiter), 1);
+			waiter.resolve(frame);
+		}
+	}
+
+	/** The first frame from index `from` on that matches. */
+	next(match: (frame: Frame) => boolean, from = 0, timeoutMs = 20_000): Promise<Frame> {
+		const seen = this.frames.slice(from).find(match);
+		if (seen) return Promise.resolve(seen);
+		const { promise, resolve, reject } = Promise.withResolvers<Frame>();
+		const timer = setTimeout(() => reject(new Error(`no matching frame within ${timeoutMs} ms; got ${JSON.stringify(this.frames.slice(from).slice(-8))}`)), timeoutMs);
+		this.#waiters.push({ match, resolve: frame => (clearTimeout(timer), resolve(frame)) });
+		return promise;
+	}
+}
+
+const FIXTURE = `<!doctype html><title>fast fixture</title>
+<body style="margin:0;height:4000px">
+<button id="btn" style="position:absolute;left:100px;top:100px;width:200px;height:100px" onclick="window.clicks=(window.clicks||0)+1">B</button>
+<input id="field" style="position:absolute;left:100px;top:400px;width:400px;height:40px">
+<div id="far" style="position:absolute;left:100px;top:3000px;width:100px;height:50px" onclick="window.far=1">far</div>
+</body>`;
+
+const chrome = findChromium();
+
+describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromium", () => {
+	const session = new Inbox();
+	const page = new Inbox();
+	let sessionSocket: ServerWebSocket<unknown> | undefined;
+	let pageSocket: ServerWebSocket<unknown> | undefined;
+	let server: Server<unknown>;
+	let bridge: Server<unknown>;
+	const notices: string[] = [];
+	const controller = new LiveController({
+		events: { emit() {} },
+		sendUserMessage: async () => {},
+		sendMessage() {},
+	} as never);
+	let tab: { evaluate(expression: string): Promise<unknown> };
+	let callSeq = 0;
+
+	/** The stub session calls `name` on the client and resolves with its parsed output. */
+	async function call(name: string, args: Frame): Promise<Frame> {
+		const callId = `call_${++callSeq}`;
+		const from = session.frames.length;
+		sessionSocket?.send(JSON.stringify({ type: "response.function_call_arguments.done", call_id: callId, name, arguments: JSON.stringify(args) }));
+		const answer = await session.next(frame => (frame.item as Frame | undefined)?.call_id === callId, from);
+		return JSON.parse((answer.item as Frame).output as string);
+	}
+
+	beforeAll(async () => {
+		server = Bun.serve({
+			port: 0,
+			fetch(request, srv) {
+				if (new URL(request.url).pathname === "/fixture") return new Response(FIXTURE, { headers: { "content-type": "text/html" } });
+				return srv.upgrade(request) ? undefined : new Response("no", { status: 400 });
+			},
+			websocket: {
+				open(ws) {
+					sessionSocket = ws;
+				},
+				message(ws, message) {
+					const frame = JSON.parse(String(message)) as Frame;
+					session.push(frame);
+					if (frame.type === "session.start") ws.send(JSON.stringify({ type: "session.started", session: { id: "sess_stub" } }));
+				},
+			},
+		});
+		bridge = Bun.serve({
+			port: 0,
+			fetch: (request, srv) => (srv.upgrade(request) ? undefined : new Response("no", { status: 400 })),
+			websocket: {
+				open(ws) {
+					pageSocket = ws;
+				},
+				message(_ws, message) {
+					if (typeof message === "string") page.push(JSON.parse(message) as Frame);
+				},
+			},
+		});
+		const ctx = {
+			ui: { setStatus() {}, setWidget() {}, notify: (message: string) => notices.push(message) },
+			isIdle: () => true,
+		};
+		await controller.start(ctx as never, { apiKey: "stub", baseUrl: `http://127.0.0.1:${server.port}`, source: "env" }, { audio: false, bridge: { url: `ws://127.0.0.1:${bridge.port}` } });
+		const { cdpUrl } = await controller.setShare("browser", true);
+		const opened = (await (await fetch(`${cdpUrl}/json/new?http://127.0.0.1:${server.port}/fixture`, { method: "PUT" })).json()) as { webSocketDebuggerUrl: string };
+		await page.next(frame => frame.type === "screen" && String(frame.title).endsWith("/fixture"));
+		const socket = new WebSocket(opened.webSocketDebuggerUrl);
+		const open = Promise.withResolvers<void>();
+		socket.addEventListener("open", () => open.resolve());
+		await open.promise;
+		let id = 0;
+		tab = {
+			evaluate(expression) {
+				const ask = ++id;
+				const { promise, resolve } = Promise.withResolvers<unknown>();
+				const onMessage = (event: MessageEvent) => {
+					const reply = JSON.parse(String(event.data));
+					if (reply.id !== ask) return;
+					socket.removeEventListener("message", onMessage);
+					resolve(reply.result?.result?.value);
+				};
+				socket.addEventListener("message", onMessage);
+				socket.send(JSON.stringify({ id: ask, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
+				return promise;
+			},
+		};
+	}, 90_000);
+
+	afterAll(() => {
+		controller.stop();
+		server?.stop(true);
+		bridge?.stop(true);
+	});
+
+	it("off: session.start carries no fast field, the page hears fast off, and calls go unanswered", async () => {
+		const start = session.frames.find(frame => frame.type === "session.start");
+		expect(start?.session).not.toHaveProperty("fast");
+		expect(await page.next(frame => frame.type === "fast")).toEqual({ type: "fast", on: false });
+		const from = session.frames.length;
+		sessionSocket?.send(JSON.stringify({ type: "response.function_call_arguments.done", call_id: "off_1", name: "act", arguments: JSON.stringify({ kind: "click", x: 200, y: 150 }) }));
+		// Nothing answers a call with fast mode off, so only a real wait can show it stays unanswered.
+		await Bun.sleep(500);
+		expect(session.frames.slice(from)).toEqual([]);
+		expect(await tab.evaluate("window.clicks ?? 0")).toBe(0);
+	});
+
+	it("the ⚡ toggle turns fast mode on in the session and answers the page", async () => {
+		const from = page.frames.length;
+		pageSocket?.send(JSON.stringify({ type: "fast", on: true }));
+		expect(await page.next(frame => frame.type === "fast", from)).toEqual({ type: "fast", on: true });
+		expect(await session.next(frame => frame.type === "session.update")).toEqual({ type: "session.update", session: { fast: { on: true } } });
+	});
+
+	it("acts land on the shared tab: by point, by target, falling back to the point, typing and chords", async () => {
+		// Act points are pixels of the 1920x1080 frame, where the tab's page sits scaled to fit and centred.
+		const [width, height] = (await tab.evaluate("[innerWidth, innerHeight]")) as [number, number];
+		const scale = Math.min(1920 / width, 1080 / height);
+		const button = { x: (1920 - width * scale) / 2 + 200 * scale, y: (1080 - height * scale) / 2 + 150 * scale };
+		const clickFrom = page.frames.length;
+		const click = await call("act", { kind: "click", ...button });
+		expect(click).toMatchObject({ ok: true });
+		expect(typeof click.ms).toBe("number");
+		expect(await tab.evaluate("window.clicks")).toBe(1);
+		expect(await page.next(frame => frame.type === "pointer", clickFrom)).toEqual({ type: "pointer", x: button.x / 1920, y: button.y / 1080, click: true });
+
+		expect(await call("act", { kind: "click", ...button, target: { css: "#missing" } })).toMatchObject({ ok: true });
+		expect(await tab.evaluate("window.clicks")).toBe(2);
+
+		expect(await call("act", { kind: "type", text: "hello", target: { css: "#field" } })).toMatchObject({ ok: true });
+		expect(await tab.evaluate("document.querySelector('#field').value")).toBe("hello");
+		expect(await call("act", { kind: "key", keys: ["Control+a"] })).toMatchObject({ ok: true });
+		expect(await call("act", { kind: "type", text: "X" })).toMatchObject({ ok: true });
+		expect(await tab.evaluate("document.querySelector('#field').value")).toBe("X");
+
+		expect(await call("act", { kind: "click", target: { css: "#far" } })).toMatchObject({ ok: true });
+		expect(await tab.evaluate("window.far")).toBe(1);
+
+		expect(await call("act", { kind: "fly" })).toMatchObject({ ok: false, error: 'unknown act kind "fly"' });
+	}, 60_000);
+
+	it("overlays go to the page", async () => {
+		const from = page.frames.length;
+		expect(await call("overlay", { id: "o1", shape: "circle", x: 960, y: 540, w: 120, style: { color: "#0f0" } })).toEqual({ ok: true });
+		expect(await page.next(frame => frame.type === "overlay", from)).toEqual({ type: "overlay", id: "o1", shape: "circle", x: 960, y: 540, w: 120, style: { color: "#0f0" } });
+		expect(await call("overlay", { id: "o1", shape: "box" })).toEqual({ ok: false, error: "box needs x, y" });
+	});
+
+	it("the caller taking control stops the running act and tells the session", async () => {
+		// A long drag: hundreds of pointer steps, still running when the caller takes control.
+		const path = Array.from({ length: 200 }, (_, i) => [i % 2 ? 1800 : 100, 100 + (i % 10) * 90]);
+		const from = page.frames.length;
+		const answer = call("act", { kind: "drag", path });
+		// The page's cursor moves as the act starts.
+		await page.next(frame => frame.type === "pointer" && frame.x === 100 / 1920, from);
+		pageSocket?.send(JSON.stringify({ type: "control", human: true }));
+		const preempt = await session.next(frame => frame.type === "session.user_preempt");
+		expect(typeof preempt.at).toBe("number");
+		expect(await answer).toMatchObject({ ok: false });
+		expect(await call("act", { kind: "click", x: 200, y: 150 })).toMatchObject({ ok: false, error: "the user has control of the screen" });
+		pageSocket?.send(JSON.stringify({ type: "control", human: false }));
+		await page.next(frame => frame.type === "control" && frame.human === false, page.frames.length - 1);
+	}, 30_000);
+
+	it("fast off: the session hears it and calls go unanswered again", async () => {
+		const from = page.frames.length;
+		pageSocket?.send(JSON.stringify({ type: "fast", on: false }));
+		expect(await page.next(frame => frame.type === "fast", from)).toEqual({ type: "fast", on: false });
+		const update = await session.next(frame => frame.type === "session.update" && (frame.session as Frame).fast !== undefined && ((frame.session as Frame).fast as Frame).on === false);
+		expect(update).toBeDefined();
+		const before = session.frames.length;
+		sessionSocket?.send(JSON.stringify({ type: "response.function_call_arguments.done", call_id: "off_2", name: "act", arguments: "{}" }));
+		// As above: a call left unanswered shows only by waiting.
+		await Bun.sleep(300);
+		expect(session.frames.slice(before)).toEqual([]);
+		expect(notices.filter(notice => /error/i.test(notice))).toEqual([]);
+	});
+});
+
+describe("fast mode wire", () => {
+	it("session.start is unchanged with fast mode off", () => {
+		const off = JSON.parse(sessionStart({ model: "m", instructions: "i" }));
+		expect(off.session).toEqual({ model: "m", instructions: "i", audio: { format: { type: "audio/pcm", rate: 24000 } }, delegation: { type: "client" } });
+		expect(JSON.parse(sessionStart({ model: "m", instructions: "i", fast: true })).session.fast).toEqual({ on: true });
+	});
+
+	it("parses function calls and the session's room", () => {
+		expect(parseServerEvent(JSON.stringify({ type: "response.function_call_arguments.done", call_id: "c1", name: "act", arguments: '{"kind":"click","x":1,"y":2}' }))).toEqual({
+			type: "session.function_call",
+			callId: "c1",
+			name: "act",
+			arguments: { kind: "click", x: 1, y: 2 },
+		});
+		expect(parseServerEvent(JSON.stringify({ type: "response.function_call_arguments.done", call_id: "c2", name: "act", arguments: "not json" }))).toMatchObject({ arguments: {} });
+		expect(parseServerEvent(JSON.stringify({ type: "session.media", sfu: { url: "wss://sfu", token: "t", gen: 3, room: "r" } }))).toEqual({
+			type: "session.media",
+			grant: { url: "wss://sfu", token: "t", gen: 3, room: "r" },
+		});
+		expect(parseServerEvent(JSON.stringify({ type: "session.media", sfu: { url: "wss://sfu", gen: 3, room: "r" } }))).toBeUndefined();
+	});
+});
+
+describe("act", () => {
+	it("refuses acts that cannot run", () => {
+		expect(parseAct({ kind: "type" })).toBe("type needs text");
+		expect(parseAct({ kind: "key", keys: [] })).toBe("key needs keys");
+		expect(parseAct({ kind: "drag", x: 1, y: 2 })).toBe("drag needs a path of two points, or x, y and dx, dy");
+		expect(parseAct({ kind: "drag", path: [[1, 2], ["a", 3]] })).toBe("path must be [[x, y], ...]");
+		expect(parseAct({ kind: "scroll", x: 1, y: 1, dy: 300, keys: "Enter", target: { css: "" } })).toEqual({ kind: "scroll", x: 1, y: 1, dy: 300, keys: ["Enter"] });
+	});
+
+	it("presses a chord's modifiers around its key, with CDP's modifier bits", () => {
+		const events = browserChordCommands("ctrl+Shift+t").map(({ params }) => [params.type, params.key, params.modifiers]);
+		expect(events).toEqual([
+			["rawKeyDown", "Control", 2],
+			["rawKeyDown", "Shift", 10],
+			["rawKeyDown", "t", 10],
+			["keyUp", "t", 10],
+			["keyUp", "Shift", 2],
+			["keyUp", "Control", 0],
+		]);
+		expect(browserChordCommands("enter")[0].params).toMatchObject({ type: "keyDown", key: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+	});
+
+	it("steps a drag at most 40 px at a time and ends on its point", () => {
+		const steps = stepsBetween({ x: 0, y: 0 }, { x: 100, y: 0 });
+		expect(steps).toEqual([{ x: 100 / 3, y: 0 }, { x: 200 / 3, y: 0 }, { x: 100, y: 0 }]);
+	});
+});

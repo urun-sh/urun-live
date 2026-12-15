@@ -15,6 +15,7 @@ Notes for contributors. Each source file opens with a comment that explains it i
 | `src/avatar.ts`, `src/ltxDirector.ts`, `src/avatar-video.ts` | Avatar prompts, and the child process that streams the avatar |
 | `video/ltx-tap.mjs` | That child process: it runs under Node and joins the avatar's realtime video room |
 | `src/screen.ts`, `src/desktop.ts`, `src/human-input.ts`, `src/x11-input.ts` | Screen share and the caller's input on it |
+| `src/act.ts`, `src/overlay.ts`, `src/screen-room.ts`, `video/screen-pub.mjs` | ⚡ Fast mode: the voice session's acts and marks, and the screen published into its room (below) |
 | `src/camera-stills.ts` | The caller's camera, sent to the voice agent as still images |
 | `src/create/` | Create mode: the workspace, shot generator, recorder and export (below) |
 | `src/config.ts`, `src/voices.ts`, `src/prompts.ts` | Key and endpoint, the voice list, prompt text |
@@ -52,3 +53,13 @@ Create mode turns a web call into a video workspace. The bot video stops showing
 - **Editing.** Clips are moved, trimmed or deleted with `create_edit` or the page's `create-edit {version, op}`. An edit naming an older version is refused. After every change the page gets the whole `timeline`. It pulls a clip's or an export's bytes with `create-play`; the bytes come back in `clip-data` chunks that keep every frame under 256 KiB.
 - **Overlays.** `create_overlay` adds either a text title card or the agent's own HyperFrames composition.
 - **Export.** `create_export` (or the page's `create-export`) renders the program and its overlays with `npx --yes hyperframes@0.10.32 render` to a 9:16, 1:1 or 16:9 mp4. HyperFrames needs Node.js 22.19 or newer, its headless Chrome (downloaded on first use) and about 1 GB of free disk.
+
+## Fast mode
+
+⚡ fast mode lets the voice session act on the shared screen itself instead of handing each step to the coding agent. It is off by default and turned on by the page's `fast {on}` frame (the ⚡ button, shown once the bot sends `fast`) or `/urun-live fast on`. Off, nothing below runs: no `session.fast` on the wire, no screen published, function calls ignored.
+
+- **Wire** (`src/protocol.ts`). `session.start` / `session.update` carry `session.fast {on}`. The session calls functions with `response.function_call_arguments.done`; each is answered with a `conversation.item.create` `function_call_output`. The caller taking control sends `session.user_preempt {at}`.
+- **Screen.** While fast mode is on and a screen is shared, the call's H.264 screen (1920x1080, 15 fps) is published as stream `screen` into the room the session names in `session.media` (`src/screen-room.ts` runs `video/screen-pub.mjs` under Node). The session sees exactly what the caller sees.
+- **Act** (`src/act.ts`). `act({kind, x?, y?, path?, dx?, dy?, text?, keys?, target?})` → `{ok, error?, ms}`. Points are pixels of the published frame. On the shared browser, a `target` (`css`, or `ax_ref` as a DOM backend node id) is scrolled into view and hit at its centre; when it is missing the act falls back to `x, y`, mapped through the letterbox into the page. Input goes over CDP (`Input.*`), on the desktop through X11 (`src/x11-input.ts`). Acts run one at a time; drags and moves step 40 px at a time so the page sees real motion.
+- **Preempt.** The caller taking control (`control {human:true}`) aborts the running act between steps, answers it `{ok:false}`, and sends `session.user_preempt`. While the caller holds control, acts are refused.
+- **Overlay** (`src/overlay.ts`). `overlay({id, shape: circle|arrow|box|text|clear, ...})` → `{ok}` is forwarded to the page as an `overlay` frame and drawn over the shared screen in frame pixels; `clear`, fast mode off or the screen going off removes marks.

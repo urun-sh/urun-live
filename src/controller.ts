@@ -9,6 +9,9 @@
  *   assistant progress text    --> session.thinking.append  (quiet context)
  *   bot speech (output transcript) --> LTX avatar prompts --> H.264 down the bridge
  *   bot audio --> the bridge; while the avatar speaks, its own voice goes instead (in step with its lips)
+ *   ⚡ fast mode (`session.fast`): the shared screen --> the session's SFU room (stream "screen");
+ *     the session's `act` calls --> the shown screen (act.ts), `overlay` calls --> the page;
+ *     the caller taking control --> the running act stops, `session.user_preempt`
  *
  * Video rides beside the voice session and never restarts it: the GPT-Live session id is the same
  * before, during and after video on/off. A voice pick does restart it: the voice agent fixes a session's
@@ -17,6 +20,7 @@
  */
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { framePath, parseAct } from "./act";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
@@ -29,19 +33,25 @@ import type { HumanInput } from "./human-input";
 import { liveWebSocketUrl, type UrunCredentials } from "./config";
 import { LiveConnection } from "./connection";
 import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
+import { parseOverlay } from "./overlay";
 import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
-import { copyChromium, findChromium, localChromium, ScreenShare, screenShareProblem } from "./screen";
+import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
+import { ScreenRoom } from "./screen-room";
 import {
 	chunkText,
 	contextAppend,
 	DEFAULT_MODEL,
+	fastUpdate,
+	functionCallOutput,
 	inputAudioAppend,
 	inputMute,
+	type RoomGrant,
 	type ServerEvent,
 	type SessionConfig,
 	TranscriptTracker,
 	transcriptItem,
 	userImageItem,
+	userPreempt,
 	userTextItem,
 } from "./protocol";
 import { offerVoiceRequest, type VoiceResponder } from "./router";
@@ -176,6 +186,15 @@ export class LiveController {
 	#agentPaused = false;
 	/** Agent turns that giving the screen back started; their final answers are spoken session-wide (no delegation). */
 	#resumedTurns = 0;
+	/** ⚡ fast mode: the session sees the shared screen in its room and acts on it. Off until the caller or `/urun-live fast` turns it on. */
+	#fast = false;
+	/** The voice session's SFU room, from its latest `session.media`: the screen publishes there while fast mode is on. */
+	#room: RoomGrant | undefined;
+	#screenRoom: ScreenRoom | undefined;
+	/** The session's acts run one at a time, in the order called. */
+	#actQueue: Promise<void> = Promise.resolve();
+	/** Stops the running act: the caller took the screen, or fast mode or the call ended. */
+	#acting: AbortController | undefined;
 
 	constructor(pi: ExtensionAPI) {
 		this.#pi = pi;
@@ -270,6 +289,8 @@ export class LiveController {
 		this.#videoWanted = false;
 		this.#voice = undefined;
 		this.#carried.clear();
+		this.#fast = false;
+		this.#room = undefined;
 		this.#status("connecting…");
 		try {
 			if (options.bridge) this.#bridge = await this.#openBridge(options.bridge.url);
@@ -301,6 +322,7 @@ export class LiveController {
 		if (this.#videoWanted) this.#setVideoFromCaller(true);
 		this.#sendState();
 		this.#sendVoices();
+		this.#sendFast();
 	}
 
 	/** The voice the bot speaks: an id from `VOICES`. */
@@ -332,6 +354,7 @@ export class LiveController {
 				model: DEFAULT_MODEL,
 				instructions: liveInstructions(Boolean(this.#bridge)),
 				voice,
+				fast: this.#fast,
 				input: this.#transcript.map(line =>
 					line.startsWith("you: ") ? transcriptItem("user", line.slice(5)) : transcriptItem("assistant", line.slice(6)),
 				),
@@ -627,6 +650,12 @@ export class LiveController {
 				else if (this.#micEnabled) this.#speaker.write(pcm, error => this.#fail(error));
 				break;
 			}
+			case "session.media":
+				this.#onRoom(event.grant);
+				break;
+			case "session.function_call":
+				this.#onFunctionCall(event.callId, event.name, event.arguments);
+				break;
 			case "session.delegation.created":
 				this.#open.push(event.id);
 				setTimeout(() => this.#guard(() => this.#dispatch(event.id)), SETTLE_MS);
@@ -735,6 +764,7 @@ export class LiveController {
 			onControl: human => this.#guard(() => this.setHumanControl(human)),
 			onInput: input => this.#guard(() => this.#humanInput(input)),
 			onCreate: frame => this.#guard(() => this.#onCreateFrame(frame)),
+			onFast: on => this.#guard(() => this.setFast(on)),
 			onAvatarDirect: (room, on) =>
 				this.#guard(() => {
 					if (room !== this.#avatarGrant?.grant.room) return;
@@ -758,6 +788,8 @@ export class LiveController {
 		this.#shareIdleTimer = undefined;
 		this.#human = false;
 		this.#agentPaused = false;
+		this.#acting?.abort();
+		this.#stopScreenRoom();
 		this.#screen?.stop();
 		this.#screen = undefined;
 		this.#share = { browser: false, computer: false };
@@ -818,6 +850,7 @@ export class LiveController {
 		bridge.send({ type: "control", human: on, source: screen?.shown });
 		const ctx = this.#ctx;
 		if (on) {
+			if (this.#fast) this.#preempt();
 			clearTimeout(this.#shareIdleTimer);
 			this.#shareIdleTimer = undefined;
 			this.#agentPaused = !!ctx && !ctx.isIdle();
@@ -950,6 +983,7 @@ export class LiveController {
 		if (this.#share.browser || this.#share.computer || this.#browserStarting) return;
 		this.#screen?.stop();
 		this.#screen = undefined;
+		this.#stopScreenRoom();
 	}
 
 	#ensureScreen(bridge: BridgeAudio): ScreenShare {
@@ -960,7 +994,9 @@ export class LiveController {
 					if (this.#screen === share) bridge.send({ type: "screen", ...state });
 				},
 				h264: accessUnit => {
-					if (this.#screen === share) bridge.sendH264(accessUnit, "screen");
+					if (this.#screen !== share) return;
+					bridge.sendH264(accessUnit, "screen");
+					this.#screenRoom?.push(accessUnit);
 				},
 				failed: (source, reason) =>
 					this.#guard(() => {
@@ -979,6 +1015,7 @@ export class LiveController {
 			},
 		);
 		this.#screen = share;
+		this.#startScreenRoom();
 		return share;
 	}
 
@@ -989,11 +1026,11 @@ export class LiveController {
 		void useDisplay(undefined);
 	}
 
-	/** With a share on and the coding agent idle, everything turns off after SHARE_IDLE_MS unused. */
+	/** With a share on and the coding agent idle, everything turns off after SHARE_IDLE_MS unused (not while fast mode drives it). */
 	#armShareIdle(): void {
 		clearTimeout(this.#shareIdleTimer);
 		this.#shareIdleTimer = undefined;
-		if ((!this.#share.browser && !this.#share.computer) || this.#human) return;
+		if ((!this.#share.browser && !this.#share.computer) || this.#human || this.#fast) return;
 		this.#shareIdleTimer = setTimeout(() => {
 			this.#shareIdleTimer = undefined;
 			if (this.#ctx && !this.#ctx.isIdle()) return;
@@ -1042,6 +1079,116 @@ export class LiveController {
 	#sendVoices(): void {
 		if (!this.#bridgeReady) return;
 		this.#bridge?.send({ type: "voices", voices: VOICES, voice: this.voice });
+	}
+
+	/** ⚡ fast mode is on. */
+	get fast(): boolean {
+		return this.#fast;
+	}
+
+	/**
+	 * ⚡ fast mode on or off (`/urun-live fast`, the page's ⚡ toggle). On: the session is told
+	 * (`session.update` `fast`), the shared screen publishes into its room, and its `act` and
+	 * `overlay` calls run. Off: the running act stops and the screen leaves the room. Either way the
+	 * page hears the state now in force.
+	 */
+	setFast(on: boolean): void {
+		const connection = this.#requireConnection();
+		if (on !== this.#fast) {
+			this.#fast = on;
+			connection.send(fastUpdate(on));
+			if (on) {
+				const problem = avatarVideoProblem();
+				if (problem) this.#notify(`uRun Live fast mode: the session cannot see the screen: ${problem}`, "warning");
+				this.#startScreenRoom();
+			} else {
+				this.#acting?.abort();
+				this.#stopScreenRoom();
+			}
+			this.#armShareIdle();
+		}
+		this.#sendFast();
+	}
+
+	#sendFast(): void {
+		if (this.#bridgeReady) this.#bridge?.send({ type: "fast", on: this.#fast });
+	}
+
+	/** The session's room (or a fresh token for it): the screen publisher joins or keeps it. */
+	#onRoom(grant: RoomGrant): void {
+		this.#room = grant;
+		if (this.#screenRoom) this.#screenRoom.grant(grant);
+		else this.#startScreenRoom();
+	}
+
+	/** Publishes the shared screen into the session's room once fast mode, the room and a share all are. */
+	#startScreenRoom(): void {
+		const room = this.#room;
+		if (!this.#fast || !room || !this.#screen || this.#screenRoom || avatarVideoProblem()) return;
+		const publisher: ScreenRoom = ScreenRoom.start(room, (reason, failed) =>
+			this.#guard(() => {
+				if (publisher !== this.#screenRoom) return;
+				// The session's next token (session.media) starts it again.
+				this.#screenRoom = undefined;
+				if (failed) this.#notify(`uRun Live screen publish ended: ${reason}`, "warning");
+			}),
+		);
+		this.#screenRoom = publisher;
+	}
+
+	#stopScreenRoom(): void {
+		this.#screenRoom?.stop();
+		this.#screenRoom = undefined;
+	}
+
+	/** A session function call: ⚡ fast mode's `act` and `overlay`. With fast mode off none is answered, as before it existed. */
+	#onFunctionCall(callId: string, name: string, args: Record<string, unknown>): void {
+		const connection = this.#connection;
+		if (!this.#fast || !connection) return;
+		if (name === "overlay") {
+			const overlay = parseOverlay(args);
+			const bridge = this.#bridgeReady ? this.#bridge : undefined;
+			if (typeof overlay !== "string") bridge?.send({ type: "overlay", ...overlay });
+			const error = typeof overlay === "string" ? overlay : bridge ? undefined : "no call page to draw on";
+			connection.send(functionCallOutput(callId, error ? { ok: false, error } : { ok: true }));
+			return;
+		}
+		if (name !== "act") {
+			connection.send(functionCallOutput(callId, { ok: false, error: `unknown function ${name}` }));
+			return;
+		}
+		this.#actQueue = this.#actQueue.then(async () => {
+			const started = Date.now();
+			const error = await this.#act(args).then(
+				() => undefined,
+				(failure: unknown) => (failure instanceof Error ? failure.message : String(failure)),
+			);
+			connection.send(functionCallOutput(callId, { ok: !error, ...(error ? { error } : {}), ms: Date.now() - started }));
+		});
+	}
+
+	/** Runs one act on the shown screen; the page's cursor shows where. */
+	async #act(args: Record<string, unknown>): Promise<void> {
+		const act = parseAct(args);
+		if (typeof act === "string") throw new Error(act);
+		if (this.#human) throw new Error("the user has control of the screen");
+		const screen = this.#screen?.on ? this.#screen : undefined;
+		if (!this.#fast || !screen) throw new Error(this.#fast ? "no screen is shared" : "fast mode is off");
+		const acting = new AbortController();
+		this.#acting = acting;
+		const at = framePath(act)?.[0];
+		if (at && this.#bridgeReady) this.#bridge?.send({ type: "pointer", x: at.x / SCREEN_WIDTH, y: at.y / SCREEN_HEIGHT, click: act.kind.endsWith("click") });
+		try {
+			await screen.act(act, acting.signal);
+		} finally {
+			if (this.#acting === acting) this.#acting = undefined;
+		}
+	}
+
+	/** The caller took the screen while fast mode is on: the running act stops and the session hears why. */
+	#preempt(): void {
+		this.#acting?.abort();
+		this.#connection?.send(userPreempt(Date.now()));
 	}
 
 	#setControls(patch: ControlsPatch | undefined): void {
