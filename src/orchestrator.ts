@@ -13,7 +13,8 @@
  * Dexter instruction), one of the planner's `reasons`, and answers `done` (the success predicate).
  * The executor switches on `state`: dom and keys run the action through `act`, dexter hands the
  * instruction to Dexter, working waits, done needs `state=done` AND `done=true`, and blocked or
- * voice_agent wakes the voice agent with the reason.
+ * voice_agent wakes the voice agent with the reason. A screen unchanged for {@link STUCK_FRAMES}
+ * frames after a step wakes it too: stuck is the orchestrator's call, from the frames themselves.
  *
  * Sense listens first. The mic goes to Sense and into {@link MicRing}; on Sense's first stable
  * `route=voice_agent` the ring is replayed into the voice agent from {@link PREROLL_MS} before the
@@ -71,6 +72,8 @@ export const RING_MS = 30_000;
 export const PREROLL_MS = 1_000;
 /** A state or route acts once this many consecutive waves agree, or one wave is this sure. */
 export const STABLE_WAVES = 2;
+/** Unchanged frames after a step that make the orchestrator hand back to the voice agent. */
+export const STUCK_FRAMES = 2;
 export const SURE_P = 0.8;
 /** The option the orchestrator adds to `action` and `reason`: Sense always has a way out, and a choice needs two options. */
 export const WAIT = "wait";
@@ -290,7 +293,9 @@ export class Orchestrator {
 		this.#frameSeq += 1;
 		if (this.#stepFrame >= 0) this.#unchanged = same ? this.#unchanged + 1 : 0;
 		this.#o.sense.sendJson(userItem({ type: "input_image", jpeg }));
-		if (this.#unchanged > 0) this.#o.sense.sendJson(userItem({ type: "input_text", text: `The screen did not change after the last action, ${this.#unchanged} times in a row.` }));
+		// Stuck is the orchestrator's call, not Sense's: told "the screen did not change" as text, Sense
+		// escalated 0 of 2 times in the 4227 screen run; it reads the screen, not the history.
+		if (this.#unchanged >= STUCK_FRAMES && !this.#busy && !this.#ended) this.#wake("voice_agent", `the screen did not change after the last action, ${this.#unchanged} frames in a row`);
 	}
 
 	/** One `response.create` opens Sense's continuing decision stream under the current envelope. */
@@ -359,7 +364,7 @@ export class Orchestrator {
 		}
 		if (state === "working") return;
 		if (state === "blocked" || state === "voice_agent") {
-			this.#wake(state);
+			this.#wake(state, this.#schema.reasons[this.#wave.reason?.choice ?? ""] ?? state);
 			return;
 		}
 		const id = this.#wave.action?.choice;
@@ -387,10 +392,9 @@ export class Orchestrator {
 		}
 	}
 
-	/** Wakes the voice agent: Sense's reason, the steps so far and the latest frame. */
-	#wake(state: State): void {
+	/** Wakes the voice agent: why, the steps so far and the latest frame. */
+	#wake(state: State, reason: string): void {
 		this.#busy = true;
-		const reason = this.#schema.reasons[this.#wave.reason?.choice ?? ""] ?? state;
 		const text = `[fast loop] ${state}: ${reason}. Goal: ${this.#o.goal}. Sub-goal: ${this.#schema.subgoal}. Steps so far: ${this.#history.join("; ") || "none"}. Answer with set_sense_schema.`;
 		this.#o.voice.sendJson(userItem({ type: "input_text", text }));
 		if (this.#lastFrame) this.#o.voice.sendJson(userItem({ type: "input_image", jpeg: this.#lastFrame }));
@@ -410,15 +414,17 @@ export class Orchestrator {
 		} catch {
 			schema = "the arguments are not JSON";
 		}
-		const ok = typeof schema !== "string";
-		if (ok) {
+		if (typeof schema !== "string") {
 			this.#schema = schema;
 			this.#busy = false;
+			// A new plan starts unstuck: the next step's own frames count again.
+			this.#unchanged = 0;
+			this.#stepFrame = -1;
 			this.#ask();
 		}
 		this.#o.voice.sendJson({
 			type: "conversation.item.create",
-			item: { type: "function_call_output", call_id: event.call_id, output: JSON.stringify(ok ? { ok } : { ok, error: schema }) },
+			item: { type: "function_call_output", call_id: event.call_id, output: JSON.stringify(typeof schema === "string" ? { ok: false, error: schema } : { ok: true }) },
 		});
 	}
 }

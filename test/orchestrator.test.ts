@@ -128,6 +128,24 @@ describe("Sense-first orchestrator", () => {
 		expect(ends).toEqual(["done"]);
 	});
 
+	it("hands back to the voice agent itself when the screen does not change after a step", async () => {
+		const { sense, voice, acts, orchestrator } = setup();
+		const stepped = sense.next(e => JSON.stringify(e).includes("Steps so far"));
+		orchestrator.pushFrame(new Uint8Array([1]));
+		sense.decide("action", "compose", 100);
+		sense.decide("state", "dom", 100, 0.9);
+		await stepped;
+		expect(acts).toHaveLength(1);
+		orchestrator.pushFrame(new Uint8Array([1]));
+		expect(voice.of("conversation.item.create")).toHaveLength(0);
+		orchestrator.pushFrame(new Uint8Array([1]));
+		const woken = voice.of("conversation.item.create").map(e => JSON.stringify(e));
+		expect(woken.some(e => e.includes("the screen did not change after the last action, 2 frames in a row"))).toBe(true);
+		// Woken, the loop waits for the new plan: Sense's waves run nothing meanwhile.
+		sense.decide("state", "dom", 200, 0.9);
+		expect(acts).toHaveLength(1);
+	});
+
 	it("wakes the voice agent with the picked reason and takes its new schema", () => {
 		const { sense, voice, orchestrator } = setup();
 		orchestrator.pushFrame(new Uint8Array([7]));
