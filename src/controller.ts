@@ -39,7 +39,7 @@ import { checkOnPage, runDomStep } from "./dom";
 import { Executor, PLANNER_MODEL, type Surface } from "./executor";
 import { FrontDoor, openSense } from "./front-door";
 import { parseOverlay } from "./overlay";
-import { PLANNER_INSTRUCTIONS, type StepAction } from "./program";
+import { Marks, PLANNER_INSTRUCTIONS, type StepAction, timeNow } from "./program";
 import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
 import { ScreenRoom } from "./screen-room";
@@ -73,6 +73,8 @@ const BARGE_IN_MS = 1_000;
 const SHARE_IDLE_MS = 60_000;
 /** ⚡ fast mode's Sense: one yes/no question about a still of the shown screen (`/v1/systemone`). */
 const SENSE_MODEL = "sense-latest";
+/** Planner audio after this long a gap is a new turn the front door handed it: it opens with the wall clock. */
+const PLANNER_TURN_GAP_MS = 1_000;
 
 export interface Message {
 	role?: string;
@@ -205,6 +207,8 @@ export class LiveController {
 	#acting: AbortController | undefined;
 	/** ⚡ fast mode's executor: runs the planner's programs on the shown screen as they stream. */
 	#executor: Executor | undefined;
+	/** ⚡ fast mode's overlay marks the planner's programs drew on the caller's page. */
+	#marks = new Marks();
 	/** ⚡ fast mode's front door: Sense hears the caller and hands the planner the turns meant for it. */
 	#frontDoor: FrontDoor | undefined;
 
@@ -1168,9 +1172,15 @@ export class LiveController {
 		const credentials = this.#credentials;
 		if (!on || !credentials) return this.#switchSession(on, this.#voice);
 		const sense = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
+		// Each turn the front door hands the planner opens with the wall clock, for "set it to the current time".
+		let lastAudio = 0;
 		const door = new FrontDoor({
 			sense,
-			planner: pcm => this.#connection?.send(inputAudioAppend(pcm)),
+			planner: pcm => {
+				if (Date.now() - lastAudio > PLANNER_TURN_GAP_MS) this.#connection?.send(userTextItem(timeNow(new Date())));
+				lastAudio = Date.now();
+				this.#connection?.send(inputAudioAppend(pcm));
+			},
 			log: line => this.#notify(line, "info"),
 		});
 		const switched = await this.#switchSession(true, this.#voice).catch((error: unknown) => {
@@ -1217,6 +1227,7 @@ export class LiveController {
 		if (door) this.#closeFrontDoor(door);
 		this.#executor?.stop();
 		this.#executor = undefined;
+		this.#marks = new Marks();
 		this.#acting?.abort();
 		this.#stopScreenRoom();
 	}
@@ -1252,7 +1263,7 @@ export class LiveController {
 		this.#screenRoom = undefined;
 	}
 
-	/** The shown screen as the executor drives it: dom steps on the shared browser's page, keys on either source. */
+	/** The shown screen as the executor drives it: dom steps on the shared browser's page, keys and the pointer on either source, overlays on the caller's page. */
 	#surface(): Surface | undefined {
 		const screen = this.#screen?.on ? this.#screen : undefined;
 		if (!screen) return undefined;
@@ -1266,8 +1277,26 @@ export class LiveController {
 	}
 
 	async #runStep(action: StepAction): Promise<void> {
-		if (action.kind === "keys.press") return this.#runAct({ kind: "key", keys: [action.key] });
-		if (action.kind === "keys.type") return this.#runAct({ kind: "type", text: action.text });
+		switch (action.kind) {
+			case "keys.press":
+				return this.#runAct({ kind: "key", keys: [action.key] });
+			case "keys.type":
+				return this.#runAct({ kind: "type", text: action.text });
+			case "pointer.click":
+				return this.#runAct({ kind: "click", x: action.x, y: action.y });
+			case "pointer.double_click":
+				return this.#runAct({ kind: "double_click", x: action.x, y: action.y });
+			case "pointer.drag":
+				return this.#runAct({ kind: "drag", path: [{ x: action.x1, y: action.y1 }, { x: action.x2, y: action.y2 }] });
+			case "browser.go":
+				return this.#runAct({ kind: "navigate", url: action.url });
+			case "overlay": {
+				const bridge = this.#bridgeReady ? this.#bridge : undefined;
+				if (!bridge) throw new Error("no call page to draw on");
+				for (const overlay of this.#marks.apply(action.op)) bridge.send({ type: "overlay", ...overlay });
+				return;
+			}
+		}
 		await this.#onScreen(async (screen, signal) => {
 			const tab = await screen.browserTab();
 			if (!tab) throw new Error(`${action.kind} needs the shared browser`);

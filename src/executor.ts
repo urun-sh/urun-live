@@ -8,13 +8,21 @@
  *   done()
  *
  * Each statement runs the moment it is complete in the stream ({@link ProgramStream}), while the
- * planner is still writing the next one. A step acts at once (no check before it), then:
+ * planner is still writing the next one. A step acts at once (no check before it), running its
+ * actions in order, then:
  *   - on the shared browser, the page itself confirms it (a filled field holds its text, a toggle
  *     reads aria-pressed, text that `until` quotes is shown) before the next step starts;
  *   - where the page cannot tell (the call desktop), Sense answers `until` on fresh stills in the
  *     background and the next step starts at once.
- * `done()` waits for those Sense answers and asks Sense the last `until` once more. A step that did
- * not work stops its program and tells the planner why; it answers with a program for the rest.
+ * Overlay and answer actions draw on the caller's page and need no check. `repeat` runs its actions
+ * every `every_s` until Sense says yes to `until`; `when` watches its event with Sense in the
+ * background and runs its actions once. `done()` waits for the Sense answers and asks Sense the last
+ * `until` once more. A step that did not work stops its program and tells the planner why; it
+ * answers with a program for the rest.
+ *
+ * Programs are continuous: the planner writes one per clause while the caller is still talking, and
+ * each new program runs after the ones before it. A program that opens with `cancel()` stops every
+ * earlier program and watcher the moment it parses.
  */
 
 import { ProgramStream, parseStatement, type Statement, type Step, type StepAction } from "./program";
@@ -51,15 +59,19 @@ interface Run {
 	confirms: Promise<boolean>[];
 	steps: string[];
 	lastUntil: string | undefined;
+	/** Cancelled, failed, or fast mode went off: its statements and watchers stop. */
 	stopped: boolean;
+	/** Reached done(); its `when` watchers keep watching. */
+	finished: boolean;
 }
 
 /** Runs the planner's programs as they stream: statements in order, each acting the moment it parses. */
 export class Executor {
 	#o: ExecutorOptions;
 	#stream = new ProgramStream();
-	#run: Run | undefined;
-	/** Statements run one at a time, in program order. */
+	/** Programs not stopped, oldest first; the last takes new statements. */
+	#runs: Run[] = [];
+	/** Statements run one at a time, in program order, across programs. */
 	#queue: Promise<void> = Promise.resolve();
 
 	constructor(o: ExecutorOptions) {
@@ -70,45 +82,70 @@ export class Executor {
 	feed(delta: string): void {
 		for (const event of this.#stream.feed(delta)) {
 			if (event.kind === "start") {
-				// A new program replaces the one running: the caller asked for something new.
-				if (this.#run) this.#run.stopped = true;
-				const run: Run = { confirms: [], steps: [], lastUntil: undefined, stopped: false };
-				this.#run = run;
+				// A new program runs after the ones before it: the caller's next clause.
+				this.#runs = this.#runs.filter(run => !run.stopped);
+				this.#runs.push({ confirms: [], steps: [], lastUntil: undefined, stopped: false, finished: false });
 			} else if (event.kind === "statement") {
-				const run = this.#run;
+				const run = this.#runs.at(-1);
 				if (!run) continue;
 				const statement = parseStatement(event.src);
+				// cancel() takes effect as it parses, not behind the statements it stops.
+				if (typeof statement !== "string" && statement.kind === "cancel") {
+					for (const earlier of this.#runs) if (earlier !== run) earlier.stopped = true;
+					this.#runs = [run];
+					continue;
+				}
 				// A statement that throws must not skip every statement after it.
 				this.#queue = this.#queue.then(() => this.#do(run, statement)).catch((error: unknown) => this.#o.log?.(`[fast loop] ${error instanceof Error ? error.message : String(error)}`));
 			}
 		}
 	}
 
-	/** Stops the running program: fast mode went off or the call ended. */
+	/** Stops every program and watcher: fast mode went off or the call ended. */
 	stop(): void {
-		if (this.#run) this.#run.stopped = true;
-		this.#run = undefined;
+		for (const run of this.#runs) run.stopped = true;
+		this.#runs = [];
 	}
 
 	async #do(run: Run, statement: Statement | string): Promise<void> {
 		if (run.stopped) return;
 		if (typeof statement === "string") return this.#fail(run, "program", `the line did not parse: ${statement}`);
-		if (statement.kind === "done") return this.#done(run);
-		const { step } = statement;
+		switch (statement.kind) {
+			case "done":
+				return this.#done(run);
+			case "act": {
+				const error = await this.#act(statement.actions);
+				if (error) this.#fail(run, statement.actions[0].kind, error);
+				return;
+			}
+			case "when":
+				void this.#when(run, statement.step);
+				return;
+			case "repeat":
+				return this.#repeat(run, statement.step, statement.everyMs);
+			case "step":
+				return this.#step(run, statement.step);
+		}
+	}
+
+	async #step(run: Run, step: Step): Promise<void> {
 		run.lastUntil = step.until;
-		if (!step.action) {
+		if (step.actions.length === 0) {
 			if (!(await this.#confirm(step))) return this.#fail(run, step.name, `the screen never showed: ${step.until}`);
 			run.steps.push(step.name);
 			return;
 		}
 		const surface = this.#o.surface();
 		if (!surface) return this.#fail(run, step.name, "no screen is shared");
-		try {
-			await surface.run(step.action);
-		} catch (error) {
-			return this.#fail(run, step.name, error instanceof Error ? error.message : String(error));
+		const error = await this.#act(step.actions, surface);
+		if (error) return this.#fail(run, step.name, error);
+		// Overlays draw on the caller's page, not the screen: nothing there to check.
+		const last = step.actions.findLast(action => action.kind !== "overlay");
+		if (!last) {
+			run.steps.push(step.name);
+			return;
 		}
-		const checked = await surface.check(step.action, step.until, step.timeoutMs).catch(() => false);
+		const checked = await surface.check(last, step.until, step.timeoutMs).catch(() => false);
 		if (checked === false) return this.#fail(run, step.name, `the page does not show it: ${step.until}`);
 		if (checked === undefined) {
 			const confirm = this.#confirm(step);
@@ -118,6 +155,65 @@ export class Executor {
 			});
 		}
 		run.steps.push(step.name);
+	}
+
+	/** Runs actions in order on the shown screen; the first one's failure, else undefined. */
+	async #act(actions: StepAction[], surface = this.#o.surface()): Promise<string | undefined> {
+		if (!surface) return "no screen is shared";
+		try {
+			for (const action of actions) await surface.run(action);
+		} catch (error) {
+			return error instanceof Error ? error.message : String(error);
+		}
+		return undefined;
+	}
+
+	/** Runs the actions every `everyMs` while Sense watches `until`; stops at yes, fails at the timeout. */
+	async #repeat(run: Run, step: Step, everyMs: number): Promise<void> {
+		run.lastUntil = step.until;
+		const deadline = Date.now() + step.timeoutMs;
+		let seen = false;
+		let over = false;
+		const watch = (async () => {
+			while (!over && !run.stopped && Date.now() < deadline) {
+				const started = Date.now();
+				if (await this.#o.sense(step.until).catch(() => false)) {
+					seen = true;
+					return;
+				}
+				await Bun.sleep(Math.max(0, SENSE_POLL_MS - (Date.now() - started)));
+			}
+		})();
+		let error: string | undefined;
+		while (!seen && !run.stopped && Date.now() < deadline) {
+			const started = Date.now();
+			error = await this.#act(step.actions);
+			if (error) break;
+			await Bun.sleep(Math.max(0, everyMs - (Date.now() - started)));
+		}
+		over = true;
+		await watch;
+		if (run.stopped) return;
+		if (error) return this.#fail(run, step.name, error);
+		if (!seen) return this.#fail(run, step.name, `the screen never showed: ${step.until}`);
+		run.steps.push(step.name);
+	}
+
+	/** Watches the event with Sense in the background; runs the actions once when it is yes. */
+	async #when(run: Run, step: Step): Promise<void> {
+		const deadline = Date.now() + step.timeoutMs;
+		while (!run.stopped && Date.now() < deadline) {
+			const started = Date.now();
+			if (await this.#o.sense(step.until).catch(() => false)) {
+				if (run.stopped) return;
+				const error = await this.#act(step.actions);
+				if (error) return this.#fail(run, step.name, error);
+				run.steps.push(step.name);
+				this.#o.log?.(`[fast loop] ${step.name}: ${step.until} yes; acted`);
+				return;
+			}
+			await Bun.sleep(Math.max(0, SENSE_POLL_MS - (Date.now() - started)));
+		}
 	}
 
 	/** Sense on `until` until it says yes or the step's time (at least {@link SENSE_CONFIRM_MIN_MS}) runs out. */
@@ -133,10 +229,10 @@ export class Executor {
 
 	async #done(run: Run): Promise<void> {
 		const confirmed = await Promise.all(run.confirms);
-		if (run.stopped || confirmed.includes(false)) return;
+		if (run.stopped || run.finished || confirmed.includes(false)) return;
 		if (run.lastUntil !== undefined && !(await this.#o.sense(run.lastUntil).catch(() => false))) return this.#fail(run, "done", `the screen does not show: ${run.lastUntil}`);
 		if (run.stopped) return;
-		run.stopped = true;
+		run.finished = true;
 		this.#o.onDone();
 	}
 

@@ -5,11 +5,11 @@
  * frame; a mark stays until an overlay with its id and shape "clear" (or fast mode or the screen
  * going off) removes it. An id reused replaces its mark.
  *
- *   overlay({id, shape: circle|arrow|box|text|clear, x?, y?, w?, h?, text?, style?}) -> {ok}
+ *   overlay({id, shape: circle|arrow|box|text|clear, x?, y?, w?, h?, text?, style?: {color?, size?}}) -> {ok}
  *
  * circle: centred on (x, y), diameter w. arrow: from (x, y) to (x + w, y + h). box: top-left (x, y),
- * w by h. text: `text` at (x, y). Of `style` only `color` (a CSS colour) is kept; marks are amber
- * without it.
+ * w by h. text: `text` at (x, y), `style.size` pixels tall. `style.color` is a CSS colour; marks are
+ * amber without it. The planner's program draws through the same frames (program.ts Marks).
  */
 export const OVERLAY_SHAPES = ["circle", "arrow", "box", "text", "clear"] as const;
 export type OverlayShape = (typeof OVERLAY_SHAPES)[number];
@@ -22,7 +22,7 @@ export interface Overlay {
 	w?: number;
 	h?: number;
 	text?: string;
-	style?: { color?: string };
+	style?: { color?: string; size?: number };
 }
 
 /** The `overlay` call's arguments as an Overlay, or the reason they are not one. */
@@ -36,10 +36,9 @@ export function parseOverlay(args: Record<string, unknown>): Overlay | string {
 		if (typeof value === "number" && Number.isFinite(value)) overlay[key] = value;
 	}
 	if (typeof args.text === "string") overlay.text = args.text.slice(0, 200);
-	const style = args.style;
-	if (typeof style === "object" && style !== null && typeof (style as Record<string, unknown>).color === "string") {
-		overlay.style = { color: (style as Record<string, string>).color };
-	}
+	const style = typeof args.style === "object" && args.style !== null ? (args.style as Record<string, unknown>) : {};
+	if (typeof style.color === "string") overlay.style = { color: style.color };
+	if (typeof style.size === "number" && style.size > 0) overlay.style = { ...overlay.style, size: style.size };
 	if (overlay.shape !== "clear" && (overlay.x === undefined || overlay.y === undefined)) return `${overlay.shape} needs x, y`;
 	if (overlay.shape === "text" && !overlay.text) return "text needs text";
 	return overlay;
