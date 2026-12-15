@@ -32,6 +32,7 @@ import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
 import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarVideoProblem } from "./avatar-video";
 import { BridgeAudio, type CallState, type CreateIn, type ShareState, type ShareTarget } from "./bridge-audio";
+import { activityLine } from "./browser-activity";
 import { type CameraStill, CameraStills } from "./camera-stills";
 import { CreateSession } from "./create/session";
 import { slugify } from "./create/workspace";
@@ -1061,6 +1062,17 @@ export class LiveController {
 			{
 				state: state => {
 					if (this.#screen === share) bridge.send({ type: "screen", ...state });
+				},
+				activity: activity => {
+					if (this.#screen !== share) return;
+					if (activity.kind === "move" || activity.kind === "press") {
+						bridge.send({ type: "pointer", x: activity.x, y: activity.y, click: activity.kind === "press" });
+					}
+					const text = activityLine(activity);
+					if (text) bridge.send({ type: "activity", kind: "action", text });
+				},
+				tabs: (tabs, shown) => {
+					if (this.#screen === share) bridge.send({ type: "tabs", tabs, ...(shown ? { shown } : {}) });
 				},
 				h264: accessUnit => {
 					if (this.#screen !== share) return;
