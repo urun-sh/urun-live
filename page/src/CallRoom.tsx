@@ -28,9 +28,9 @@ import {
   type CallVoice,
   type HostCall,
   type CallNotice,
-  type ScreenOverlay,
 } from "./callHost";
 import type { DesktopBridge, DesktopCommand } from "./desktop";
+import { arrowPath, BOX_H, BOX_W, CIRCLE_D, CURSOR, SCREEN_H, SCREEN_W, type ScreenOverlay } from "./screenOverlay";
 
 type Phase = "connecting" | "live" | "ended";
 type Line = { who: "you" | "bot"; text: string };
@@ -55,11 +55,8 @@ const CAPTION_LINES = 2;
 /** The action log shows this many lines, each for this long. */
 const LOG_LINES = 3;
 const LOG_LINE_MS = 12_000;
-/** Fast mode's marks are in pixels of the bot's screen frame. */
-const SCREEN_W = 1920;
-const SCREEN_H = 1080;
-/** An arrow's head, in screen-frame pixels. */
-const ARROW_HEAD = 28;
+/** No marks, as one array, so the desktop app hears of a change only when there is one. */
+const NO_MARKS: ScreenOverlay[] = [];
 
 type Shape = { width: number; height: number };
 type PickOption = { id: string; label: string; hint?: string };
@@ -502,6 +499,12 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   );
   const shownTab = tabs.list.find((tab) => tab.id === tabs.shown);
   const browserShown = screen.source === "browser";
+  // The desktop app draws the same marks and pointer in its overlay window.
+  const overlayMarks = presenting && fast ? overlays : NO_MARKS;
+  const overlayPointer = presenting && browserShown && !driving ? pointer : null;
+  useEffect(() => {
+    desktop?.showOverlay({ marks: overlayMarks, pointer: overlayPointer });
+  }, [desktop, overlayMarks, overlayPointer]);
   const handoffBanner = (
     <div className="oc-handoff" role="alert">
       <p>
@@ -1248,9 +1251,9 @@ function OverlayMark({ mark }: { mark: ScreenOverlay }) {
   const style = mark.color || mark.size ? { color: mark.color, fontSize: mark.size } : undefined;
   switch (mark.shape) {
     case "circle":
-      return <circle style={style} cx={mark.x} cy={mark.y} r={(mark.w ?? 80) / 2} />;
+      return <circle style={style} cx={mark.x} cy={mark.y} r={(mark.w ?? CIRCLE_D) / 2} />;
     case "box":
-      return <rect style={style} x={mark.x} y={mark.y} width={mark.w ?? 120} height={mark.h ?? 80} rx={8} />;
+      return <rect style={style} x={mark.x} y={mark.y} width={mark.w ?? BOX_W} height={mark.h ?? BOX_H} rx={8} />;
     case "text":
       return (
         <text style={style} x={mark.x} y={mark.y}>
@@ -1258,15 +1261,11 @@ function OverlayMark({ mark }: { mark: ScreenOverlay }) {
         </text>
       );
     case "arrow": {
-      const toX = mark.x + (mark.w ?? 0);
-      const toY = mark.y + (mark.h ?? 0);
-      const angle = Math.atan2(toY - mark.y, toX - mark.x);
-      const head = (turn: number) =>
-        `${toX - ARROW_HEAD * Math.cos(angle + turn)},${toY - ARROW_HEAD * Math.sin(angle + turn)}`;
+      const { x2, y2, head } = arrowPath(mark);
       return (
         <g style={style}>
-          <line x1={mark.x} y1={mark.y} x2={toX} y2={toY} />
-          <polyline points={`${head(0.5)} ${toX},${toY} ${head(-0.5)}`} />
+          <line x1={mark.x} y1={mark.y} x2={x2} y2={y2} />
+          <polyline points={head} />
         </g>
       );
     }
@@ -1478,8 +1477,6 @@ const BACK = "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
 const FORWARD = "m12 4-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z";
 const RELOAD =
   "M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
-/** The agent's pointer: an arrow whose tip is the box's top-left corner. */
-const CURSOR = "M1 1v18l5-5 3.5 8 3-1.3-3.5-7.7H16z";
 
 /** A page's address as a browser's URL bar shows it: no scheme, no trailing slash. */
 function pageAddress(url: string): string {

@@ -10,7 +10,8 @@
  * A global shortcut opens the "control computer" bar (bar.ts): what the caller types there goes to
  * the page as a `say` command (preload.ts), and from the page into the call as their chat. Others
  * mute the mic, turn ⚡ on or off, stop the agent's turn and show or hide the window; a held key
- * (talk.ts) unmutes the mic while held: push to talk.
+ * (talk.ts) unmutes the mic while held: push to talk. An overlay window (overlay.ts) draws the
+ * agent's marks and pointer over the display while the call window is not in front.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -20,6 +21,7 @@ import type { DesktopCommand } from "../../page/src/desktop";
 import { type Bar, createBar } from "./bar";
 import { COMMAND_CHANNEL } from "./ipc";
 import { attachablePage, defaultAgentDir, findOmp, loginShellPath, type OmpServer, startOmp } from "./omp";
+import { createOverlay } from "./overlay";
 import { startTalkKey } from "./talk";
 
 const TITLE = "uRun Live";
@@ -66,6 +68,8 @@ interface Settings {
 	 * modifiers and Space, a letter, a digit or F1–F24; "" turns push to talk off.
 	 */
 	shortcuts?: Partial<Record<ShortcutName | "talk", string>>;
+	/** false: no overlay window (overlay.ts); on Linux it needs a compositing window manager. */
+	overlay?: boolean;
 }
 
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
@@ -351,6 +355,7 @@ async function main(): Promise<void> {
 	startTalk();
 	buildMenu();
 	window = createWindow();
+	if (readSettings().overlay !== false) createOverlay(window);
 	bar = createBar(text => sendCommand({ type: "say", text }));
 	await showMessage("Starting uRun Live…", "Connecting to omp.");
 	try {

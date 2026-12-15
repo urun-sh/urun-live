@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 // The desktop app's commands on the call page: the "control computer" bar's text goes out as chat,
 // the mic shortcuts mute, unmute and push to talk, and the ⚡ shortcut turns fast mode on and off.
+// The page hands the app the marks and pointer it draws over the shared screen.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CallHostOptions } from "../src/callHost";
-import type { DesktopCommand } from "../src/desktop";
+import type { CallHostOptions, CallNotice } from "../src/callHost";
+import type { DesktopCommand, DesktopOverlay } from "../src/desktop";
 
 const { started, chats, mutes, fasts } = vi.hoisted(() => ({
   started: [] as CallHostOptions[],
@@ -48,14 +49,16 @@ afterEach(() => {
   container.remove();
 });
 
-/** Mounts a live CallRoom with a fake desktop bridge; returns what sends it commands and its listeners. */
+/** Mounts a live CallRoom with a fake desktop bridge; returns what sends it commands, its listeners and the overlays it was shown. */
 async function mount() {
   const listeners = new Set<(command: DesktopCommand) => void>();
+  const overlays: DesktopOverlay[] = [];
   const desktop = {
     onCommand(listener: (command: DesktopCommand) => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    showOverlay: (overlay: DesktopOverlay) => overlays.push(overlay),
   };
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -67,7 +70,7 @@ async function mount() {
   const send = async (...commands: DesktopCommand[]) => {
     for (const command of commands) await act(async () => listeners.forEach((listener) => listener(command)));
   };
-  return { send, listeners };
+  return { send, listeners, overlays };
 }
 
 describe("CallRoom in the desktop app", () => {
@@ -111,5 +114,24 @@ describe("CallRoom in the desktop app", () => {
     await notice(true);
     await send({ type: "fast" });
     expect(fasts).toEqual([true, false]);
+  });
+
+  it("hands the app ⚡'s marks and the agent's pointer while the shared browser is on the stage", async () => {
+    const { overlays } = await mount();
+    const notice = (value: CallNotice) => act(async () => started.at(-1)?.onNotice(value));
+    const mark = { id: "m1", shape: "box", x: 100, y: 200 } as const;
+    const last = () => overlays.at(-1);
+
+    await notice({ type: "fast", on: true });
+    await notice({ type: "overlay", id: "m1", overlay: mark });
+    expect(last()).toEqual({ marks: [], pointer: null });
+
+    await notice({ type: "screen", on: true, source: "browser" });
+    await notice({ type: "screen-stream", stream: new MediaStream() });
+    await notice({ type: "pointer", x: 0.25, y: 0.5, click: true });
+    expect(last()).toEqual({ marks: [mark], pointer: { x: 0.25, y: 0.5, clicks: 1 } });
+
+    await notice({ type: "fast", on: false });
+    expect(last()).toEqual({ marks: [], pointer: { x: 0.25, y: 0.5, clicks: 1 } });
   });
 });

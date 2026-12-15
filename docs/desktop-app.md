@@ -42,6 +42,16 @@ Three more shortcuts work from any app, and each has an item in the Call menu:
 
 Stop does not use Esc, as Skydive's double Esc does. A global Esc would stop every other app from getting Esc. If the page comes from an omp you started yourself, or from `URUN_LIVE_PAGE_URL`, the app cannot reach that agent. Stop then tells you to stop it where it runs.
 
+## Overlay
+
+In ⚡ fast mode the agent draws marks (box, circle, arrow, text) on the shared screen, and its pointer moves on the shared browser. The call page draws both on its stage. When the call window is hidden, minimized or behind another app, the app draws them in an overlay window instead. That window is transparent, ignores the mouse, stays above every other window (full-screen apps included), and appears on every desktop. It covers the display the call window is on. The shared screen's 16:9 frame is fit whole into it, as on the stage. It disappears when there is nothing to draw or when the call window comes to the front.
+
+The shared screen is the bot's browser or the call's own desktop, not yours. So a mark shows where it falls on that screen, not on the app under it.
+
+The path: `CallRoom` → `window.urunDesktop.showOverlay` (preload) → the main process (`app/src/overlay.ts`) → the overlay window (`overlay.html`, `overlay-view.ts`). Both renderers share the geometry in `page/src/screenOverlay.ts`.
+
+On Linux the overlay needs a compositing window manager; without one it paints black. `"overlay": false` in `settings.json` turns it off.
+
 ## Shortcut settings
 
 Shortcuts are set in `settings.json` in the app's user data folder (on macOS, `~/Library/Application Support/uRun Live/`):
