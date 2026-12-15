@@ -51,7 +51,7 @@ const chrome = findChromium();
 
 describe.skipIf(!process.env.DEXTER_E2E || !key || !chrome)("held Dexter on prod lax", () => {
 	const server = Bun.serve({ port: 0, fetch: () => new Response(DESK, { headers: { "content-type": "text/html" } }) });
-	const share = new ScreenShare({ state: () => {}, h264: () => {}, failed: () => {} });
+	const share = new ScreenShare({ state: () => {}, h264: () => {}, failed: () => {}, activity: () => {}, tabs: () => {} });
 	const held: HeldDexter[] = [];
 	afterAll(async () => {
 		await Promise.all(held.map(dexter => dexter.close()));

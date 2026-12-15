@@ -14,7 +14,7 @@ Notes for contributors. Each source file opens with a comment that explains it i
 | `src/router.ts` | The `urun-live:request` hook (below) |
 | `src/avatar.ts`, `src/ltxDirector.ts`, `src/avatar-video.ts` | Avatar prompts, and the child process that streams the avatar |
 | `video/ltx-tap.mjs` | That child process: it runs under Node and joins the avatar's realtime video room |
-| `src/screen.ts`, `src/desktop.ts`, `src/human-input.ts`, `src/x11-input.ts` | Screen share and the caller's input on it |
+| `src/screen.ts`, `src/desktop.ts`, `src/human-input.ts`, `src/x11-input.ts`, `src/browser-activity.ts` | Screen share, the caller's input on it, and the agent's browser activity shown to the caller |
 | `src/front-door.ts`, `src/program.ts`, `src/executor.ts`, `src/dom.ts`, `src/act.ts`, `src/dexter.ts`, `src/dexter-held.ts`, `src/overlay.ts`, `src/screen-room.ts`, `video/screen-pub.mjs` | ⚡ Fast mode: Sense hearing the caller first, the planner's task programs and their steps, Dexter's pointer gestures, the session's acts and marks, and the screen published into its room (below) |
 | `src/camera-stills.ts` | The caller's camera, sent to the voice agent as still images |
 | `src/create/` | Create mode: the workspace, shot generator, recorder and export (below) |
