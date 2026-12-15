@@ -16,7 +16,7 @@ const chrome = findChromium();
 
 describe.skipIf(!chrome)("dropOnPage", () => {
 	const server = Bun.serve({ port: 0, fetch: request => new Response(new URL(request.url).pathname === "/canvas" ? CANVAS : DESKTOP, { headers: { "content-type": "text/html" } }) });
-	const share = new ScreenShare({ state: () => {}, h264: () => {}, failed: () => {} });
+	const share = new ScreenShare({ state: () => {}, h264: () => {}, failed: () => {}, activity: () => {}, tabs: () => {} });
 	let tab: BrowserTab;
 
 	beforeAll(async () => {
