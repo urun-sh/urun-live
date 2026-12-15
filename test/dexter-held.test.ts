@@ -2,7 +2,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { ClientMessage, Row, ServerMessage } from "../src/dexter";
-import { blankJpeg, type DexterLink, type DexterScreen, HeldDexter, VIEW } from "../src/dexter-held";
+import { blankJpeg, type DexterLink, type DexterScreen, dropTarget, HeldDexter, VIEW } from "../src/dexter-held";
 
 const SERVER_CONFIG: ServerMessage = {
 	type: "server_config",
@@ -195,6 +195,7 @@ describe("HeldDexter", () => {
 		expect(result.rttMs).toHaveLength(1);
 		expect(result.inferenceMs).toEqual([40]);
 		expect(result.pressMs).toBeLessThan(result.releaseMs as number);
+		expect(result.release).toEqual([0.75, 0.5]);
 		expect(closed()).toBe(true);
 
 		const link = hub.links[0];
@@ -207,5 +208,13 @@ describe("HeldDexter", () => {
 		expect(obs.find(message => message.frame_id === 3)).toMatchObject({ state: [0.5, 0.5, 1, 0, 0] });
 		await held.close();
 		expect(link.closes).toBe(1);
+	});
+});
+
+describe("dropTarget", () => {
+	it("is a drag's last quoted name, and nothing for other gestures", () => {
+		expect(dropTarget('Drag the "report.txt" icon onto the "Trash" icon at the bottom right')).toBe("Trash");
+		expect(dropTarget('Click the "Trash" icon')).toBeUndefined();
+		expect(dropTarget("Drag a selection box around the photos")).toBeUndefined();
 	});
 });
