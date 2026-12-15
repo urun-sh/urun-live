@@ -26,6 +26,7 @@ import {
   type CallState,
   type HostInput,
   type CallVoice,
+  type FastMark,
   type HostCall,
   type CallNotice,
 } from "./callHost";
@@ -145,6 +146,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   /** Clip and export files the bot sent, as object URLs by id; `requested` are on their way. */
   const [createMedia, setCreateMedia] = useState<Record<string, string>>({});
   const createUrls = useRef(new Map<string, string>());
+  /** ⚡ Fast mode: null while the bot has none, else on or off; the fast pilot's marks on the screen. */
+  const [fast, setFastMode] = useState<boolean | null>(null);
+  const [marks, setMarks] = useState<FastMark[]>([]);
   const requested = useRef(new Set<string>());
   /** What the stage plays instead of the bot's video; a new `key` starts it over. */
   const [monitor, setMonitor] = useState<{ source: MonitorSource; key: number } | null>(null);
@@ -245,6 +249,15 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         setLog((current) => [...current, refusal].slice(-LOG_LINES));
         setTimeout(() => setLog((current) => current.filter((line) => line.id !== id)), LOG_LINE_MS);
         return;
+      }
+      case "fast":
+        if (!notice.on) setMarks([]);
+        return setFastMode(notice.on);
+      case "overlay": {
+        const { mark, clear } = notice;
+        return setMarks((current) =>
+          mark ? [...current.filter((each) => each.id !== mark.id), mark] : current.filter((each) => each.id !== clear),
+        );
       }
       case "audio-blocked":
         return setAudioBlocked(true);
@@ -669,6 +682,28 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
                       </span>
                     </div>
                   ) : null}
+                  {browserShown && marks.length > 0 && !driving ? (
+                    <div
+                      className="oc-screenmap"
+                      aria-hidden="true"
+                      style={screenFrame ? ({ "--oc-sar": screenFrame.width / screenFrame.height } as CSSProperties) : undefined}
+                    >
+                      {marks.map((mark) => (
+                        <span
+                          key={mark.id}
+                          className="oc-mark"
+                          data-shape={mark.shape}
+                          style={{
+                            left: `${mark.x * 100}%`,
+                            top: `${mark.y * 100}%`,
+                            ...(mark.shape === "box" ? { width: `${mark.w * 100}%`, height: `${mark.h * 100}%` } : {}),
+                          }}
+                        >
+                          {mark.text}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                 </>
               }
             >
@@ -871,6 +906,16 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
             disabled={phase !== "live"}
             onClick={() => call.current?.setCreate(!createOn)}
           />
+          {fast === null ? null : (
+            <Control
+              label={fast ? "Fast mode off" : "Fast mode"}
+              off={!fast}
+              path={BOLT}
+              slash={false}
+              disabled={phase !== "live"}
+              onClick={() => call.current?.setFast(!fast)}
+            />
+          )}
           <Control
             label={unread > 0 ? `Chat, ${unread} new` : chatOpen ? "Close chat" : "Chat"}
             off={!chatOpen}
@@ -1358,6 +1403,8 @@ const FULLSCREEN_EXIT = "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v
 /** An eye: the agent is looking at the caller's camera. */
 const EYE =
   "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z";
+/** A lightning bolt: ⚡ fast mode. */
+const BOLT = "M7 2v11h3v9l7-12h-4l4-8z";
 /** A clapperboard. */
 const MOVIE =
   "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z";

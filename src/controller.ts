@@ -29,7 +29,8 @@ import type { HumanInput } from "./human-input";
 import { liveWebSocketUrl, type UrunCredentials } from "./config";
 import { LiveConnection } from "./connection";
 import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
-import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
+import { DEFAULT_PILOT_MODEL, type Escalation, type EscalationResult, FRAME_HEIGHT, FRAME_WIDTH, percentile, Pilot, type PilotHandlers, type StepTiming } from "./fast";
+import { agentFinalMessage, claimedAnswerMessage, escalationPrompt, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, ScreenShare, screenShareProblem } from "./screen";
 import {
 	chunkText,
@@ -56,6 +57,9 @@ export const CAMERA_STILL_MS = 3_000;
 const BARGE_IN_MS = 1_000;
 /** A share the coding agent has not used for this long, while it is idle, turns off. */
 const SHARE_IDLE_MS = 60_000;
+/** Fast mode: a pilot reply this old answers no later request; a request the pilot has not answered this long is answered as unfinished. */
+const PILOT_REPLY_MS = 15_000;
+const PILOT_ANSWER_MS = 90_000;
 
 export interface Message {
 	role?: string;
@@ -176,6 +180,15 @@ export class LiveController {
 	#agentPaused = false;
 	/** Agent turns that giving the screen back started; their final answers are spoken session-wide (no delegation). */
 	#resumedTurns = 0;
+	/** ⚡ Fast mode: the pilot drives the shared browser and answers the voice session's requests. */
+	#fast = false;
+	#pilot: Pilot | undefined;
+	/** Delegations the pilot answers, oldest first; pilot replies no delegation took yet, oldest first. */
+	#pilotOpen: string[] = [];
+	#pilotReplies: { text: string; at: number }[] = [];
+	/** The pilot's escalations waiting on coding agent turns, oldest first. */
+	#escalations: PromiseWithResolvers<EscalationResult>[] = [];
+	#fastSteps: StepTiming[] = [];
 
 	constructor(pi: ExtensionAPI) {
 		this.#pi = pi;
@@ -290,6 +303,7 @@ export class LiveController {
 			this.#stillTimer = setInterval(() => this.#guard(() => this.#sendCameraStill()), CAMERA_STILL_MS);
 			this.#bridge.send({ type: "share", ...this.#share });
 			this.#bridge.send({ type: "control", human: false });
+			this.#bridge.send({ type: "fast", on: false });
 			this.#sendAvatarGrant();
 			// The browser share launches Chromium only when turned on; its files are copied to local disk
 			// now, so that launch does not page Chromium in from a network home.
@@ -572,6 +586,11 @@ export class LiveController {
 	/** The coding agent finished: speak its final message and close the oldest open delegation. */
 	onAgentFinished(text: string): void {
 		this.#armShareIdle();
+		const escalation = this.#escalations.shift();
+		if (escalation) {
+			escalation.resolve({ result: text || "The coding agent finished without a written summary." });
+			return;
+		}
 		const id = this.#open.shift();
 		const resumed = !id && this.#resumedTurns > 0;
 		if (resumed) this.#resumedTurns -= 1;
@@ -643,6 +662,10 @@ export class LiveController {
 	#dispatch(delegationId: string): void {
 		const ctx = this.#ctx;
 		if (!ctx || !this.active) return;
+		if (this.#pilot?.open) {
+			this.#dispatchToPilot(delegationId);
+			return;
+		}
 		const request = this.#tracker.take();
 		if (!request) {
 			this.#notify("Voice delegation arrived without a transcript; nothing to run.", "warning");
@@ -663,6 +686,52 @@ export class LiveController {
 		}
 		this.#status("working…");
 		this.#pi.sendUserMessage(voiceRequestPrompt(request, this.#bridge ? { browser: this.#screen?.cdpUrl, computer: this.#share.computer } : undefined), ctx.isIdle() ? undefined : { deliverAs: "steer" });
+	}
+
+	/** Fast mode: the pilot heard the request too and answers it in its own time (#pilotReply). */
+	#dispatchToPilot(delegationId: string): void {
+		this.#tracker.take();
+		this.#open = this.#open.filter(id => id !== delegationId);
+		const now = Date.now();
+		this.#pilotReplies = this.#pilotReplies.filter(reply => now - reply.at < PILOT_REPLY_MS);
+		const reply = this.#pilotReplies.shift();
+		if (reply) {
+			this.#speak(delegationId, claimedAnswerMessage(reply.text));
+			return;
+		}
+		this.#pilotOpen.push(delegationId);
+		this.#status("fast: on it…");
+		setTimeout(
+			() =>
+				this.#guard(() => {
+					if (!this.#pilotOpen.includes(delegationId)) return;
+					this.#pilotOpen = this.#pilotOpen.filter(id => id !== delegationId);
+					if (this.active) this.#speak(delegationId, claimedAnswerMessage("The fast pilot did not finish that in time."));
+				}),
+			PILOT_ANSWER_MS,
+		);
+	}
+
+	/** The pilot's closing words for a turn: the answer to the oldest request it holds. */
+	#pilotReply(text: string): void {
+		const id = this.#pilotOpen.shift();
+		if (!id) {
+			this.#pilotReplies.push({ text, at: Date.now() });
+			return;
+		}
+		if (this.active) this.#speak(id, claimedAnswerMessage(text));
+		this.#status(this.#idleStatus());
+	}
+
+	#escalate(escalation: Escalation): Promise<EscalationResult> {
+		const ctx = this.#ctx;
+		if (!ctx) return Promise.resolve({ result: "No coding agent is attached to this call." });
+		const pending = Promise.withResolvers<EscalationResult>();
+		this.#escalations.push(pending);
+		this.#status("fast: asking the coding agent…");
+		const screen = this.#bridge ? { browser: this.#screen?.cdpUrl, computer: this.#share.computer } : undefined;
+		this.#pi.sendUserMessage(escalationPrompt(escalation.goal, escalation.context, screen), ctx.isIdle() ? undefined : { deliverAs: "steer" });
+		return pending.promise;
 	}
 
 	/** Speaks into delegation `id` on behalf of whoever claimed its request. */
@@ -688,6 +757,7 @@ export class LiveController {
 				// Without headphones, send silence while the assistant is audible so it does not hear itself.
 				const gated = !this.#headphones && this.#speaker.active;
 				connection.send(inputAudioAppend(gated ? new Uint8Array(pcm.length) : pcm));
+				this.#pilot?.sendAudio(gated ? new Uint8Array(pcm.length) : pcm);
 			},
 			error => this.#fail(error),
 		);
@@ -702,7 +772,9 @@ export class LiveController {
 		};
 		return BridgeAudio.open(url, {
 			onAudio: pcm => {
-				if (!this.#micMuted) this.#connection?.send(inputAudioAppend(pcm));
+				if (this.#micMuted) return;
+				this.#connection?.send(inputAudioAppend(pcm));
+				this.#pilot?.sendAudio(pcm);
 			},
 			onMute: muted => this.#guard(() => this.setMuted(muted)),
 			// The camera is on from its video-enable; frames alone do not turn it on (the page renders from state).
@@ -733,6 +805,11 @@ export class LiveController {
 			},
 			onStop: () => this.#guard(() => this.stop()),
 			onControl: human => this.#guard(() => this.setHumanControl(human)),
+			onFast: on => {
+				this.setFast(on).catch((error: unknown) => {
+					this.#notify(`uRun Live fast mode: ${error instanceof Error ? error.message : String(error)}`, "warning");
+				});
+			},
 			onInput: input => this.#guard(() => this.#humanInput(input)),
 			onCreate: frame => this.#guard(() => this.#onCreateFrame(frame)),
 			onAvatarDirect: (room, on) =>
@@ -758,6 +835,7 @@ export class LiveController {
 		this.#shareIdleTimer = undefined;
 		this.#human = false;
 		this.#agentPaused = false;
+		this.#closePilot();
 		this.#screen?.stop();
 		this.#screen = undefined;
 		this.#share = { browser: false, computer: false };
@@ -816,6 +894,8 @@ export class LiveController {
 		}
 		this.#human = on;
 		bridge.send({ type: "control", human: on, source: screen?.shown });
+		if (on) this.#pilot?.preempt();
+		else this.#pilot?.resume();
 		const ctx = this.#ctx;
 		if (on) {
 			clearTimeout(this.#shareIdleTimer);
@@ -845,6 +925,99 @@ export class LiveController {
 
 	#humanInput(input: HumanInput): void {
 		if (this.#human) this.#screen?.input(input);
+	}
+
+	get fast(): boolean {
+		return this.#fast;
+	}
+
+	/** Fast mode this call: on or off, pilot steps taken, and their screen-change-to-action p50/p95. */
+	get fastStats(): { on: boolean; steps: number; p50Ms: number; p95Ms: number } {
+		const values = this.#fastSteps.map(step => step.screenToActionMs);
+		return { on: this.#fast, steps: values.length, p50Ms: percentile(values, 50), p95Ms: percentile(values, 95) };
+	}
+
+	/**
+	 * ⚡ Fast mode on a call (`fast {on}` from the page, `/urun-live fast on|off`). On: the pilot
+	 * (fast.ts) hears the call, watches the shared browser (turned on for it) and drives it itself,
+	 * and the voice session's requests go to it instead of the coding agent, which it reaches only
+	 * through escalate. Off (the default): every request goes to the coding agent, as without it.
+	 * Resolves with the mode now; rejects when no call page is live or the pilot cannot start.
+	 */
+	async setFast(on: boolean): Promise<boolean> {
+		if (!on) {
+			this.#closePilot();
+			return false;
+		}
+		const bridge = this.#bridge;
+		const credentials = this.#credentials;
+		if (!bridge || !this.#bridgeReady || !credentials) throw new Error("fast mode runs on a call with the call page");
+		if (this.#fast) return true;
+		this.#fast = true;
+		bridge.send({ type: "fast", on: true });
+		try {
+			if (!this.#share.browser) await this.setShare("browser", true);
+			const model = process.env.URUN_LIVE_PILOT_MODEL?.trim() || DEFAULT_PILOT_MODEL;
+			const pilot = await Pilot.connect(credentials.baseUrl, credentials.apiKey, model, this.#pilotHandlers());
+			if (!this.#fast || this.#bridge !== bridge) {
+				pilot.close();
+				throw new Error("fast mode turned off while the pilot started");
+			}
+			this.#pilot = pilot;
+		} catch (error) {
+			this.#closePilot();
+			throw error;
+		}
+		this.#status(this.#idleStatus());
+		return true;
+	}
+
+	#pilotHandlers(): PilotHandlers {
+		return {
+			act: async act => {
+				const screen = this.#screen;
+				if (!screen) return { ok: false, error: "nothing is shared", ms: 0 };
+				this.onShareUse("browser");
+				if (act.x !== undefined && act.y !== undefined) {
+					const click = act.kind === "click" || act.kind === "double_click" || act.kind === "right_click";
+					this.#bridge?.send({ type: "pointer", x: act.x / FRAME_WIDTH, y: act.y / FRAME_HEIGHT, click });
+				}
+				return screen.act(act);
+			},
+			frame: async () => this.#screen?.pilotFrame(),
+			overlay: async overlay => {
+				const bridge = this.#bridge;
+				if (!bridge) return { ok: false };
+				bridge.send({ type: "overlay", ...overlay, frame: { width: FRAME_WIDTH, height: FRAME_HEIGHT } });
+				return { ok: true };
+			},
+			escalate: escalation => this.#escalate(escalation),
+			onReply: text => this.#guard(() => this.#pilotReply(text)),
+			onStep: timing => {
+				this.#fastSteps.push(timing);
+				this.#bridge?.send({ type: "fast-step", ...timing });
+			},
+			onClose: reason =>
+				this.#guard(() => {
+					if (!this.#pilot) return;
+					this.#notify(`uRun Live fast pilot closed (${reason}); fast mode is off.`, "warning");
+					this.#closePilot();
+				}),
+		};
+	}
+
+	/** Fast mode off: the pilot closes, and requests it still held are answered as unfinished. */
+	#closePilot(): void {
+		const pilot = this.#pilot;
+		const wasOn = this.#fast;
+		this.#pilot = undefined;
+		this.#fast = false;
+		pilot?.close();
+		for (const id of this.#pilotOpen.splice(0)) {
+			if (this.active) this.#speak(id, claimedAnswerMessage("Fast mode turned off before that finished."));
+		}
+		this.#pilotReplies = [];
+		if (wasOn) this.#bridge?.send({ type: "fast", on: false });
 	}
 
 	async #handBack(screen: ScreenShare | undefined, paused: boolean): Promise<void> {

@@ -68,6 +68,19 @@ export function claimedAnswerMessage(text: string): string {
 	return `The answer to the user's request follows; say it to the user in short spoken words.\n\n${text}`;
 }
 
+/** The fast pilot's `escalate` call as a coding agent turn (fast mode); its final message is the result. */
+export function escalationPrompt(goal: string, context: string, screen?: CallScreen): string {
+	const hint = screen ? screenHint(screen) : "";
+	return `<fast-escalation>
+The fast pilot driving the shared screen on the voice call handed you a task it cannot do with clicks and keys.
+
+Goal: ${goal}
+Context: ${context}
+
+Do the work, then end with a short final message: the result, or the steps the pilot should take on the screen, one per line.${hint}
+</fast-escalation>`;
+}
+
 /** The coding agent's blocked browser or computer call while the caller drives the shared screen. */
 export const HUMAN_CONTROL_BLOCK =
 	"The caller took control of the shared screen on the call and is using it now (a captcha, a login). Do not use the browser or the computer until they give it back: say you are waiting for them and end your turn; a message with a screenshot of the screen arrives when they do.";

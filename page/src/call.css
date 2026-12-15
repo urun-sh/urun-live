@@ -1289,6 +1289,45 @@ body {
   }
 }
 
+/* The fast pilot's marks over the shared browser: a circle or arrow at a point, a box, a label. */
+.oc-mark {
+  position: absolute;
+  box-sizing: border-box;
+  animation: oc-fade 150ms ease-out;
+}
+.oc-mark[data-shape="circle"] {
+  width: 44px;
+  height: 44px;
+  translate: -50% -50%;
+  border: 3px solid var(--oc-accent-ring);
+  border-radius: 50%;
+}
+.oc-mark[data-shape="box"] {
+  border: 3px solid var(--oc-accent-ring);
+  border-radius: 4px;
+}
+.oc-mark[data-shape="arrow"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 10px solid transparent;
+  border-top-color: var(--oc-accent-ring);
+  translate: -50% -100%;
+}
+.oc-mark[data-shape="text"],
+.oc-mark[data-shape="box"]:not(:empty),
+.oc-mark[data-shape="arrow"]:not(:empty) {
+  font: 600 13px/1.3 system-ui, sans-serif;
+  color: #fff;
+}
+.oc-mark[data-shape="text"] {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: oklch(20% 0.02 266 / 85%);
+  white-space: nowrap;
+}
+
 /* The shared browser's tabs, and a toolbar with its address bar, above the screen. */
 .oc-presentmain {
   flex: 1;

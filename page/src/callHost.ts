@@ -56,6 +56,11 @@
 // op}` and `create-export {aspect}` change the workspace, and a stale or bad edit is answered with
 // `create-refused`.
 //
+// ⚡ Fast mode: a bot that has it says `{type: "fast", on}` (off at the start); `{type: "fast", on}`
+// from the page asks to turn it on or off, and the bot answers with the mode now. While on, the bot's
+// fast pilot draws marks over its shared screen as `overlay {id, shape, x?, y?, w?, h?, text?, frame}`,
+// points in pixels of `frame` {width, height}; shape "clear" removes mark `id`.
+//
 // Screen shape: `{type: "aspect", width, height}` is the caller's screen shape as a ratio (the call's stage, or
 // the shape picked in the aspect menu), sent at every `ready` and again at every change: the bot sizes its shared
 // browser to it and asks its avatar's video for the matching orientation.
@@ -116,6 +121,17 @@ export type CallVoice = { id: string; label: string; hint?: string };
 /** One tab of the bot's shared browser. */
 export type BrowserTab = { id: string; title: string; url: string };
 
+/** A fast pilot's mark over the shared screen; `x`, `y`, `w`, `h` are 0..1 of the shared frame. */
+export type FastMark = {
+  id: string;
+  shape: "circle" | "arrow" | "box" | "text";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  text?: string;
+};
+
 export type AgentState = "idle" | "working" | "paused";
 
 export type CallNotice =
@@ -155,6 +171,10 @@ export type CallNotice =
   | ({ type: "create-media" } & CreateMedia)
   /** The bot refused a Create edit or request (a stale version, a clip that is gone). */
   | { type: "create-refused"; reason: string }
+  /** The bot has ⚡ fast mode, on or off now. */
+  | { type: "fast"; on: boolean }
+  /** A fast pilot's mark: `mark` drawn (replacing one with its id), or mark `clear` removed. */
+  | { type: "overlay"; mark: FastMark | null; clear?: string }
   /** The browser holds audio until a tap: call resumeAudio() from a click handler. */
   | { type: "audio-blocked" }
   | { type: "ended"; reason: string };
@@ -203,6 +223,8 @@ export type HostCall = {
   setAspect(width: number, height: number): void;
   /** Turn Create mode on or off; the bot answers with `create-timeline`. */
   setCreate(on: boolean): void;
+  /** Turn ⚡ fast mode on or off; the bot answers with `fast`. */
+  setFast(on: boolean): void;
   /** Ask for a ready clip's or export's mp4; it comes as `create-media`. */
   fetchCreateMedia(id: string): void;
   /** One edit of the workspace at `version`, the one the page shows. */
@@ -870,6 +892,15 @@ export function startCall(options: CallHostOptions): HostCall {
       }
       case "create-refused":
         return onNotice({ type: "create-refused", reason: typeof frame.reason === "string" ? frame.reason : "" });
+      case "fast":
+        if (typeof frame.on !== "boolean") return;
+        return onNotice({ type: "fast", on: frame.on });
+      case "overlay": {
+        if (typeof frame.id !== "string" || !frame.id) return;
+        if (frame.shape === "clear") return onNotice({ type: "overlay", mark: null, clear: frame.id });
+        const mark = fastMarkOf(frame);
+        return mark ? onNotice({ type: "overlay", mark }) : undefined;
+      }
       default:
         return; // Unknown types are ignored (schema v2).
     }
@@ -933,6 +964,9 @@ export function startCall(options: CallHostOptions): HostCall {
     setCreate(on: boolean) {
       send({ type: "create", on });
     },
+    setFast(on: boolean) {
+      send({ type: "fast", on });
+    },
     fetchCreateMedia(id: string) {
       send({ type: "create-play", id });
     },
@@ -959,4 +993,20 @@ export function startCall(options: CallHostOptions): HostCall {
       end("You hung up.");
     },
   };
+}
+
+/** An `overlay` frame's mark in fractions of its `frame`, or null when it is not one. */
+export function fastMarkOf(frame: Record<string, unknown>): FastMark | null {
+  const { id, shape, text } = frame;
+  const size = frame.frame as { width?: unknown; height?: unknown } | undefined;
+  const width = Number(size?.width);
+  const height = Number(size?.height);
+  if (typeof id !== "string" || !(width > 0 && height > 0)) return null;
+  if (shape !== "circle" && shape !== "arrow" && shape !== "box" && shape !== "text") return null;
+  const x = Number(frame.x ?? 0) / width;
+  const y = Number(frame.y ?? 0) / height;
+  const w = Number(frame.w ?? 0) / width;
+  const h = Number(frame.h ?? 0) / height;
+  if (![x, y, w, h].every(Number.isFinite)) return null;
+  return { id, shape, x, y, w, h, ...(typeof text === "string" && text ? { text } : {}) };
 }

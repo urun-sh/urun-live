@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { type Act, type ActResult, addressUrl, FRAME_WIDTH, parseKeys } from "./fast";
 import { BrowserInputMapper, DesktopInput, type HumanInput } from "./human-input";
 
 export const SCREEN_WIDTH = 1920;
@@ -35,6 +36,18 @@ const START_PAGE = `data:text/html,${encodeURIComponent(
 )}`;
 const ACCESS_UNIT_DELIMITER = Buffer.from([0, 0, 0, 1, 9]);
 const BLANK_URL = /^(about:blank|chrome:\/\/newtab\/?|chrome-search:|devtools:)/;
+/** A pilot step's effect: a paint this long after an input, a navigation this long to start
+ *  loading, then the page polled until it is interactive, for this long at most. */
+const SETTLE_STEP_MS = 150;
+const SETTLE_NAVIGATION_MS = 100;
+const SETTLE_POLL_MS = 50;
+const SETTLE_MAX_MS = 5_000;
+
+function delay(ms: number): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	setTimeout(resolve, ms);
+	return promise;
+}
 
 /** What the call shows of the share: `screen {on, title, source}` on the bridge. */
 export interface ScreenState {
@@ -274,6 +287,8 @@ export class ScreenShare {
 	#desktopInput: { display: string; input: Promise<DesktopInput> } | undefined;
 	/** The caller's input lands in the order sent, whatever each step awaits. */
 	#inputQueue: Promise<void> = Promise.resolve();
+	/** The fast pilot's emulated address bar: what it typed since Ctrl+L, while one is open. */
+	#address: string | undefined;
 
 	constructor(handlers: ScreenShareHandlers) {
 		this.#handlers = handlers;
@@ -420,6 +435,172 @@ export class ScreenShare {
 		child.on("exit", done.resolve);
 		child.on("error", () => done.resolve(null));
 		return (await done.promise) === 0 && chunks.length ? Buffer.concat(chunks).toString("base64") : undefined;
+	}
+
+	/** The shared browser's tab as the fast pilot sees it: JPEG (base64), its viewport scaled to
+	 *  FRAME_WIDTH wide. Undefined while no tab is attached. */
+	async pilotFrame(): Promise<string | undefined> {
+		const page = this.#page();
+		if (!page) return undefined;
+		const metrics = (await page.send("Page.getLayoutMetrics")) as { cssVisualViewport: { pageX: number; pageY: number; clientWidth: number; clientHeight: number } };
+		const view = metrics.cssVisualViewport;
+		const clip = { x: view.pageX, y: view.pageY, width: view.clientWidth, height: view.clientHeight, scale: FRAME_WIDTH / view.clientWidth };
+		const { data } = (await page.send("Page.captureScreenshot", { format: "jpeg", quality: 70, clip })) as { data: string };
+		return data;
+	}
+
+	/** One fast-pilot step on the shared browser's tab (fast.ts); resolves once the page settled. */
+	async act(act: Act): Promise<ActResult> {
+		const started = Date.now();
+		const page = this.#page();
+		if (!page) return { ok: false, error: "no shared browser tab", ms: 0 };
+		this.show("browser");
+		const fail = (error: string): ActResult => ({ ok: false, error, ms: Date.now() - started });
+		const scale = this.#viewport.width / FRAME_WIDTH;
+		const point = async (): Promise<{ x: number; y: number } | string> => {
+			if (act.target?.css) {
+				const expression = `(() => { const el = document.querySelector(${JSON.stringify(act.target.css)}); if (!el) return null; el.scrollIntoView({ block: "center", inline: "center" }); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`;
+				const { result } = (await page.send("Runtime.evaluate", { expression, returnByValue: true })) as { result: { value: [number, number] | null } };
+				if (result.value) return { x: result.value[0], y: result.value[1] };
+				if (act.x === undefined || act.y === undefined) return `no element matches ${act.target.css}`;
+			} else if (act.target?.ax_ref) return "ax_ref targets are not supported in the browser; use css or x,y";
+			if (act.x === undefined || act.y === undefined) return { x: this.#viewport.width / 2, y: this.#viewport.height / 2 };
+			return { x: act.x * scale, y: act.y * scale };
+		};
+		const mouse = (type: string, x: number, y: number, extra: Record<string, unknown> = {}) => page.send("Input.dispatchMouseEvent", { type, x, y, ...extra });
+		const press = async (x: number, y: number, button: "left" | "right", clickCount: number): Promise<void> => {
+			await mouse("mouseMoved", x, y);
+			for (let count = 1; count <= clickCount; count++) {
+				await mouse("mousePressed", x, y, { button, buttons: button === "left" ? 1 : 2, clickCount: count });
+				await mouse("mouseReleased", x, y, { button, buttons: 0, clickCount: count });
+			}
+		};
+		let navigated = false;
+		try {
+			if (act.kind !== "type" && act.kind !== "key") this.#address = undefined;
+			switch (act.kind) {
+				case "click":
+				case "double_click":
+				case "right_click":
+				case "move": {
+					const at = await point();
+					if (typeof at === "string") return fail(at);
+					if (act.kind === "move") await mouse("mouseMoved", at.x, at.y);
+					else await press(at.x, at.y, act.kind === "right_click" ? "right" : "left", act.kind === "double_click" ? 2 : 1);
+					break;
+				}
+				case "drag": {
+					const points = act.path?.map(([x, y]) => ({ x: x * scale, y: y * scale })) ?? [];
+					if (!points.length && act.x !== undefined && act.y !== undefined) {
+						points.push({ x: act.x * scale, y: act.y * scale }, { x: (act.x + (act.dx ?? 0)) * scale, y: (act.y + (act.dy ?? 0)) * scale });
+					}
+					const [first, ...rest] = points;
+					if (!first || !rest.length) return fail("drag needs at least two points");
+					await mouse("mouseMoved", first.x, first.y);
+					await mouse("mousePressed", first.x, first.y, { button: "left", buttons: 1, clickCount: 1 });
+					for (const p of rest) await mouse("mouseMoved", p.x, p.y, { button: "left", buttons: 1 });
+					const last = rest[rest.length - 1];
+					await mouse("mouseReleased", last.x, last.y, { button: "left", buttons: 0, clickCount: 1 });
+					break;
+				}
+				case "scroll": {
+					const at = await point();
+					if (typeof at === "string") return fail(at);
+					await mouse("mouseWheel", at.x, at.y, { deltaX: act.dx ?? 0, deltaY: act.dy ?? 0 });
+					break;
+				}
+				case "type": {
+					const text = act.text ?? "";
+					if (this.#address !== undefined) this.#address += text;
+					else {
+						if (act.target?.css || act.x !== undefined) {
+							const at = await point();
+							if (typeof at === "string") return fail(at);
+							await press(at.x, at.y, "left", 1);
+						}
+						await page.send("Input.insertText", { text });
+					}
+					break;
+				}
+				case "key": {
+					const chords = parseKeys(act.keys ?? "");
+					if (typeof chords === "string") return fail(chords);
+					for (const chord of chords) {
+						// The headless tab has no address bar: Ctrl+L, Alt+D and F6 open an emulated one,
+						// which the typed text fills and Enter opens.
+						const focusAddress = (chord.mods === 2 && chord.key.toLowerCase() === "l") || (chord.mods === 1 && chord.key.toLowerCase() === "d") || (chord.mods === 0 && chord.key === "F6");
+						if (focusAddress) {
+							this.#address = "";
+							continue;
+						}
+						if (this.#address !== undefined) {
+							if (chord.key === "Enter" && chord.mods === 0) {
+								const typed = this.#address.trim();
+								this.#address = undefined;
+								if (!typed) return fail("the address bar is empty");
+								const url = addressUrl(typed);
+								const { errorText } = (await page.send("Page.navigate", { url })) as { errorText?: string };
+								if (errorText) return fail(`${url}: ${errorText}`);
+								navigated = true;
+								continue;
+							}
+							if (chord.key === "Escape") {
+								this.#address = undefined;
+								continue;
+							}
+							if (chord.key === "Backspace") {
+								this.#address = this.#address.slice(0, -1);
+								continue;
+							}
+							if (chord.mods === 2 && chord.key.toLowerCase() === "a") continue;
+							if (chord.text) {
+								this.#address += chord.text;
+								continue;
+							}
+							this.#address = undefined;
+						}
+						for (const modifier of chord.modifiers) {
+							await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: modifier.key, code: modifier.code, windowsVirtualKeyCode: modifier.vk, modifiers: chord.mods });
+						}
+						const base = { key: chord.key, code: chord.code, windowsVirtualKeyCode: chord.vk, nativeVirtualKeyCode: chord.vk, modifiers: chord.mods };
+						await page.send("Input.dispatchKeyEvent", { type: chord.text ? "keyDown" : "rawKeyDown", ...base, ...(chord.text ? { text: chord.text, unmodifiedText: chord.text } : {}) });
+						await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+						for (const modifier of chord.modifiers.toReversed()) {
+							await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: modifier.key, code: modifier.code, windowsVirtualKeyCode: modifier.vk, modifiers: 0 });
+						}
+					}
+					break;
+				}
+			}
+			await this.#settle(navigated);
+		} catch (error) {
+			return fail(error instanceof Error ? error.message : String(error));
+		}
+		return { ok: true, ms: Date.now() - started };
+	}
+
+	/** Waits for the step's effect: a navigation it started loads (to interactive), a paint lands. */
+	async #settle(navigated: boolean): Promise<void> {
+		const deadline = Date.now() + SETTLE_MAX_MS;
+		await delay(navigated ? SETTLE_NAVIGATION_MS : SETTLE_STEP_MS);
+		while (Date.now() < deadline) {
+			const page = this.#page();
+			if (!page) return;
+			const state = await page
+				.send("Runtime.evaluate", { expression: "document.readyState", returnByValue: true })
+				.then(reply => (reply as { result: { value: string } }).result.value)
+				.catch(() => "loading");
+			if (state !== "loading") return;
+			await delay(SETTLE_POLL_MS);
+		}
+	}
+
+	/** CDP on the shared browser's attached tab. */
+	#page(): { send(method: string, params?: Record<string, unknown>): Promise<unknown> } | undefined {
+		const cdp = this.#cdp;
+		const sessionId = this.#active?.sessionId;
+		if (!cdp || !sessionId) return undefined;
+		return { send: (method, params = {}) => cdp.send(method, params, sessionId) };
 	}
 
 	#closeDesktopInput(): void {

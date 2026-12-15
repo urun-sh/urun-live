@@ -13,6 +13,7 @@ Talk to your [omp](https://github.com/can1357/oh-my-pi) or [Pi](https://github.c
 - **Transcripts.** Both sides of the conversation are transcribed live in your session.
 - **Voices.** On a web call, pick one of several voices, or have the agent speak in your own voice.
 - **Create mode.** On a web call, direct short video shots live, cut them into a program, add titles, and export mp4s for 9:16, 1:1 or 16:9. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#create-mode).
+- **⚡ Fast mode.** On a web call, the voice agent drives the shared browser itself, step by step, and calls in the coding agent only when the screen cannot do the job. Off by default. See [docs/fast-mode.md](docs/fast-mode.md).
 
 ## Requirements
 
@@ -70,6 +71,7 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `/urun-live text` | Start a session without audio devices; drive it with `say` and `play` |
 | `/urun-live video [on\|off]` | Turn the avatar on or off during a web call |
 | `/urun-live avatar [look\|reset]` | Show or set the avatar's look and scene |
+| `/urun-live fast [on\|off]` | Turn ⚡ fast mode on or off during a web call |
 | `/urun-live page` | Open the call page in your browser, served from this machine: voice, avatar, camera, screen and chat |
 | `/urun-live bridge <ws-url>` | Connect a web call page to the session |
 | `/urun-live endpoint [url\|reset]` | Show or set the uRun API endpoint |

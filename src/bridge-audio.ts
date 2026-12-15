@@ -11,18 +11,25 @@
  *   in:  mute {muted} | video-enable {who, on} | voice {voice} | media {video:"h264", camera?} |
  *        media-tags | share {target:"browser"|"computer", on} | control {human} |
  *        input {kind, ...} (human-input.ts) | avatar-direct {room, on} | stop |
- *        create {on} | create-play {id} | create-edit {version, op} | create-export {aspect}
+ *        create {on} | create-play {id} | create-edit {version, op} | create-export {aspect} |
+ *        fast {on}
  *   out: status | ready {sessionId} | transcript {who, text} |
  *        state {mic, camera, botVideo} | voices {voices: [{id, label, hint?}], voice} |
  *        share {browser, computer} | screen {on, title, source} | control {human, source?} |
  *        media {video:"h264", camera?:"h264"} | avatar {url, token, gen, room, expiresAt} |
  *        avatar-voice {on} | ended {reason} |
  *        timeline {on, version, title, clips, program, overlays, exports, seconds} |
- *        clip-data {id, kind:"clip"|"export", seq, last, b64} | create-refused {version, reason}
+ *        clip-data {id, kind:"clip"|"export", seq, last, b64} | create-refused {version, reason} |
+ *        fast {on} | fast-step {kind, decideMs, execMs, screenToActionMs, ok} |
+ *        overlay {id, shape, x?, y?, w?, h?, text?, style?, frame: {width, height}} | pointer {x, y, click}
  * `voices` follows `ready` and answers every `voice` pick with the voice now speaking. `control`
  * {human:true} is the caller taking the shared screen (the agent's browser and computer pause), and
  * {human:false} giving it back; the bot answers each, and sends {human:false} after `ready`, so the
  * page shows who drives. Input counts only while the caller has control.
+ * ⚡ Fast mode (fast.ts): `fast {on}` is the caller's toggle, off until asked for; omp answers with
+ * `fast {on}`, the mode now. While on, `fast-step` reports each pilot step's timing, and `overlay`
+ * draws a pilot mark over the shared screen (points in pixels of `frame`; shape "clear" removes id);
+ * `pointer` moves the bot's cursor on the page to each pilot step (fractions of the frame).
  * Avatar direct: with participant tokens, `avatar` hands the page a play-only token
  * for the avatar's SFU room (after `ready`, and again at each token refresh or new room). A page that
  * plays the room itself answers `avatar-direct {room, on:true}`; from then the avatar's video and
@@ -42,6 +49,7 @@
 import type { AvatarViewerGrant } from "./avatar-video";
 import type { CreateFrame } from "./create/session";
 import { type Aspect, type EditOp, isAspect, parseEditOp } from "./create/workspace";
+import type { Overlay, StepTiming } from "./fast";
 import { type HumanInput, parseHumanInput } from "./human-input";
 import type { VoiceOption } from "./voices";
 
@@ -83,6 +91,8 @@ export interface BridgeHandlers {
 	onShare(target: ShareTarget, on: boolean): void;
 	/** The caller takes control of the shared screen (true) or gives it back (false). */
 	onControl(human: boolean): void;
+	/** The caller turned ⚡ fast mode on or off. */
+	onFast(on: boolean): void;
 	/** The caller's pointer, wheel, key or text on the shared screen. */
 	onInput(input: HumanInput): void;
 	/** The page plays the avatar's room `room` itself (true), or stopped or failed to (false). */
@@ -121,6 +131,10 @@ export type BridgeEvent =
 	| ({ type: "avatar"; expiresAt: number | null } & AvatarViewerGrant)
 	| { type: "avatar-voice"; on: boolean }
 	| { type: "ended"; reason: string }
+	| { type: "fast"; on: boolean }
+	| ({ type: "fast-step" } & StepTiming)
+	| ({ type: "overlay"; frame: { width: number; height: number } } & Overlay)
+	| { type: "pointer"; x: number; y: number; click: boolean }
 	| CreateFrame;
 
 export class BridgeAudio {
@@ -180,6 +194,7 @@ export class BridgeAudio {
 			} else if (record.type === "share" && (record.target === "browser" || record.target === "computer") && typeof record.on === "boolean") {
 				handlers.onShare(record.target, record.on);
 			} else if (record.type === "control" && typeof record.human === "boolean") handlers.onControl(record.human);
+			else if (record.type === "fast" && typeof record.on === "boolean") handlers.onFast(record.on);
 			else if (record.type === "input") {
 				const input = parseHumanInput(record);
 				if (input) handlers.onInput(input);
