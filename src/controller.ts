@@ -35,7 +35,7 @@ import type { HumanInput } from "./human-input";
 import { liveWebSocketUrl, normalizeBaseUrl, type UrunCredentials } from "./config";
 import { LiveConnection } from "./connection";
 import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
-import { browserDexterScreen, desktopDexterScreen, HeldDexter } from "./dexter-held";
+import { browserDexterScreen, desktopDexterScreen, dropOnPage, dropTarget, HeldDexter } from "./dexter-held";
 import { checkOnPage, runDomStep } from "./dom";
 import { Executor, PLANNER_MODEL, type Surface } from "./executor";
 import { FrontDoor, openSense } from "./front-door";
@@ -214,6 +214,8 @@ export class LiveController {
 	#frontDoor: FrontDoor | undefined;
 	/** ⚡ fast mode's Dexter session, held while fast mode is on: plays the planner's dexter() steps. */
 	#dexter: HeldDexter | undefined;
+	/** dexter() drags the page saw released on their drop target: the page confirms them, not Sense. */
+	#droppedOnTarget = new WeakSet<StepAction>();
 
 	constructor(pi: ExtensionAPI) {
 		this.#pi = pi;
@@ -1292,8 +1294,8 @@ export class LiveController {
 		return {
 			run: action => this.#runStep(action),
 			check: async (action, until, timeoutMs) => {
-				// Sense confirms a dexter() gesture: the page cannot tell where an item was dropped.
-				if (action.kind === "dexter") return undefined;
+				// A drag the page saw land on its drop target is confirmed; Sense confirms any other gesture.
+				if (action.kind === "dexter") return this.#droppedOnTarget.has(action) || undefined;
 				const tab = await screen.browserTab();
 				return tab ? checkOnPage(tab, action, until, timeoutMs) : undefined;
 			},
@@ -1315,7 +1317,7 @@ export class LiveController {
 			case "browser.go":
 				return this.#runAct({ kind: "navigate", url: action.url });
 			case "dexter":
-				return this.#runDexter(action.instruction);
+				return this.#runDexter(action);
 			case "overlay": {
 				const bridge = this.#bridgeReady ? this.#bridge : undefined;
 				if (!bridge) throw new Error("no call page to draw on");
@@ -1330,16 +1332,23 @@ export class LiveController {
 		});
 	}
 
-	/** Plays a dexter() step through the held Dexter session on the shown screen. */
-	async #runDexter(instruction: string): Promise<void> {
+	/**
+	 * Plays a dexter() step through the held Dexter session on the shown screen. A drag on the browser
+	 * whose drop target the page shows fails when it was released off it.
+	 */
+	async #runDexter(action: Extract<StepAction, { kind: "dexter" }>): Promise<void> {
 		await this.#onScreen(async (screen, signal) => {
 			const dexter = this.#dexter;
 			if (!dexter) throw new Error("fast mode holds no Dexter session");
 			const tab = await screen.browserTab();
 			const display = screen.shown === "desktop" ? this.#desktop?.display : undefined;
 			if (!tab && !display) throw new Error("no screen is shared");
-			const result = await dexter.play(instruction, tab ? await browserDexterScreen(tab) : await desktopDexterScreen(display as string), signal);
+			const result = await dexter.play(action.instruction, tab ? await browserDexterScreen(tab) : await desktopDexterScreen(display as string), signal);
 			this.#notify(`uRun Live dexter: ${result.how} in ${result.ms} ms (first move ${result.firstMoveMs ?? "-"} ms, ${result.moves} moves).`, "info");
+			const target = dropTarget(action.instruction);
+			const drop = tab && target && result.release ? await dropOnPage(tab, target, result.release) : undefined;
+			if (drop && !drop.on) throw new Error(`the drag was released at (${drop.x}, ${drop.y}) on "${drop.under}", not on "${target}"`);
+			if (drop) this.#droppedOnTarget.add(action);
 		});
 	}
 
