@@ -35,6 +35,13 @@ describe("ProgramStream", () => {
 		expect(stream.feed("```python\n")).toEqual([{ kind: "start" }]);
 		expect(stream.feed(`step("a", until="b?", do=lambda: keys.press("Enter"))`)).toEqual([{ kind: "statement", src: `step("a", until="b?", do=lambda: keys.press("Enter"))` }]);
 	});
+
+	it("hands a do-first step's do over when the comma after it arrives, not at commas inside it", () => {
+		const stream = new ProgramStream();
+		const src = `step("box", do=lambda: [keys.press("r"), pointer.drag(1, 2, 3, 4)], until="Is a box, drawn?")`;
+		const events = [..."```python\n" + src].flatMap(char => stream.feed(char));
+		expect(events).toEqual([{ kind: "start" }, { kind: "do", src: `do=lambda: [keys.press("r"), pointer.drag(1, 2, 3, 4)]` }, { kind: "statement", src }]);
+	});
 });
 
 describe("parseStatement", () => {
@@ -45,6 +52,8 @@ describe("parseStatement", () => {
 		});
 		expect(parseStatement(`step("say", until="Done?", do=lambda: keys.type("a\\nb"))`)).toMatchObject({ step: { actions: [{ kind: "keys.type", text: "a\nb" }] } });
 		expect(parseStatement(`step("wait", until="Is it loaded?", do=None)`)).toEqual({ kind: "step", step: { name: "wait", until: "Is it loaded?", timeoutMs: 5000, actions: [] } });
+		// An empty lambda does nothing: the step only waits for its until, and the line still runs.
+		expect(parseStatement(`step("wait", do=lambda: , until="Is it loaded?")`)).toEqual({ kind: "step", step: { name: "wait", until: "Is it loaded?", timeoutMs: 5000, actions: [] } });
 		expect(parseStatement(`step("trash", until="Is the 'report.txt' icon gone from the desktop?", do=lambda: dexter('Drag the "report.txt" icon onto the "Trash" icon'))`)).toMatchObject({
 			step: { actions: [{ kind: "dexter", instruction: 'Drag the "report.txt" icon onto the "Trash" icon' }] },
 		});
@@ -136,6 +145,16 @@ function harness(options: { check?: (action: StepAction) => boolean | undefined;
 }
 
 describe("Executor", () => {
+	it("a do-first step acts the moment its do is complete, before its until arrives, and acts once", async () => {
+		const { log, reached, executor, done } = harness({ check: () => true });
+		executor.feed('```python\nstep("a", do=lambda: keys.press("Enter"), ');
+		await reached(1);
+		expect(log).toEqual(["run keys.press"]);
+		executor.feed('until="Is A shown?")\ndone()\n```\n');
+		await done;
+		expect(log).toEqual(["run keys.press", "sense Is A shown?"]);
+	});
+
 	it("acts first and runs the next step while Sense is still confirming the last", async () => {
 		let answer = Promise.withResolvers<boolean>();
 		const { log, reached, executor, done } = harness({ sense: () => answer.promise });

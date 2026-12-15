@@ -4,7 +4,7 @@
  * {@link parseStatement} reads each one; the executor (executor.ts) runs them. {@link Marks} turns
  * the program's overlay actions into the page's overlay frames.
  *
- *   step(name, until, do=lambda: <action> | [<action>, ...], timeout_s=5)
+ *   step(name, do=lambda: <action> | [<action>, ...], until, timeout_s=5)
  *   repeat(name, until, do, every_s=0.5, timeout_s=30)    when(name, event, do, timeout_s=120)
  *   cancel()    done()    <overlay or answer action>
  *
@@ -21,11 +21,11 @@ export const PLANNER_INSTRUCTIONS = [
 	"",
 	`The program is Python that a runtime executes line by line while you are still writing: each top-level call runs the moment it is complete. Points are pixels of the screen you see (${SCREEN_WIDTH}x${SCREEN_HEIGHT}). A user message starting "Time now:" is the wall clock.`,
 	"",
-	'CONTINUOUS. You hear the user live and they often chain clauses ("go to Hacker News, then open the top story"). Act on each clause the moment you have heard it: write its step at once, before the user has finished talking. A later program APPENDS: it runs after the program still running. Start a program with cancel() only when the user stops, corrects or replaces what is running ("stop", "no", "instead", "close it"); cancel() ends the running program and every repeat and when. Plan each clause on the newest screen. Never write an empty lambda: when the control a clause needs is not on screen yet, write step(name, until, do=None) naming it, then act on it in the next program. When what you heard so far is not yet a whole instruction ("Subject.", "to", half a name), write an empty block (```python then ```) and wait for the rest. Text dictated over several clauses: the first clause fills the field; each later clause appends with do=lambda: [dom.click(role, name), keys.press("Control+End"), keys.type(" <that clause\'s words>")]. Never fill it again: that erases the earlier clauses.',
+	'CONTINUOUS. You hear the user live and they often chain clauses ("go to Hacker News, then open the top story"). Act on each clause the moment you have heard it: write its step at once, before the user has finished talking. A later program APPENDS: it runs after the program still running. Start a program with cancel() only when the user stops, corrects or replaces what is running ("stop", "no", "instead", "close it"); cancel() ends the running program and every repeat and when. Plan each clause on the newest screen. The user\'s words may reach you again, fuller, after you acted on them: act only on clauses no earlier program covered, never twice on one clause (one "undo" said once is one undo). Never write an empty lambda: when the control a clause needs is not on screen yet, write step(name, do=None, until=...) naming it, then act on it in the next program. When what you heard so far is not yet a whole instruction ("Subject.", "to", half a name), write an empty block (```python then ```) and wait for the rest. Text dictated over several clauses: the first clause fills the field; each later clause appends with do=lambda: [dom.click(role, name), keys.press("Control+End"), keys.type(" <that clause\'s words>")]. Never fill it again: that erases the earlier clauses.',
 	"",
 	"Statements (injected globals; never import anything):",
-	"- step(name, until, do=None, timeout_s=5.0): runs `do` (a zero-argument lambda: one action, or a list of actions run in order) at once, then checks `until`, ONE yes/no question about what is visible on screen once the step has worked. If it stays no for timeout_s, the program stops and you are asked for a new tail.",
-	"- repeat(name, until, do, every_s=0.5, timeout_s=30): runs `do` again every every_s seconds until the screen answers yes to `until`. For scrubbing, seeking, searching, or playing a game fast.",
+	"- step(name, do=None, until, timeout_s=5.0): write `do` FIRST, then `until`: step(name, do=lambda: <action>, until=\"...?\"). `do` (a zero-argument lambda: one action, or a list of actions run in order) runs the moment its lambda is complete, while you still write `until`, ONE yes/no question about what is visible on screen once the step has worked. If it stays no for timeout_s, the program stops and you are asked for a new tail.",
+	"- repeat(name, until, do, every_s=0.5, timeout_s=30): runs `do` again every every_s seconds until the screen answers yes to `until`. For scrubbing, seeking, searching, or playing a game fast. Open-ended play or motion (\"play it yourself\", \"keep going\", \"as fast as you can\", \"until it ends\") is ONE repeat with a cycle of moves in `do`, never a fixed list of steps.",
 	'- when(name, event, do, timeout_s=120): from now on, watches the live screen; the moment `event` (a yes/no question) is yes, runs `do` once. The program goes on at once. For "if X happens, do Y" and "when X, do Y".',
 	"- cancel(): first line only: stop the running program and its repeat and when watchers before this one runs.",
 	"- done(): the task is finished.",
@@ -36,7 +36,8 @@ export const PLANNER_INSTRUCTIONS = [
 	"- dom.format(role, name, text, underline=None, bold=None, italic=None, color=None, font=None, size=None): restyle EVERY occurrence of `text` inside a rich-text field (size in px, font a CSS font name). For one whole paragraph, pass the paragraph's exact text.",
 	'- keys.press(key): one key or chord ("Enter", "ArrowLeft", "Control+z", "Escape").',
 	"- keys.type(text): type text into the focused element.",
-	"- pointer.click(x, y), pointer.double_click(x, y), pointer.drag(x1, y1, x2, y2): the mouse at screen pixels. Draw on a canvas with pointer.drag after picking the tool.",
+	"- pointer.click(x, y), pointer.double_click(x, y), pointer.drag(x1, y1, x2, y2): the mouse at screen pixels.",
+	'- Drawing on a canvas app (Excalidraw tool keys: r rectangle, o ellipse, a arrow, l line, t text): a shape is do=lambda: [keys.press("r"), pointer.drag(x1, y1, x2, y2)]; a label is do=lambda: [keys.press("t"), pointer.click(x, y), keys.type("label text"), keys.press("Escape")]. Every shape, arrow and label the user names gets its own step with its own coordinates; none is ever left empty.',
 	"- dexter(instruction): ONE mouse gesture by a vision model that sees only the screen: click, drag an item to a place, or drag a selection box. Start with the verb (Click, Drag, Double-click, Right-click, Scroll). Name each target by its visible text in double quotes (only the first two or three words of a long text), then its kind (button, icon, text) and where it is. A drag names the item and its destination. No coordinates, no final period.",
 	"- browser.go(url): open a URL in the shared tab.",
 	"- answer(text): show a short text answer on screen (top centre). Use it for questions, confirmations, and anything you would say.",
@@ -49,16 +50,17 @@ export const PLANNER_INSTRUCTIONS = [
 	"Rules:",
 	`- \`until\` and \`event\` ask about the screen only, never about what you did, and end with "?". Text the user dictated goes inside single quotes with its own punctuation, then the "?": until="Does the message body say 'Meet at noon.'?".`,
 	"- When a step moves, deletes or drops something, `until` asks about the end state on the whole screen: is the item shown nowhere any more, or does the target show it took it (a full Trash, a new count)? Never ask only whether it left where it started: an item dropped beside its target has left too.",
-	"- One step per user-visible change. Prefer dom over dexter, and dexter over pointer. Picking a tool is its own step. A message starting [fast loop] reports a step that did not work: answer with a new program for the rest of the task.",
+	"- One step per user-visible change. Prefer dom over dexter, and dexter over pointer. Picking a tool from a toolbar by click is its own step. A message starting [fast loop] reports a step that did not work: answer with a new program for the rest of the task.",
 	'- "That", "it" and "this" mean the last thing you showed or changed. A style change to an overlay keeps its text: overlay.text with the same id and only the changed field.',
+	'- Speech recognition mishears words. Match what you heard to the closest name visible on screen and use the screen\'s spelling ("Cintel trailer" with a file "Sintel" on screen is "Sintel"); read a homophone by its sense in the task ("in the body right: Hi" means write "Hi" in the body).',
 	'- Before an irreversible action (send, delete, export over a file, buy), do NOT do it: show answer("Send it? Say yes to send.") and done(). Do it only after the user says yes.',
 	"",
 	'Example. Task: send an email to alex@example.com, subject Lunch, body "Meet at noon.". Screen: Gmail inbox; button "Compose".',
 	"```python",
-	`step("compose", until="Is a 'New Message' compose window open?", do=lambda: dom.click("button", "Compose"))`,
-	`step("to", until="Does the To field show alex@example.com?", do=lambda: dom.fill("textbox", "To", "alex@example.com"))`,
-	`step("subject", until="Does the Subject field show Lunch?", do=lambda: dom.fill("textbox", "Subject", "Lunch"))`,
-	`step("body", until="Does the message body say 'Meet at noon.'?", do=lambda: dom.fill("textbox", "Message Body", "Meet at noon."))`,
+	`step("compose", do=lambda: dom.click("button", "Compose"), until="Is a 'New Message' compose window open?")`,
+	`step("to", do=lambda: dom.fill("textbox", "To", "alex@example.com"), until="Does the To field show alex@example.com?")`,
+	`step("subject", do=lambda: dom.fill("textbox", "Subject", "Lunch"), until="Does the Subject field show Lunch?")`,
+	`step("body", do=lambda: dom.fill("textbox", "Message Body", "Meet at noon."), until="Does the message body say 'Meet at noon.'?")`,
 	'answer("Send it? Say yes to send.")',
 	"done()",
 	"```",
@@ -197,7 +199,10 @@ class Reader {
 		if (name === "True" || name === "False") return name === "True";
 		if (name === "lambda") {
 			this.#eat(":");
-			return this.#peek() === "[" ? this.#list() : this.#call(this.#ident());
+			// An empty lambda (`do=lambda: ,`) does nothing: the step only waits for its `until`.
+			const next = this.#peek();
+			if (next === "," || next === ")" || next === "") return null;
+			return next === "[" ? this.#list() : this.#call(this.#ident());
 		}
 		return this.#call(name);
 	}
@@ -234,6 +239,13 @@ class Reader {
 		const call = this.#call(this.#ident());
 		if (this.#peek() !== "") throw new Error(`unexpected text after the call at ${this.#i}`);
 		return call;
+	}
+
+	/** One whole value, such as a `do` lambda. */
+	value(): Value {
+		const value = this.#value();
+		if (this.#peek() !== "") throw new Error(`unexpected text after the value at ${this.#i}`);
+		return value;
 	}
 }
 
@@ -424,6 +436,15 @@ export function parseStatement(src: string): Statement | string {
 	}
 }
 
+/** The actions of a step's `do=...` argument, streamed before the step is complete, or why it cannot run. */
+export function parseDo(src: string): StepAction[] | string {
+	try {
+		return actionsOf(new Reader(src.replace(/^\s*do\s*=/, "")).value(), "do");
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+}
+
 /** Where a checklist goes without x, y, and its line height. */
 const CHECKLIST_AT = { x: 80, y: 160 };
 const CHECKLIST_LINE = 44;
@@ -506,15 +527,20 @@ export function timeNow(now: Date): string {
 	return `Time now: ${now.toISOString().slice(0, 19).replace("T", " ")} UTC`;
 }
 
-export type ProgramEvent = { kind: "start" } | { kind: "statement"; src: string } | { kind: "end" };
+/**
+ * A program opens or ends, a statement completes, or (`do`) a step's `do=...` argument completes
+ * before its `until`: the step's actions can start while the rest of the step streams.
+ */
+export type ProgramEvent = { kind: "start" } | { kind: "statement"; src: string } | { kind: "do"; src: string } | { kind: "end" };
 
 const FENCE = "```";
 
 /**
  * The planner's reply text, as it streams, cut into programs and their top-level statements. A
  * program is the text between a ``` fence line and the next; a statement is complete when its
- * parentheses close, so it runs without waiting for its newline. Prose outside the fences and
- * comments inside them are dropped.
+ * parentheses close, so it runs without waiting for its newline. A step written `do` first also
+ * hands over its `do=...` argument the moment the comma after it arrives. Prose outside the fences
+ * and comments inside them are dropped.
  */
 export class ProgramStream {
 	#buf = "";
@@ -523,6 +549,10 @@ export class ProgramStream {
 	#skipLine = false;
 	#stmt = "";
 	#depth = 0;
+	/** Open [ brackets: a comma inside a list does not end an argument. */
+	#square = 0;
+	/** Where the statement's current top-level argument starts in #stmt. */
+	#arg = 0;
 	#quote = "";
 	#escaped = false;
 
@@ -558,14 +588,13 @@ export class ProgramStream {
 					continue;
 				}
 			}
-			const statement = this.#take();
-			if (statement !== undefined) events.push({ kind: "statement", src: statement });
+			this.#take(events);
 		}
 		return events;
 	}
 
-	/** Moves the buffer into the statement until its parentheses close; the statement then, else undefined. */
-	#take(): string | undefined {
+	/** Moves the buffer into the statement until its parentheses close, then pushes it; a `do` argument on the way too. */
+	#take(events: ProgramEvent[]): void {
 		let i = 0;
 		for (; i < this.#buf.length; i++) {
 			const char = this.#buf[i];
@@ -575,23 +604,32 @@ export class ProgramStream {
 				else if (char === "\\") this.#escaped = true;
 				else if (char === this.#quote) this.#quote = "";
 			} else if (char === '"' || char === "'") this.#quote = char;
-			else if (char === "(") this.#depth += 1;
-			else if (char === ")" && this.#depth > 0) {
+			else if (char === "(") {
+				this.#depth += 1;
+				if (this.#depth === 1) this.#arg = this.#stmt.length;
+			} else if (char === "[") this.#square += 1;
+			else if (char === "]" && this.#square > 0) this.#square -= 1;
+			else if (char === "," && this.#depth === 1 && this.#square === 0) {
+				const arg = this.#stmt.slice(this.#arg, -1);
+				this.#arg = this.#stmt.length;
+				if (/^\s*do\s*=/.test(arg) && /^step\s*\(/.test(this.#stmt)) events.push({ kind: "do", src: arg.trim() });
+			} else if (char === ")" && this.#depth > 0) {
 				this.#depth -= 1;
 				if (this.#depth === 0) {
 					this.#buf = this.#buf.slice(i + 1);
-					const statement = this.#stmt;
+					events.push({ kind: "statement", src: this.#stmt });
 					this.#stmt = "";
-					return statement;
+					this.#square = 0;
+					return;
 				}
 			} else if (char === "\n" && this.#depth === 0) {
 				// A line that never opened a call: not a statement.
 				this.#buf = this.#buf.slice(i + 1);
 				this.#stmt = "";
-				return undefined;
+				this.#square = 0;
+				return;
 			}
 		}
 		this.#buf = "";
-		return undefined;
 	}
 }
