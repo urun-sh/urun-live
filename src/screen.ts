@@ -17,6 +17,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type Act, type BrowserTab, runBrowserAct, runDesktopAct } from "./act";
+import { ACTIVITY_DRAIN, ACTIVITY_SCRIPT, ACTIVITY_WORLD, type BrowserActivity, parseDrain } from "./browser-activity";
 import { BrowserInputMapper, DesktopInput, type HumanInput } from "./human-input";
 
 export const SCREEN_WIDTH = 1920;
@@ -30,6 +31,8 @@ const H264_MAX_KBPS = 6000;
 const LAUNCH_TIMEOUT_MS = 60_000;
 /** A start tab with no screencast frame this long after the attach gets one screenshot instead. */
 const FIRST_FRAME_MS = 300;
+/** The shown tab's input goes to the call this often (the agent cursor's frame rate). */
+const ACTIVITY_DRAIN_MS = 100;
 /** What the browser shows before the agent opens anything: a plain page, so the share has a frame. */
 const START_PAGE = `data:text/html,${encodeURIComponent(
 	'<!doctype html><title>Browser</title><body style="margin:0;height:100vh;display:grid;place-items:center;background:#202124;color:#9aa0a6;font:24px sans-serif">Browser ready</body>',
@@ -44,11 +47,22 @@ export interface ScreenState {
 	source: "browser" | "desktop";
 }
 
+/** One tab of the shared browser, as the call's tab strip shows it. */
+export interface CallTab {
+	id: string;
+	title: string;
+	url: string;
+}
+
 export interface ScreenShareHandlers {
 	state(state: ScreenState): void;
 	h264(accessUnit: Buffer): void;
 	/** A source stopped working (Chromium or ffmpeg died); the call goes on without it. */
 	failed(source: ScreenSource, reason: string): void;
+	/** Input on the shown tab's page, or a tab opening or navigating. */
+	activity(activity: BrowserActivity): void;
+	/** The browser's tabs changed, or the one shown did (none when the browser is off). */
+	tabs(tabs: CallTab[], shown: string | undefined): void;
 }
 
 /** The Chromium a call launches: `URUN_LIVE_CHROMIUM`, else the newest Playwright Chromium, else one on PATH. */
@@ -277,6 +291,9 @@ export class ScreenShare {
 	#desktopInput: { display: string; input: Promise<DesktopInput> } | undefined;
 	/** The caller's input lands in the order sent, whatever each step awaits. */
 	#inputQueue: Promise<void> = Promise.resolve();
+	/** The last `tabs` sent, to send only changes. */
+	#tabsSent = "";
+	#activityTimer: ReturnType<typeof setInterval> | undefined;
 
 	constructor(handlers: ScreenShareHandlers) {
 		this.#handlers = handlers;
@@ -334,6 +351,7 @@ export class ScreenShare {
 	/** Closes the call's Chromium; the desktop, when on, takes the stage. */
 	stopBrowser(): void {
 		this.#browserGeneration += 1;
+		clearInterval(this.#activityTimer);
 		const cdp = this.#cdp;
 		this.#cdp = undefined;
 		cdp?.close();
@@ -359,7 +377,7 @@ export class ScreenShare {
 		if (this.#shown === "browser") {
 			this.#shown = this.#display ? "desktop" : undefined;
 			this.#present();
-		}
+		} else this.#sendTabs(undefined);
 	}
 
 	/** The desktop source on, at X display `display`, and shown at once; or off (undefined), and the
@@ -518,6 +536,7 @@ export class ScreenShare {
 				// A new tab, or a navigation, makes the tab the one shown; a title change alone does not.
 				if (!before || before.url !== info.url) {
 					this.#order = [...this.#order.filter(id => id !== info.targetId), info.targetId];
+					if (info.type === "page") this.#handlers.activity({ kind: "open", url: info.url });
 				}
 				this.#present();
 				break;
@@ -551,6 +570,7 @@ export class ScreenShare {
 		const target = this.#cdp ? pickActive(this.#targets, this.#order) : undefined;
 		// The capture follows the browser's tab whichever source is shown, so a switch back has a frame.
 		if (target && this.#active?.targetId !== target.targetId && this.#attaching !== target.targetId) this.#attached = this.#attach(target.targetId);
+		this.#sendTabs(target);
 		const shown = this.#shown;
 		if (!shown) {
 			this.#stopEncoder();
@@ -562,6 +582,21 @@ export class ScreenShare {
 		if (!this.#state.on || title !== this.#state.title || source !== this.#state.source) this.#setState({ on: true, title, source });
 		const input = shown === "desktop" ? this.#display : "browser";
 		if (!this.#encoder || input !== this.#encoderInput) this.#startEncoder();
+	}
+
+	/** Tells the call the browser's tabs, other than the start page, and the one shown. */
+	#sendTabs(shown: TargetInfo | undefined): void {
+		const tabs: CallTab[] = [];
+		if (this.#cdp) {
+			for (const target of this.#targets.values()) {
+				if (target.type === "page" && target.url !== START_PAGE) tabs.push({ id: target.targetId, title: target.title, url: target.url });
+			}
+		}
+		const shownId = shown && tabs.some(tab => tab.id === shown.targetId) ? shown.targetId : undefined;
+		const key = JSON.stringify([tabs, shownId]);
+		if (key === this.#tabsSent) return;
+		this.#tabsSent = key;
+		this.#handlers.tabs(tabs, shownId);
 	}
 
 	async #attach(targetId: string): Promise<void> {
@@ -579,6 +614,13 @@ export class ScreenShare {
 			if (previous) void cdp.send("Target.detachFromTarget", { sessionId: previous.sessionId }).catch(() => {});
 			// A page at the window's size still shares fine, letterboxed.
 			await this.#fitViewport(cdp, targetId, sessionId).catch(() => {});
+			// The agent cursor and action log; a tab that refuses them still shares. Page.enable makes the
+			// script run in every new document of the tab.
+			await cdp.send("Page.enable", {}, sessionId).catch(() => {});
+			await cdp
+				.send("Page.addScriptToEvaluateOnNewDocument", { source: ACTIVITY_SCRIPT, worldName: ACTIVITY_WORLD, runImmediately: true }, sessionId)
+				.catch(() => {});
+			this.#drainActivity(cdp, sessionId, targetId);
 			await cdp.send("Page.startScreencast", { format: "jpeg", quality: 80, maxWidth: SCREEN_WIDTH, maxHeight: SCREEN_HEIGHT }, sessionId);
 			// A still page may paint no screencast frame: one screenshot gives the share its first.
 			setTimeout(() => {
@@ -597,6 +639,43 @@ export class ScreenShare {
 		} finally {
 			if (this.#attaching === targetId) this.#attaching = undefined;
 		}
+	}
+
+	/** Passes the shown tab's queued input (ACTIVITY_SCRIPT) to the call, every ACTIVITY_DRAIN_MS while it is shown. */
+	#drainActivity(cdp: Cdp, sessionId: string, targetId: string): void {
+		let contextId: number | undefined;
+		let busy = false;
+		clearInterval(this.#activityTimer);
+		const timer = setInterval(async () => {
+			if (this.#active?.sessionId !== sessionId) {
+				clearInterval(timer);
+				return;
+			}
+			if (busy) return;
+			busy = true;
+			try {
+				if (contextId === undefined) {
+					const { frameTree } = (await cdp.send("Page.getFrameTree", {}, sessionId)) as { frameTree: { frame: { id: string } } };
+					const world = (await cdp.send("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: ACTIVITY_WORLD }, sessionId)) as { executionContextId: number };
+					contextId = world.executionContextId;
+				}
+				const { result } = (await cdp.send("Runtime.evaluate", { expression: ACTIVITY_DRAIN, contextId, returnByValue: true }, sessionId)) as { result: { value?: unknown } };
+				if (this.#active?.sessionId !== sessionId) return;
+				const { title, activities } = parseDrain(String(result.value));
+				const target = this.#targets.get(targetId);
+				if (target && title && title !== target.title) {
+					this.#targets.set(targetId, { ...target, title });
+					this.#present();
+				}
+				for (const activity of activities) this.#handlers.activity(activity);
+			} catch {
+				// The page navigated (its world is a new one) or the tab closed.
+				contextId = undefined;
+			} finally {
+				busy = false;
+			}
+		}, ACTIVITY_DRAIN_MS);
+		this.#activityTimer = timer;
 	}
 
 	/** Sizes the tab's window so its page is 1920x1080: headless Chromium keeps part of the window for

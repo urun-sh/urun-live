@@ -10,7 +10,7 @@
 
 The app ships its own copy of the extension (`src/`, `page/dist`, `video/` and their production dependencies). The page and the extension it talks to therefore always come from one commit. `--no-extensions` keeps an installed urun-live plugin from registering `/urun-live` twice.
 
-omp itself is not bundled. The app looks for it on the login shell's PATH, because an app opened from Finder only gets launchd's PATH. `URUN_LIVE_OMP` overrides the path. The folder the agent works in is picked on first launch (File > Change Agent Folder…, or `URUN_LIVE_WORKSPACE`). omp uses your own agent dir (`~/.omp/agent`), so its models, keys and sessions are yours. `OmpOptions.agentHome` in `app/src/omp.ts` is where an agent home of the app's own would be passed.
+omp itself is not bundled. The app looks for it on the login shell's PATH, because an app opened from Finder only gets launchd's PATH. `URUN_LIVE_OMP` overrides the path. The folder the agent works in is picked on first launch (File > Change Agent Folder…, or `URUN_LIVE_WORKSPACE`). omp uses your own agent dir (`~/.omp/agent`), so its models, keys and sessions are yours, and so is the agent's home (`<agent dir>/urun-live/home`, see the README): the app's omp and yours share memory and skills, and the app's call resumes the Home Chat. `OmpOptions.agentHome` in `app/src/omp.ts` is where an agent dir of the app's own would be passed.
 
 The window shows only the page's origin. Other links open in your browser. The page gets the microphone, the camera, fullscreen and clipboard writes, and no other permission.
 

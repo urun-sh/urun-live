@@ -75,6 +75,7 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `/urun-live fast [on\|off]` | Show or set ⚡ fast mode: the voice agent acts on the shared screen itself |
 | `/urun-live avatar [look\|reset]` | Show or set the avatar's look and scene |
 | `/urun-live page` | Open the call page in your browser, served from this machine: voice, avatar, camera, screen and chat |
+| `/urun-live home [new\|forget <fact>\|remember <fact>]` | Show the agent's home, start a fresh Home Chat, or forget or add a memory line |
 | `/urun-live bridge <ws-url>` | Connect a web call page to the session |
 | `/urun-live endpoint [url\|reset]` | Show or set the uRun API endpoint |
 
@@ -89,6 +90,7 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `URUN_LIVE_XVFB` | `Xvfb` on `PATH` | The X server binary for the desktop share |
 | `URUN_LIVE_DESKTOP_SESSION` | `urun-desktop-session` on `PATH` | The desktop session started on the shared desktop |
 | `URUN_LIVE_NODE` | `node` | The Node.js binary that runs avatar video |
+| `URUN_LIVE_HOME` | `<agent dir>/urun-live/home` | The agent's home: `SOUL.md`, `MEMORY.md`, `memory/`, `skills/` |
 
 ## How it works
 
@@ -100,6 +102,14 @@ The call page lives in [`page/`](page): React components for a web call through 
 
 `/urun-live page` is the same page with no app: a server on `127.0.0.1` serves the prebuilt bundle in `page/dist` and is its call host. It offers no WebRTC peer, so every stream rides the rooms and the caller's control of the shared screen rides the socket. The link carries a random code in its fragment; only a page opened from that link can start a call. After changing the page, run `npm run build` in `page/` (`npm run build:check` fails while `page/dist` is stale).
 
+### The agent's home
+
+The plugin and `/urun-live page` share one home folder (`URUN_LIVE_HOME`). Each session starts with `SOUL.md` and the first 200 lines of `MEMORY.md` in its system prompt; when `MEMORY.md` changes outside the chat, the next turn gets the diff. Lines leave `MEMORY.md` only through a forget (the `memory_forget` tool or `/urun-live home forget`): a line removed any other way is put back when the turn ends, and a forget is kept in `.forgotten.jsonl` so another session's put-back cannot revive it. Lines added during a call are marked `· from: uRun Live call`.
+
+Skills in `<home>/skills/<name>/SKILL.md` are linked into omp's `<agent dir>/skills` at session start (omp 19.1.1 does not run `resources_discover`); a clash with an existing skill is reported and left alone. A newly added skill shows from the next session. Pi gets them through `resources_discover`.
+
+`/urun-live page` in a session with no messages resumes the Home Chat, the last session that ran a turn; `/urun-live home new` starts a fresh one. The home replaces omp's own memory: if `memory.backend` is on in `config.yml`, the plugin warns that both will load.
+
 ## Learn more
 
 - [uRun documentation](https://docs.urun.sh)
@@ -108,4 +118,4 @@ The call page lives in [`page/`](page): React components for a web call through 
 
 ## License
 
-MIT. Derived from the built-in live voice module of [oh-my-pi](https://github.com/can1357/oh-my-pi) (c) Mario Zechner, Can Bölük, Stencil Labs. See [LICENSE](LICENSE).
+MIT. Derived from the built-in live voice module of [oh-my-pi](https://github.com/can1357/oh-my-pi) (c) Mario Zechner, Can Bölük, Stencil Labs. See [LICENSE](LICENSE). The agent's home (`src/home/`) adapts code from [Orca](https://github.com/urun-sh/orca); see [NOTICE](NOTICE).
