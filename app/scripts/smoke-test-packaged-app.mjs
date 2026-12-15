@@ -94,11 +94,23 @@ while (Date.now() < deadline && !exited && !verdict) {
 }
 
 child.kill();
+// Electron's helpers can outlive it holding the pipes; nothing more is read from them.
+child.stdout.destroy();
+child.stderr.destroy();
 server?.close();
+server?.closeAllConnections();
+// Let the process end on its own once its handles close: process.exit() while a handle is
+// still closing trips a libuv assertion on Windows (src\win\async.c). The unref'd timer exits
+// anyway if something keeps the loop alive.
+const finish = code => {
+	process.exitCode = code;
+	setTimeout(() => process.exit(code), 10_000).unref();
+};
 if (!verdict) {
 	console.error(output.slice(-4000));
 	console.error(exited ? `app exited early: ${JSON.stringify(exited)}` : `the call page did not render within ${timeoutMs} ms`);
-	process.exit(1);
+	finish(1);
+} else {
+	console.log(`smoke ok: the window shows ${verdict.url} ("${verdict.title}"), rendered${withOmp ? ", served by the omp the app started" : ""}`);
+	finish(0);
 }
-console.log(`smoke ok: the window shows ${verdict.url} ("${verdict.title}"), rendered${withOmp ? ", served by the omp the app started" : ""}`);
-process.exit(0);
