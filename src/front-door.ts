@@ -3,11 +3,14 @@
  * session (over the platform's own wire, `connectWire` from `@urun-sh/sense`) and into
  * {@link MicRing}. The planner hears nothing until Sense's route, stable, says the caller is talking
  * to the agent ({@link TO_PLANNER}). Then the ring is replayed into the planner from
- * {@link PREROLL_MS} before the utterance began and the live mic follows, so the caller never
- * repeats themselves. {@link TAIL_MS} after Sense hears the caller stop, the mic is Sense's alone
+ * {@link PREROLL_MS} before the caller's latest utterance began (the mic's own level marks it, as
+ * {@link voiced}: Sense's routes land up to seconds after the words) and the live mic follows, so the
+ * caller never repeats themselves. Once the mic has been quiet {@link SILENCE_MS}, it is Sense's alone
  * again: the planner has heard the pause its own turn detection ends the turn on.
  */
 import { connectWire } from "@urun-sh/sense";
+
+import { voiced } from "./audio-sync";
 
 /** Sense on the realtime wire. */
 export const SENSE_REALTIME_MODEL = "sense-latest:bf16";
@@ -42,22 +45,18 @@ const ROUTE_RULES = {
 export const TO_PLANNER: Record<string, true> = { dom: true, dexter: true, keys: true, voice_agent: true, done: true };
 
 export const AUDIO_QUESTIONS = {
-	questions: {
-		route: { type: "choice", instructions: "Who should handle what the user is saying now?", criteria: ROUTE_RULES },
-		speaking: { type: "noul", instructions: "Is the user speaking right now?" },
-	},
+	questions: { route: { type: "choice", instructions: "Who should handle what the user is saying now?", criteria: ROUTE_RULES } },
 	hz: 12.5,
 };
 
 /** Mic audio kept for the replay: 30 s. */
 export const RING_MS = 30_000;
-/** The replay starts this long before the utterance Sense first heard as speech. */
+/** The replay starts this long before the caller's latest utterance. */
 export const PREROLL_MS = 1_000;
-/** The planner keeps hearing the live mic this long after Sense hears the caller stop. */
-export const TAIL_MS = 1_000;
-/** A route acts once this many consecutive waves agree, or one wave is {@link SURE_P} sure. */
+/** This long without a voiced mic chunk ends an utterance; the planner, handed one, hears the pause through. */
+export const SILENCE_MS = 1_000;
+/** A route acts once this many consecutive waves agree. */
 export const STABLE_WAVES = 2;
-export const SURE_P = 0.8;
 /** 24 kHz mono PCM16. */
 const BYTES_PER_MS = 48;
 
@@ -65,7 +64,6 @@ const BYTES_PER_MS = 48;
 export interface Decision {
 	id: string;
 	choice: string;
-	confidence: number;
 	t_ms: number;
 }
 
@@ -91,12 +89,12 @@ export function decisionsIn(event: Record<string, unknown>, carry: { text: strin
 		const d = line as Record<string, unknown>;
 		const id = typeof d.id === "string" ? d.id : d.question;
 		return d.event === "sense.decision" && typeof id === "string" && typeof d.choice === "string"
-			? [{ id, choice: d.choice, confidence: Number(d.confidence ?? 0), t_ms: Number(d.t_ms ?? 0) }]
+			? [{ id, choice: d.choice, t_ms: Number(d.t_ms ?? 0) }]
 			: [];
 	});
 }
 
-/** The route once it is stable: {@link STABLE_WAVES} agreeing waves, or one {@link SURE_P} sure. */
+/** The route once {@link STABLE_WAVES} consecutive waves agree on it. */
 class Stable {
 	#last = "";
 	#run = 0;
@@ -104,7 +102,7 @@ class Stable {
 	observe(d: Decision): string | undefined {
 		this.#run = d.choice === this.#last ? this.#run + 1 : 1;
 		this.#last = d.choice;
-		return this.#run >= STABLE_WAVES || d.confidence >= SURE_P ? d.choice : undefined;
+		return this.#run >= STABLE_WAVES ? d.choice : undefined;
 	}
 
 	reset(): void {
@@ -142,12 +140,14 @@ export class FrontDoor {
 	#route = new Stable();
 	/** Media time of the next mic chunk, from the first one Sense got. */
 	#mediaMs = 0;
-	/** Media time of the first speech wave of the utterance now going on (undefined: silence). */
+	/** Media time the caller's latest utterance began, going on or just ended (undefined before any). */
 	#utteranceMs: number | undefined;
+	/** Media time of the latest voiced mic chunk. */
+	#voicedMs: number | undefined;
+	/** The utterance the planner was last handed: Sense routing it again after the hand-back does not replay it twice. */
+	#handedUtteranceMs: number | undefined;
 	/** The planner hears the live mic. */
 	#handed = false;
-	/** Media time the live mic stops reaching the planner (undefined: the caller is still talking). */
-	#handBackMs: number | undefined;
 	/** Sense has a decision turn open; the next mic chunk opens one after it ends. */
 	#turn = false;
 	#committed = false;
@@ -163,11 +163,18 @@ export class FrontDoor {
 		const tMs = this.#mediaMs;
 		this.#mediaMs += pcm.length / BYTES_PER_MS;
 		this.#ring.push(tMs, pcm);
+		if (voiced(pcm)) {
+			if (this.#voicedMs === undefined || tMs - this.#voicedMs > SILENCE_MS) {
+				this.#utteranceMs = tMs;
+				if (!this.#handed) this.#route.reset();
+			}
+			this.#voicedMs = tMs;
+		}
 		const sense = this.#o.sense;
 		sense.sendJson({ type: "input_audio_buffer.append", audio: Buffer.from(pcm).toString("base64") });
 		if (this.#handed) {
 			this.#o.planner(pcm);
-			if (this.#handBackMs !== undefined && tMs >= this.#handBackMs) this.#handBack();
+			if (this.#voicedMs === undefined || tMs - this.#voicedMs >= SILENCE_MS) this.#handBack();
 		}
 		if (!this.#committed) {
 			this.#committed = true;
@@ -195,28 +202,16 @@ export class FrontDoor {
 			return;
 		}
 		if (event.type === "error") this.#o.log?.(`[front door] sense: ${JSON.stringify(event.error)}`);
-		for (const d of decisionsIn(event, this.#carry)) {
-			if (d.id === "speaking") this.#onSpeaking(d);
-			else if (d.id === "route") this.#onRoute(d);
-		}
+		for (const d of decisionsIn(event, this.#carry)) if (d.id === "route") this.#onRoute(d);
 	}
 
-	#onSpeaking(d: Decision): void {
-		if (d.choice === "true") {
-			this.#utteranceMs ??= d.t_ms;
-			this.#handBackMs = undefined;
-		} else if (d.confidence >= SURE_P) {
-			this.#utteranceMs = undefined;
-			if (this.#handed) this.#handBackMs ??= d.t_ms + TAIL_MS;
-			else this.#route.reset();
-		}
-	}
-
+	/** A route can land after the caller stopped: the utterance that just ended is replayed, then the live mic until the pause. */
 	#onRoute(d: Decision): void {
 		const route = this.#route.observe(d);
 		if (route === undefined || !TO_PLANNER[route] || this.#handed) return;
+		if (this.#utteranceMs !== undefined && this.#utteranceMs === this.#handedUtteranceMs) return;
 		this.#handed = true;
-		this.#handBackMs = undefined;
+		this.#handedUtteranceMs = this.#utteranceMs;
 		const from = (this.#utteranceMs ?? d.t_ms) - PREROLL_MS;
 		for (const pcm of this.#ring.since(from)) this.#o.planner(pcm);
 		this.#o.log?.(`[front door] route ${route}: the planner hears the caller from ${from} ms`);
@@ -224,7 +219,6 @@ export class FrontDoor {
 
 	#handBack(): void {
 		this.#handed = false;
-		this.#handBackMs = undefined;
 		this.#route.reset();
 	}
 }

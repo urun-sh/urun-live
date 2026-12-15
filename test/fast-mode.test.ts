@@ -179,9 +179,9 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		const start = session.frames.filter(frame => frame.type === "session.start")[starts];
 		expect(start?.session).toMatchObject({ model: "s2s-fastmode", fast: { on: true }, turn_detection: { type: "pass_through" } });
 		expect((start?.session as Frame).instructions).toStartWith("OUTPUT CONTRACT.");
-		// Sense's front door opened first and asks its two questions about the caller's audio.
+		// Sense's front door opened first and asks who the caller's words are for.
 		const update = sense.frames.find(frame => frame.type === "session.update");
-		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual(["route", "speaking"]);
+		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual(["route"]);
 	});
 
 	it("the caller's mic reaches Sense, and the planner only once Sense routes the turn to it, replayed from before it began", async () => {
@@ -195,7 +195,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		expect(heard()).toHaveLength(before);
 		const from = session.frames.length;
 		const decide = (id: string, choice: string, t_ms: number): string => `${JSON.stringify({ event: "sense.decision", id, choice, confidence: 0.9, t_ms })}\n`;
-		senseSocket?.send(JSON.stringify({ type: "response.output_text.delta", delta: decide("speaking", "true", 0) + decide("route", "voice_agent", 20) }));
+		senseSocket?.send(JSON.stringify({ type: "response.output_text.delta", delta: decide("route", "voice_agent", 0) + decide("route", "voice_agent", 80) }));
 		const replay = await session.next(frame => frame.type === "session.input_audio.append", from);
 		expect(replay.audio).toBe(mic.toString("base64"));
 	});
