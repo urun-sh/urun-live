@@ -1,7 +1,7 @@
 // bun test test/: ⚡ fast mode end to end. A stub voice session streams planner programs and replays
 // `act` and `overlay` calls against the call's real headless Chromium (needs a Chromium: Playwright's,
 // or URUN_LIVE_CHROMIUM, and ffmpeg for the share's encoder), with a stub call page on the bridge and
-// a stub Sense that answers yes.
+// a stub Sense: its HTTP check answers yes, and the test speaks for its realtime front door.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Server, ServerWebSocket } from "bun";
 
@@ -53,6 +53,9 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 	const session = new Inbox();
 	const page = new Inbox();
 	let sessionSocket: ServerWebSocket<unknown> | undefined;
+	/** Sense's realtime session (the front door), and what the call sent it. */
+	let senseSocket: ServerWebSocket<unknown> | undefined;
+	const sense = new Inbox();
 	let pageSocket: ServerWebSocket<unknown> | undefined;
 	let server: Server<unknown>;
 	let bridge: Server<unknown>;
@@ -91,14 +94,17 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 					});
 				}
 				if (pathname === "/second") return new Response("<!doctype html><title>second</title>", { headers: { "content-type": "text/html" } });
-				return srv.upgrade(request) ? undefined : new Response("no", { status: 400 });
+				const data = new URL(request.url).searchParams.get("model") === "sense-latest:bf16" ? "sense" : "session";
+				return srv.upgrade(request, { data }) ? undefined : new Response("no", { status: 400 });
 			},
 			websocket: {
 				open(ws) {
-					sessionSocket = ws;
+					if (ws.data === "sense") senseSocket = ws;
+					else sessionSocket = ws;
 				},
 				message(ws, message) {
 					const frame = JSON.parse(String(message)) as Frame;
+					if (ws.data === "sense") return sense.push(frame);
 					session.push(frame);
 					if (frame.type === "session.start") ws.send(JSON.stringify({ type: "session.started", session: { id: "sess_stub" } }));
 				},
@@ -173,6 +179,25 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		const start = session.frames.filter(frame => frame.type === "session.start")[starts];
 		expect(start?.session).toMatchObject({ model: "s2s-fastmode", fast: { on: true }, turn_detection: { type: "pass_through" } });
 		expect((start?.session as Frame).instructions).toStartWith("OUTPUT CONTRACT.");
+		// Sense's front door opened first and asks who the caller's words are for.
+		const update = sense.frames.find(frame => frame.type === "session.update");
+		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual(["route"]);
+	});
+
+	it("the caller's mic reaches Sense, and the planner only once Sense routes the turn to it, replayed from before it began", async () => {
+		const heard = (): Frame[] => session.frames.filter(frame => frame.type === "session.input_audio.append");
+		const before = heard().length;
+		// 20 ms of untagged mic PCM from the call page.
+		const mic = Buffer.alloc(960, 7);
+		pageSocket?.send(mic);
+		expect(await sense.next(frame => frame.type === "input_audio_buffer.append")).toEqual({ type: "input_audio_buffer.append", audio: mic.toString("base64") });
+		await sense.next(frame => frame.type === "response.create");
+		expect(heard()).toHaveLength(before);
+		const from = session.frames.length;
+		const decide = (id: string, choice: string, t_ms: number): string => `${JSON.stringify({ event: "sense.decision", id, choice, confidence: 0.9, t_ms })}\n`;
+		senseSocket?.send(JSON.stringify({ type: "response.output_text.delta", delta: decide("route", "voice_agent", 0) + decide("route", "voice_agent", 80) }));
+		const replay = await session.next(frame => frame.type === "session.input_audio.append", from);
+		expect(replay.audio).toBe(mic.toString("base64"));
 	});
 
 	it("the planner's program runs on the shared tab as it streams, and its voice never reaches the page", async () => {

@@ -36,6 +36,7 @@ import { LiveConnection } from "./connection";
 import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
 import { checkOnPage, runDomStep } from "./dom";
 import { Executor, PLANNER_INSTRUCTIONS, PLANNER_MODEL, type StepAction, type Surface } from "./executor";
+import { dialSense, FrontDoor } from "./front-door";
 import { parseOverlay } from "./overlay";
 import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
@@ -202,6 +203,8 @@ export class LiveController {
 	#acting: AbortController | undefined;
 	/** ⚡ fast mode's executor: runs the planner's programs on the shown screen as they stream. */
 	#executor: Executor | undefined;
+	/** ⚡ fast mode's front door: Sense hears the caller and hands the planner the turns meant for it. */
+	#frontDoor: FrontDoor | undefined;
 
 	constructor(pi: ExtensionAPI) {
 		this.#pi = pi;
@@ -751,9 +754,10 @@ export class LiveController {
 		);
 	}
 
-	/** The caller's mic, to the session (with fast mode on, the planner). */
+	/** The caller's mic: with fast mode on, to Sense's front door, which passes the planner its turns; else to the session. */
 	#hear(pcm: Uint8Array): void {
-		this.#connection?.send(inputAudioAppend(pcm));
+		if (this.#frontDoor) this.#frontDoor.hear(pcm);
+		else this.#connection?.send(inputAudioAppend(pcm));
 	}
 
 	/** Opens the bridge socket: its audio feeds the session (no echo gate; the browser cancels echo). */
@@ -1120,9 +1124,10 @@ export class LiveController {
 	}
 
 	/**
-	 * ⚡ fast mode on or off (`/urun-live fast`, the page's ⚡ toggle). On: the call moves to the
-	 * planner session (executor.ts), the shared screen publishes into its room, its programs run on
-	 * the shown screen and its `act` and `overlay` calls run. Off: the running step stops and the call
+	 * ⚡ fast mode on or off (`/urun-live fast`, the page's ⚡ toggle). On: Sense hears the caller
+	 * first (front-door.ts) and the call moves to the planner session (executor.ts), which hears the
+	 * turns Sense routes to it; the shared screen publishes into its room, its programs run on the
+	 * shown screen and its `act` and `overlay` calls run. Off: the running step stops and the call
 	 * moves back to the voice agent, seeded with the transcript. A failed move keeps the mode in force.
 	 * Either way the page hears the state now in force.
 	 */
@@ -1135,7 +1140,7 @@ export class LiveController {
 		this.#switching = true;
 		if (!on) this.#stopFast();
 		this.#status(on ? "starting fast mode…" : "ending fast mode…");
-		void this.#switchSession(on, this.#voice)
+		void this.#moveFast(on)
 			.then(
 				switched => {
 					if (switched) this.#fast = on;
@@ -1153,6 +1158,42 @@ export class LiveController {
 			);
 	}
 
+	/**
+	 * Moves the call into fast mode (Sense's front door, then the planner session) or out of it.
+	 * False when the call ended or restarted meanwhile; throws when a session did not start.
+	 */
+	async #moveFast(on: boolean): Promise<boolean> {
+		const credentials = this.#credentials;
+		if (!on || !credentials) return this.#switchSession(on, this.#voice);
+		const sense = await dialSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
+		const door = new FrontDoor({
+			sense,
+			planner: pcm => this.#connection?.send(inputAudioAppend(pcm)),
+			log: line => this.#notify(line, "info"),
+		});
+		const switched = await this.#switchSession(true, this.#voice).catch((error: unknown) => {
+			this.#closeFrontDoor(door);
+			throw error;
+		});
+		if (!switched) {
+			this.#closeFrontDoor(door);
+			return false;
+		}
+		this.#frontDoor = door;
+		sense.onClose((code, reason) =>
+			this.#guard(() => {
+				if (this.#frontDoor !== door) return;
+				this.#notify(`uRun Live fast mode ends: Sense closed (${code ?? "?"} ${reason || "no reason"}).`, "warning");
+				this.setFast(false);
+			}),
+		);
+		return true;
+	}
+
+	#closeFrontDoor(door: FrontDoor): void {
+		door.close().catch((error: unknown) => this.#notify(`uRun Live: closing Sense failed: ${error instanceof Error ? error.message : String(error)}`, "warning"));
+	}
+
 	/** Fast mode's parts on the planner session: the screen in its room and the executor. */
 	#startFast(): void {
 		const problem = avatarVideoProblem();
@@ -1168,6 +1209,9 @@ export class LiveController {
 	}
 
 	#stopFast(): void {
+		const door = this.#frontDoor;
+		this.#frontDoor = undefined;
+		if (door) this.#closeFrontDoor(door);
 		this.#executor?.stop();
 		this.#executor = undefined;
 		this.#acting?.abort();
