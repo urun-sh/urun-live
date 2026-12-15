@@ -502,8 +502,11 @@ export class ScreenShare {
 		switch (message.method) {
 			case "Target.targetCreated":
 			case "Target.targetInfoChanged": {
-				const info = params.targetInfo as TargetInfo;
+				const info = { ...(params.targetInfo as TargetInfo) };
 				const before = this.#targets.get(info.targetId);
+				// Chromium 149 reports a tab's url as "" for a moment while another tab opens; that is no
+				// navigation, and taking it for one put the start page back on the stage, hidden, under the acts.
+				if (!info.url && before) info.url = before.url;
 				this.#targets.set(info.targetId, info);
 				// A new tab, or a navigation, makes the tab the one shown; a title change alone does not.
 				if (!before || before.url !== info.url) {
