@@ -8,7 +8,7 @@
  *   repeat(name, until, do, every_s=0.5, timeout_s=30)    when(name, event, do, timeout_s=120)
  *   cancel()    done()    <overlay or answer action>
  *
- * Actions: dom.click/fill/format, keys.press/type, pointer.click/double_click/drag, browser.go,
+ * Actions: dom.click/fill/format, keys.press/type, pointer.click/double_click/drag, dexter, browser.go,
  * answer, overlay.text/box/circle/arrow/checklist/check/clear. Programs are continuous: a new one
  * appends after the one running unless it opens with cancel().
  */
@@ -37,6 +37,7 @@ export const PLANNER_INSTRUCTIONS = [
 	'- keys.press(key): one key or chord ("Enter", "ArrowLeft", "Control+z", "Escape").',
 	"- keys.type(text): type text into the focused element.",
 	"- pointer.click(x, y), pointer.double_click(x, y), pointer.drag(x1, y1, x2, y2): the mouse at screen pixels. Draw on a canvas with pointer.drag after picking the tool.",
+	"- dexter(instruction): ONE mouse gesture by a vision model that sees only the screen: click, drag an item to a place, or drag a selection box. Start with the verb (Click, Drag, Double-click, Right-click, Scroll). Name each target by its visible text in double quotes (only the first two or three words of a long text), then its kind (button, icon, text) and where it is. A drag names the item and its destination. No coordinates, no final period.",
 	"- browser.go(url): open a URL in the shared tab.",
 	"- answer(text): show a short text answer on screen (top centre). Use it for questions, confirmations, and anything you would say.",
 	"- overlay.text(id, text, x=None, y=None, color=None, size=None): a label on screen at x,y (size in px, colour a CSS colour). Same id replaces it; omitted fields keep their value.",
@@ -47,7 +48,8 @@ export const PLANNER_INSTRUCTIONS = [
 	"",
 	"Rules:",
 	`- \`until\` and \`event\` ask about the screen only, never about what you did, and end with "?". Text the user dictated goes inside single quotes with its own punctuation, then the "?": until="Does the message body say 'Meet at noon.'?".`,
-	"- One step per user-visible change. Prefer dom over pointer. Picking a tool is its own step. A message starting [fast loop] reports a step that did not work: answer with a new program for the rest of the task.",
+	"- When a step moves, deletes or drops something, `until` asks about the end state where it started: is it gone from there? Never ask whether it is at, over or inside its destination; a dropped item disappears.",
+	"- One step per user-visible change. Prefer dom over dexter, and dexter over pointer. Picking a tool is its own step. A message starting [fast loop] reports a step that did not work: answer with a new program for the rest of the task.",
 	'- "That", "it" and "this" mean the last thing you showed or changed. A style change to an overlay keeps its text: overlay.text with the same id and only the changed field.',
 	'- Before an irreversible action (send, delete, export over a file, buy), do NOT do it: show answer("Send it? Say yes to send.") and done(). Do it only after the user says yes.',
 	"",
@@ -99,6 +101,7 @@ export type StepAction =
 	| { kind: "keys.type"; text: string }
 	| { kind: "pointer.click" | "pointer.double_click"; x: number; y: number }
 	| { kind: "pointer.drag"; x1: number; y1: number; x2: number; y2: number }
+	| { kind: "dexter"; instruction: string }
 	| { kind: "browser.go"; url: string }
 	| { kind: "overlay"; op: OverlayOp };
 
@@ -277,6 +280,7 @@ const ACTION_ARGS: Record<string, string[]> = {
 	"pointer.click": ["x", "y"],
 	"pointer.double_click": ["x", "y"],
 	"pointer.drag": ["x1", "y1", "x2", "y2"],
+	dexter: ["instruction"],
 	"browser.go": ["url"],
 	answer: ["text"],
 	"overlay.text": ["id", "text", "x", "y", "color", "size"],
@@ -323,6 +327,8 @@ function stepAction(call: Call): StepAction {
 			return { kind: call.fn, x: n("x"), y: n("y") };
 		case "pointer.drag":
 			return { kind: "pointer.drag", x1: n("x1"), y1: n("y1"), x2: n("x2"), y2: n("y2") };
+		case "dexter":
+			return { kind: "dexter", instruction: s("instruction") };
 		case "browser.go":
 			return { kind: "browser.go", url: s("url") };
 		case "answer":

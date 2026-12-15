@@ -45,6 +45,9 @@ describe("parseStatement", () => {
 		});
 		expect(parseStatement(`step("say", until="Done?", do=lambda: keys.type("a\\nb"))`)).toMatchObject({ step: { actions: [{ kind: "keys.type", text: "a\nb" }] } });
 		expect(parseStatement(`step("wait", until="Is it loaded?", do=None)`)).toEqual({ kind: "step", step: { name: "wait", until: "Is it loaded?", timeoutMs: 5000, actions: [] } });
+		expect(parseStatement(`step("trash", until="Is the 'report.txt' icon gone from the desktop?", do=lambda: dexter('Drag the "report.txt" icon onto the "Trash" icon'))`)).toMatchObject({
+			step: { actions: [{ kind: "dexter", instruction: 'Drag the "report.txt" icon onto the "Trash" icon' }] },
+		});
 		expect(parseStatement("done()")).toEqual({ kind: "done" });
 		expect(parseStatement("cancel()")).toEqual({ kind: "cancel" });
 	});
@@ -68,7 +71,7 @@ describe("parseStatement", () => {
 	});
 
 	it("says why a statement is not one it can run", () => {
-		expect(parseStatement(`step("x", until="y?", do=lambda: dexter("draw"))`)).toBe("unknown action dexter");
+		expect(parseStatement(`step("x", until="y?", do=lambda: mouse.click(10, 20))`)).toBe("unknown action mouse.click");
 		expect(parseStatement(`print("hi")`)).toBe("unknown action print");
 		expect(parseStatement(`keys.press("Enter")`)).toBe("keys.press must be inside a step");
 		expect(parseStatement(`dom.format("textbox", "Body", "x")`)).toBe("dom.format needs a style");
