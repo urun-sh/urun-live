@@ -8,8 +8,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { SAMPLE_RATE } from "./protocol";
 
-/** One microphone chunk is 100 ms of audio, the cadence the uRun voice agent expects. */
-export const CHUNK_BYTES = (SAMPLE_RATE / 10) * 2;
+/** One microphone chunk is 80 ms of audio: the frame the planner's streaming ear and Sense step on. */
+export const CHUNK_MS = 80;
+export const CHUNK_BYTES = ((SAMPLE_RATE * CHUNK_MS) / 1000) * 2;
 
 interface Command {
 	bin: string;

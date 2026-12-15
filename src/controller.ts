@@ -27,7 +27,7 @@ import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { SessionEvent } from "@urun-sh/sense";
 import { type Act, framePath, parseAct } from "./act";
-import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
+import { audioSetupProblem, CHUNK_BYTES, CHUNK_MS, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
 import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarVideoProblem } from "./avatar-video";
@@ -42,7 +42,7 @@ import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
 import { browserDexterScreen, desktopDexterScreen, dropOnPage, dropTarget, HeldDexter } from "./dexter-held";
 import { checkOnPage, runDomStep } from "./dom";
 import { Executor, PLANNER_MODEL, type Surface } from "./executor";
-import { FrontDoor, openSense } from "./front-door";
+import { BUILTINS, FrontDoor, openSense } from "./front-door";
 import { parseOverlay } from "./overlay";
 import { Marks, PLANNER_INSTRUCTIONS, type StepAction, timeNow } from "./program";
 import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
@@ -83,8 +83,10 @@ const SHARE_IDLE_MS = 60_000;
 const FAST_SEAT_MS = 10_000;
 /** ⚡ fast mode's Sense: one yes/no question about a still of the shown screen (`/v1/systemone`). */
 const SENSE_MODEL = "sense-latest";
-/** Planner audio after this long a gap is a new turn the front door handed it: it opens with the wall clock. */
-const PLANNER_TURN_GAP_MS = 1_000;
+/** The planner's context (the skills for the shown tab) is checked at most this often while the mic streams; a changed one is sent. */
+const PLANNER_CONTEXT_MS = 1_000;
+/** The wall clock goes to the planner this often: a time it writes is at most this stale. */
+const PLANNER_CLOCK_MS = 60_000;
 
 export interface Message {
 	role?: string;
@@ -219,9 +221,13 @@ export class LiveController {
 	#acting: AbortController | undefined;
 	/** ⚡ fast mode's executor: runs the planner's programs on the shown screen as they stream. */
 	#executor: Executor | undefined;
+	/** ⚡ fast mode's instant executor: runs the calls of the modules the front door fires. */
+	#instant: Executor | undefined;
+	/** Where the last act put the pointer, in frame pixels: the front door's click and scroll act there. */
+	#pointer = { x: SCREEN_WIDTH / 2, y: SCREEN_HEIGHT / 2 };
 	/** ⚡ fast mode's overlay marks the planner's programs drew on the caller's page. */
 	#marks = new Marks();
-	/** ⚡ fast mode's front door: Sense hears the caller and hands the planner the turns meant for it. */
+	/** ⚡ fast mode's front door: Sense's armed modules fire instant commands; the planner hears the caller whole. */
 	#frontDoor: FrontDoor | undefined;
 	/** ⚡ fast mode's saved skills (skills.ts), and where the shared tab was when a turn last began. */
 	#skills: SkillLibrary | undefined;
@@ -630,7 +636,7 @@ export class LiveController {
 			for (let offset = 0; offset < audio.length; offset += CHUNK_BYTES) {
 				if (signal?.aborted || !connection.open) return;
 				this.sendAudio(audio.subarray(offset, offset + CHUNK_BYTES));
-				await sleep(100);
+				await sleep(CHUNK_MS);
 			}
 		}
 	}
@@ -797,7 +803,7 @@ export class LiveController {
 		);
 	}
 
-	/** The caller's mic: with fast mode on, to Sense's front door, which passes the planner its turns; else to the session. */
+	/** The caller's mic: with fast mode on, to Sense's front door, which streams it on to the planner; else to the session. */
 	#hear(pcm: Uint8Array): void {
 		if (this.#frontDoor) this.#frontDoor.hear(pcm);
 		else this.#connection?.send(inputAudioAppend(pcm));
@@ -1167,9 +1173,9 @@ export class LiveController {
 	}
 
 	/**
-	 * ⚡ fast mode on or off (`/urun-live fast`, the page's ⚡ toggle). On: Sense hears the caller
-	 * first (front-door.ts) and the call's session turns planner (executor.ts) from the first intent
-	 * Sense routes to it; the shared screen publishes into its room, its programs run on the shown
+	 * ⚡ fast mode on or off (`/urun-live fast`, the page's ⚡ toggle). On: Sense's front door
+	 * (front-door.ts) fires instant commands and the call's session turns planner (executor.ts), hearing
+	 * the caller whole; the shared screen publishes into its room, its programs run on the shown
 	 * screen and its `act` and `overlay` calls run. Off: the running step stops and the session is the
 	 * voice agent again. A failed move keeps the mode in force, and a failed ⚡ on shows the caller
 	 * "⚡ unavailable". Either way the page hears the state now in force.
@@ -1222,18 +1228,32 @@ export class LiveController {
 			return true;
 		}
 		const sense = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
-		// Each turn the front door hands the planner opens with the wall clock, for "set it to the current time".
-		let lastAudio = 0;
+		this.#skills ??= this.#skillsDir ? new SkillLibrary(new SkillStore(this.#skillsDir, line => this.#notify(`uRun Live skills: ${line}`, "warning")), { builtins: BUILTINS, log: line => this.#notify(line, "info") }) : undefined;
+		void this.#refreshSkillContext();
+		// The planner hears the mic whole, so there are no turns to open with context: the skills for the
+		// shown tab go to it when they change, and the wall clock (for "set it to the current time") each minute.
+		let contextAt = 0;
+		let clockAt = 0;
+		let skillsSent = "";
 		const door = new FrontDoor({
 			sense,
+			modules: { armed: (context, max) => this.#skills?.armed(context, max) ?? [] },
+			context: () => this.#skillContext,
+			pointer: () => this.#pointer,
+			fire: source => this.#instant?.feed(source),
 			planner: pcm => {
-				if (Date.now() - lastAudio > PLANNER_TURN_GAP_MS) {
-					this.#connection?.send(userTextItem(timeNow(new Date())));
-					const skills = this.#skills?.promptSection(this.#skillContext);
-					if (skills) this.#connection?.send(userTextItem(skills));
+				const now = Date.now();
+				if (now - contextAt >= PLANNER_CONTEXT_MS) {
+					contextAt = now;
+					if (now - clockAt >= PLANNER_CLOCK_MS) {
+						clockAt = now;
+						this.#connection?.send(userTextItem(timeNow(new Date(now))));
+					}
+					const skills = this.#skills?.promptSection(this.#skillContext) ?? "";
+					if (skills && skills !== skillsSent) this.#connection?.send(userTextItem(skills));
+					skillsSent = skills;
 					void this.#refreshSkillContext();
 				}
-				lastAudio = Date.now();
 				this.#connection?.send(inputAudioAppend(pcm));
 			},
 			log: line => this.#notify(line, "info"),
@@ -1264,19 +1284,27 @@ export class LiveController {
 		door.close().catch((error: unknown) => this.#notify(`uRun Live: closing Sense failed: ${error instanceof Error ? error.message : String(error)}`, "warning"));
 	}
 
-	/** Fast mode's parts on the planner session: the screen in its room, the executor and the held Dexter session. */
+	/** Fast mode's parts on the planner session: the screen in its room, the executors and the held Dexter session. */
 	#startFast(): void {
 		const problem = avatarVideoProblem();
 		if (problem) this.#notify(`uRun Live fast mode: the session cannot see the screen: ${problem}`, "warning");
 		this.#startScreenRoom();
 		this.#holdDexter();
-		this.#skills ??= this.#skillsDir ? new SkillLibrary(new SkillStore(this.#skillsDir, line => this.#notify(`uRun Live skills: ${line}`, "warning")), { log: line => this.#notify(line, "info") }) : undefined;
-		void this.#refreshSkillContext();
 		this.#executor ??= new Executor({
 			surface: () => this.#surface(),
 			sense: until => this.#sense(until),
 			wake: text => this.#connection?.send(userTextItem(text)),
 			onDone: () => this.#notify("uRun Live fast mode: the task is done.", "info"),
+			log: line => this.#notify(line, "info"),
+			skills: () => this.#skills?.begin(this.#skillContext),
+		});
+		// The front door's fired modules run on their own stream and queue: an instant command neither
+		// splices into the planner's reply nor waits behind its steps, and its failure is only logged.
+		this.#instant ??= new Executor({
+			surface: () => this.#surface(),
+			sense: until => this.#sense(until),
+			wake: text => this.#notify(text, "info"),
+			onDone: () => {},
 			log: line => this.#notify(line, "info"),
 			skills: () => this.#skills?.begin(this.#skillContext),
 		});
@@ -1293,6 +1321,8 @@ export class LiveController {
 		if (door) this.#closeFrontDoor(door);
 		this.#executor?.stop();
 		this.#executor = undefined;
+		this.#instant?.stop();
+		this.#instant = undefined;
 		this.#marks = new Marks();
 		this.#acting?.abort();
 		this.#stopScreenRoom();
@@ -1371,6 +1401,8 @@ export class LiveController {
 				return this.#runAct({ kind: "double_click", x: action.x, y: action.y });
 			case "pointer.drag":
 				return this.#runAct({ kind: "drag", path: [{ x: action.x1, y: action.y1 }, { x: action.x2, y: action.y2 }] });
+			case "pointer.scroll":
+				return this.#runAct({ kind: "scroll", x: action.x, y: action.y, dy: action.dy });
 			case "browser.go":
 				return this.#runAct({ kind: "navigate", url: action.url });
 			case "dexter":
@@ -1464,7 +1496,10 @@ export class LiveController {
 
 	async #runAct(act: Act): Promise<void> {
 		await this.#onScreen((screen, signal) => {
-			const at = framePath(act)?.[0];
+			const points = framePath(act);
+			const at = points?.[0];
+			const end = points?.at(-1);
+			if (end) this.#pointer = { x: end.x, y: end.y };
 			if (at && this.#bridgeReady) this.#bridge?.send({ type: "pointer", x: at.x / SCREEN_WIDTH, y: at.y / SCREEN_HEIGHT, click: act.kind.endsWith("click") });
 			return screen.act(act, signal);
 		});

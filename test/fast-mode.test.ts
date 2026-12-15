@@ -3,11 +3,15 @@
 // or URUN_LIVE_CHROMIUM, and ffmpeg for the share's encoder), with a stub call page on the bridge and
 // a stub Sense: its HTTP check answers yes, and the test speaks for its realtime front door.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 
 import { browserChordCommands, parseAct, stepsBetween } from "../src/act";
 import { LiveController } from "../src/controller";
 import { DexterSession } from "../src/dexter";
+import { questionKey } from "../src/module";
 import { parseServerEvent, sessionStart } from "../src/protocol";
 import { findChromium } from "../src/screen";
 
@@ -70,6 +74,8 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		sendUserMessage: async () => {},
 		sendMessage() {},
 	} as never);
+	const skillsDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-mode-skills-"));
+	controller.setSkillsDir(skillsDir);
 	let tab: { evaluate(expression: string): Promise<unknown> };
 	let callSeq = 0;
 
@@ -162,6 +168,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		DexterSession.open = dexterOpen;
 		server?.stop(true);
 		bridge?.stop(true);
+		fs.rmSync(skillsDir, { recursive: true, force: true });
 	});
 
 	it("off: session.start carries no fast field, the page hears fast off, and calls go unanswered", async () => {
@@ -184,32 +191,19 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		const start = session.frames.filter(frame => frame.type === "session.start")[starts];
 		expect(start?.session).toMatchObject({ model: "s2s-fastmode", fast: { on: true }, turn_detection: { type: "pass_through" } });
 		expect((start?.session as Frame).instructions).toStartWith("OUTPUT CONTRACT.");
-		// Sense's front door opened first: who the caller's words are for, and whether someone is speaking.
+		// Sense's front door opened first, asking the modules armed always: the instant built-ins.
 		const update = await sense.next(frame => frame.type === "session.update");
-		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual(["route", "user_speaking"]);
+		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual(["click", "scroll", "tab", "zoom"].map(questionKey));
 	});
 
-	it("the caller's mic reaches Sense, and the planner only once Sense routes the turn to it, replayed from before it began", async () => {
-		const heard = (): Frame[] => session.frames.filter(frame => frame.type === "session.input_audio.append");
-		const before = heard().length;
+	it("the caller's mic reaches Sense and the planner as it arrives", async () => {
+		const from = session.frames.length;
 		// 20 ms of untagged mic PCM from the call page.
 		const mic = Buffer.alloc(960, 7);
 		pageSocket?.send(mic);
+		const heard = await session.next(frame => frame.type === "session.input_audio.append", from);
+		expect(heard.audio).toBe(mic.toString("base64"));
 		await sense.next(frame => frame.type === "input_audio_buffer.append");
-		await sense.next(frame => frame.type === "response.create");
-		expect(heard()).toHaveLength(before);
-		const from = session.frames.length;
-		// One wave: a decision line per question, at one media time; the next wave's first line closes it.
-		const wave = (t_ms: number): string =>
-			[
-				{ id: "route", choice: "voice_agent", confidence: 0.9 },
-				{ id: "user_speaking", choice: "true", confidence: 0.9, probabilities: { true: 0.9, false: 0.1 } },
-			]
-				.map(line => `${JSON.stringify({ event: "sense.decision", ...line, t_ms })}\n`)
-				.join("");
-		senseSocket?.send(JSON.stringify({ type: "response.output_text.delta", delta: wave(0) + wave(80) + wave(160) }));
-		const replay = await session.next(frame => frame.type === "session.input_audio.append", from);
-		expect(replay.audio).toBe(mic.toString("base64"));
 	});
 
 	it("the planner's program runs on the shared tab as it streams, and its voice never reaches the page", async () => {
