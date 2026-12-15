@@ -74,7 +74,9 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		server = Bun.serve({
 			port: 0,
 			fetch(request, srv) {
-				if (new URL(request.url).pathname === "/fixture") return new Response(FIXTURE, { headers: { "content-type": "text/html" } });
+				const { pathname } = new URL(request.url);
+				if (pathname === "/fixture") return new Response(FIXTURE, { headers: { "content-type": "text/html" } });
+				if (pathname === "/second") return new Response("<!doctype html><title>second</title>", { headers: { "content-type": "text/html" } });
 				return srv.upgrade(request) ? undefined : new Response("no", { status: 400 });
 			},
 			websocket: {
@@ -189,6 +191,17 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		expect(await call("overlay", { id: "o1", shape: "box" })).toEqual({ ok: false, error: "box needs x, y" });
 	});
 
+	it("navigate opens a site in the shared tab, and the share follows it", async () => {
+		const from = page.frames.length;
+		expect(await call("act", { kind: "navigate", url: `http://127.0.0.1:${server.port}/second` })).toMatchObject({ ok: true });
+		expect(await tab.evaluate("location.pathname")).toBe("/second");
+		await page.next(frame => frame.type === "screen" && String(frame.title).endsWith("/second"), from);
+		const refused = await call("act", { kind: "navigate", url: "http://127.0.0.1:1/" });
+		expect(refused.ok).toBe(false);
+		expect(refused.error).toMatch(/^navigate to http:\/\/127\.0\.0\.1:1\/ failed: net::ERR_/);
+		expect(await call("act", { kind: "navigate", url: "javascript:alert(1)" })).toMatchObject({ ok: false, error: 'navigate needs an http or https url, not "javascript:alert(1)"' });
+	}, 30_000);
+
 	it("the caller taking control stops the running act and tells the session", async () => {
 		// A long drag: hundreds of pointer steps, still running when the caller takes control.
 		const path = Array.from({ length: 200 }, (_, i) => [i % 2 ? 1800 : 100, 100 + (i % 10) * 90]);
@@ -250,6 +263,13 @@ describe("act", () => {
 		expect(parseAct({ kind: "drag", x: 1, y: 2 })).toBe("drag needs a path of two points, or x, y and dx, dy");
 		expect(parseAct({ kind: "drag", path: [[1, 2], ["a", 3]] })).toBe("path must be [[x, y], ...]");
 		expect(parseAct({ kind: "scroll", x: 1, y: 1, dy: 300, keys: "Enter", target: { css: "" } })).toEqual({ kind: "scroll", x: 1, y: 1, dy: 300, keys: ["Enter"] });
+		expect(parseAct({ kind: "navigate" })).toBe("navigate needs url");
+		expect(parseAct({ kind: "navigate", url: "file:///etc/passwd" })).toBe('navigate needs an http or https url, not "file:///etc/passwd"');
+	});
+
+	it("navigate takes an http(s) url, and a bare host as https", () => {
+		expect(parseAct({ kind: "navigate", url: " news.ycombinator.com " })).toEqual({ kind: "navigate", url: "https://news.ycombinator.com/" });
+		expect(parseAct({ kind: "navigate", url: "http://127.0.0.1:8080/a?b=1" })).toEqual({ kind: "navigate", url: "http://127.0.0.1:8080/a?b=1" });
 	});
 
 	it("presses a chord's modifiers around its key, with CDP's modifier bits", () => {

@@ -1,26 +1,27 @@
 /**
- * ⚡ fast mode's `act`: one mouse or keyboard action the session asks for, run on the call's shown
- * screen. On the shared browser it runs over CDP on the tab the call shows (the Chromium omp's
- * browser helper drives): `target.css` (or `target.ax_ref`, a CDP backend node id) first, and the
- * element's centre is the point; without a target, or when it no longer resolves, the point is
- * `x`, `y`. On the call desktop it runs through XTest, the path omp's computer helpers use; a
- * desktop act needs `x`, `y`. Points are pixels of the published screen frame (SCREEN_WIDTH x
+ * ⚡ fast mode's `act`: one mouse, keyboard or navigation action the session asks for, run on the
+ * call's shown screen. On the shared browser it runs over CDP on the tab the call shows (the
+ * Chromium omp's browser helper drives): `target.css` (or `target.ax_ref`, a CDP backend node id)
+ * first, and the element's centre is the point; without a target, or when it no longer resolves,
+ * the point is `x`, `y`. On the call desktop it runs through XTest, the path omp's computer helpers
+ * use; a desktop act needs `x`, `y`. Points are pixels of the published screen frame (SCREEN_WIDTH x
  * SCREEN_HEIGHT), the frame the session sees.
  *
- *   act({kind: click|double_click|right_click|drag|scroll|move|type|key, x?, y?, path?, dx?, dy?,
- *        text?, keys?, target?: {css?, ax_ref?}}) -> {ok, error?, ms}
+ *   act({kind: click|double_click|right_click|drag|scroll|move|type|key|navigate, x?, y?, path?,
+ *        dx?, dy?, text?, keys?, url?, target?: {css?, ax_ref?}}) -> {ok, error?, ms}
  *
  * `path` is [[x, y], ...]: a drag presses at its first point and releases at its last, a move
  * passes through every point. Without a path a drag goes from (x, y) by (dx, dy). `scroll` wheels
  * by (dx, dy) pixels at (x, y). `keys` is a list of chords pressed in turn, each key names joined
- * by "+" ("Control+a", "Shift+Tab", "Enter"). Every step checks the act's signal: the caller's own
- * input aborts it between steps.
+ * by "+" ("Control+a", "Shift+Tab", "Enter"). `navigate` loads `url` (http or https; a bare host
+ * gets https://) in the shown tab with Page.navigate; it needs the shared browser. Every step
+ * checks the act's signal: the caller's own input aborts it between steps.
  */
 import { type CdpCommand, framePoint, virtualKeyCode } from "./human-input";
 import { SCREEN_HEIGHT, SCREEN_WIDTH } from "./screen";
 import { keysymOf, type X11Input } from "./x11-input";
 
-export const ACT_KINDS = ["click", "double_click", "right_click", "drag", "scroll", "move", "type", "key"] as const;
+export const ACT_KINDS = ["click", "double_click", "right_click", "drag", "scroll", "move", "type", "key", "navigate"] as const;
 export type ActKind = (typeof ACT_KINDS)[number];
 
 export interface Point {
@@ -37,6 +38,7 @@ export interface Act {
 	dy?: number;
 	text?: string;
 	keys?: string[];
+	url?: string;
 	target?: { css?: string; ax_ref?: string };
 }
 
@@ -94,6 +96,7 @@ export function parseAct(args: Record<string, unknown>): Act | string {
 	if (typeof args.text === "string") act.text = args.text;
 	if (Array.isArray(args.keys)) act.keys = args.keys.filter((key): key is string => typeof key === "string" && key.length > 0);
 	else if (typeof args.keys === "string" && args.keys) act.keys = [args.keys];
+	if (typeof args.url === "string" && args.url.trim()) act.url = args.url.trim();
 	const target = args.target;
 	if (typeof target === "object" && target !== null) {
 		const { css, ax_ref } = target as Record<string, unknown>;
@@ -114,6 +117,13 @@ export function parseAct(args: Record<string, unknown>): Act | string {
 			if (!(act.path && act.path.length >= 2) && !(act.x !== undefined && (act.dx !== undefined || act.dy !== undefined)))
 				return "drag needs a path of two points, or x, y and dx, dy";
 			break;
+		case "navigate": {
+			if (!act.url) return "navigate needs url";
+			const url = webUrl(act.url);
+			if (!url) return `navigate needs an http or https url, not ${JSON.stringify(act.url)}`;
+			act.url = url;
+			break;
+		}
 		case "scroll":
 			if (act.dx === undefined && act.dy === undefined) return "scroll needs dx or dy";
 			break;
@@ -121,6 +131,16 @@ export function parseAct(args: Record<string, unknown>): Act | string {
 			break;
 	}
 	return act;
+}
+
+/** `raw` as an http(s) URL (a bare host gets https://), or undefined. */
+function webUrl(raw: string): string | undefined {
+	try {
+		const url = new URL(/^[a-z][a-z\d+.-]*:/i.test(raw) ? raw : `https://${raw}`);
+		return url.protocol === "http:" || url.protocol === "https:" ? url.href : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** A frame point as a point in a `width` x `height` source fit into the frame. */
@@ -258,6 +278,12 @@ async function targetPoint(tab: BrowserTab, target: NonNullable<Act["target"]>):
 export async function runBrowserAct(tab: BrowserTab, act: Act, signal: AbortSignal): Promise<void> {
 	const { width, height } = tab.viewport;
 	let commands: CdpCommand[];
+	if (act.kind === "navigate") {
+		aborted(signal);
+		const { errorText } = (await tab.send("Page.navigate", { url: act.url })) as { errorText?: string };
+		if (errorText) throw new Error(`navigate to ${act.url} failed: ${errorText}`);
+		return;
+	}
 	if (act.kind === "type") {
 		if (act.target) await clickTarget(tab, act, signal);
 		commands = [{ method: "Input.insertText", params: { text: act.text ?? "" } }];
@@ -287,6 +313,7 @@ async function clickTarget(tab: BrowserTab, act: Act, signal: AbortSignal): Prom
 
 /** Runs `act` on the call desktop through XTest. */
 export async function runDesktopAct(x11: X11Input, act: Act, signal: AbortSignal): Promise<void> {
+	if (act.kind === "navigate") throw new Error("navigate needs the shared browser on screen");
 	const frame = framePath(act);
 	const points = frame?.map(point => sourcePoint(point, x11.width, x11.height));
 	if (act.kind === "type" || act.kind === "key") {
