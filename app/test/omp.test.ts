@@ -5,8 +5,15 @@ import { test } from "node:test";
 
 import { startOmp } from "../src/omp.ts";
 
+// Run by node itself: Windows cannot spawn a script directly (EFTYPE).
 const fakeOmp = path.join(import.meta.dirname, "fixtures", "fake-omp.mjs");
-const options = (env: NodeJS.ProcessEnv = {}) => ({ omp: fakeOmp, extension: "unused", cwd: os.tmpdir(), env: { ...process.env, ...env } });
+const options = (env: NodeJS.ProcessEnv = {}) => ({
+	omp: process.execPath,
+	ompArgs: [fakeOmp],
+	extension: "unused",
+	cwd: os.tmpdir(),
+	env: { ...process.env, ...env },
+});
 
 test("the page's link is the one omp writes to the file the app names", async () => {
 	const server = startOmp(options());
