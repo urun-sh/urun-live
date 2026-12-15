@@ -20,7 +20,7 @@ import type { Module, ModuleArm, ModuleDef, ModuleOrigin, ModuleParam, ModuleQue
 import { ProgramStream } from "./program";
 
 /** Names no skill may take: the grammar's own. */
-export const RESERVED_NAMES: Record<string, true> = { step: true, repeat: true, when: true, cancel: true, done: true, answer: true, dexter: true, dom: true, keys: true, pointer: true, browser: true, overlay: true, lambda: true, None: true, True: true, False: true };
+export const RESERVED_NAMES: Record<string, true> = { learn: true, step: true, repeat: true, when: true, cancel: true, done: true, answer: true, dexter: true, dom: true, keys: true, pointer: true, browser: true, overlay: true, lambda: true, None: true, True: true, False: true };
 
 export const NAME_RE = /^[a-z][a-z0-9_]{0,47}$/;
 
@@ -300,26 +300,46 @@ export class SkillStore {
 		fs.appendFileSync(path.join(this.dir, METRICS_FILE), `${JSON.stringify(entry)}\n`);
 	}
 
-	#read(folder: string, stamp: string): ModuleDef | undefined {
-		const skip = (why: string) => {
-			if (!this.#warned.has(`${folder}:${stamp}`)) {
-				this.#warned.add(`${folder}:${stamp}`);
-				this.warn(`skill folder ${folder} skipped: ${why}`);
-			}
-			return undefined;
-		};
+	/** The skill in a folder, or why it is not one. */
+	#parse(folder: string): ModuleDef | string {
 		try {
 			const read = (file: string) => fs.readFileSync(path.join(this.dir, folder, file), "utf8");
 			const meta = JSON.parse(read("params.json")) as Record<string, unknown> | null;
 			const description = frontmatterDescription(read("SKILL.md"));
-			if (description === undefined) return skip("SKILL.md has no description");
+			if (description === undefined) return "SKILL.md has no description";
 			const def = parseModuleDef({ ...meta, description, body: programStatements(read("program.py")) });
-			if (typeof def === "string") return skip(def);
-			if (skillFolder(def.name) !== folder) return skip(`it names itself ${def.name}`);
-			return def;
+			if (typeof def === "string") return def;
+			return skillFolder(def.name) === folder ? def : `it names itself ${def.name}`;
 		} catch (error) {
-			return skip(error instanceof Error ? error.message : String(error));
+			return error instanceof Error ? error.message : String(error);
 		}
+	}
+
+	#read(folder: string, stamp: string): ModuleDef | undefined {
+		const def = this.#parse(folder);
+		if (typeof def !== "string") return def;
+		if (!this.#warned.has(`${folder}:${stamp}`)) {
+			this.#warned.add(`${folder}:${stamp}`);
+			this.warn(`skill folder ${folder} skipped: ${def}`);
+		}
+		return undefined;
+	}
+
+	/** Why each folder that holds files of a skill is not one, read fresh: for a writer checking what it wrote. */
+	problems(): Record<string, string> {
+		const out: Record<string, string> = {};
+		let folders: fs.Dirent[] = [];
+		try {
+			folders = fs.readdirSync(this.dir, { withFileTypes: true });
+		} catch {}
+		for (const entry of folders) {
+			if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+			const missing = FILES.filter(file => !fs.existsSync(path.join(this.dir, entry.name, file)));
+			if (missing.length === FILES.length) continue;
+			const why = missing.length ? `missing ${missing.join(", ")}` : this.#parse(entry.name);
+			if (typeof why === "string") out[entry.name] = why;
+		}
+		return out;
 	}
 
 	#readStats(): Record<string, ModuleStats> {

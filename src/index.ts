@@ -390,6 +390,22 @@ export default function urunLive(pi: ExtensionAPI): void {
 				}
 			},
 		});
+		pi.registerTool({
+			name: "urun_live_skill",
+			label: "Fast mode skill",
+			description:
+				'Only inside a <skill-request>. action "check": what is wrong with the skill folder you wrote (name is its lower_snake_case name), or "ok" and its signature. action "try": run the skill on the caller\'s shared screen with args (the call\'s keyword arguments) and report whether the program worked.',
+			parameters: Type.Object({
+				action: Type.Union([Type.Literal("check"), Type.Literal("try")]),
+				name: Type.String(),
+				args: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Number(), Type.Boolean()]))),
+			}),
+			loadMode: "essential",
+			approval: "read",
+			async execute(_id, params) {
+				return { content: [{ type: "text" as const, text: await controller.skillTool(params.action, params.name, params.args) }], details: undefined };
+			},
+		});
 		// Create mode: the agent directs shots on the call's video, cuts them into a program and exports ads.
 		const reply = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
 		const createOn = () => {
