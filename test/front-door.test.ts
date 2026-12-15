@@ -5,7 +5,7 @@ import { Result, Wave } from "@urun-sh/sense";
 import { FrontDoor, PREROLL_MS, type SenseLane } from "../src/front-door";
 
 /** One wave's answers; unset ones read as a caller who is silent and routed nowhere. */
-type Answers = { route?: string; speaking?: number; eou?: number; mid?: number; complete?: number };
+type Answers = { route?: string; speaking?: number };
 
 class StubSense implements SenseLane {
 	/** The mic chunks the front door streamed to Sense. */
@@ -39,18 +39,12 @@ class StubSense implements SenseLane {
 			new Wave(0, tMs, {
 				route: new Result({ id: "route", kind: "choice", waveId: 0, value: route, p: 0.9, confidence: 0.9, distribution: { [route]: 0.9 }, top: route }),
 				user_speaking: noul("user_speaking", a.speaking ?? 0.1),
-				eou_prob: noul("eou_prob", a.eou ?? 0.1),
-				mid_sentence_pause: noul("mid_sentence_pause", a.mid ?? 0.1),
-				thought_complete: noul("thought_complete", a.complete ?? 0.9),
 			}),
 		);
 		this.#wake?.();
 		await Bun.sleep(0);
 	}
 }
-
-/** Sense's answer once the caller's turn has ended, by the live voice agent's rule. */
-const ENDED: Answers = { speaking: 0.1, eou: 0.9, mid: 0.1, complete: 0.9 };
 
 /** A call's mic: every chunk is 40 ms of 24 kHz PCM16 whose first sample names its media time. */
 function setup() {
@@ -94,45 +88,27 @@ describe("Sense's front door", () => {
 		expect(heard).toHaveLength(0);
 	});
 
-	it("keeps the planner on the mic through the pause after Sense ends the turn, then gives the next utterance to Sense", async () => {
-		const { sense, heard, play, at } = setup();
-		play(0, 1_000);
-		await sense.wave(40, { speaking: 0.9 });
-		await sense.wave(400, { speaking: 0.9, route: "voice_agent" });
-		await sense.wave(480, { speaking: 0.9, route: "voice_agent" });
-		play(1_000, 4_000);
-		await sense.wave(2_400, ENDED);
-		// The planner's own ASR ends its turn on the pause: it hears it whole.
-		expect(heard).toHaveLength(4_000 / 40);
-		await sense.wave(4_040, { speaking: 0.9 });
-		const handedBack = heard.length;
-		play(4_000, 5_000);
-		expect(heard).toHaveLength(handedBack);
-		await sense.wave(4_800, { speaking: 0.9, route: "dom" });
-		await sense.wave(4_880, { speaking: 0.9, route: "dom" });
-		expect(heard[handedBack]).toEqual(at(4_040 - PREROLL_MS));
-	});
-
-	it("hears a pause mid-sentence as the same utterance: one replay, and the planner keeps the mic", async () => {
+	it("once Sense routes an utterance, the planner hears the live mic for good: through pauses and later utterances, never a second replay", async () => {
 		const { sense, heard, play } = setup();
 		play(0, 1_000);
 		await sense.wave(40, { speaking: 0.9 });
 		await sense.wave(400, { speaking: 0.9, route: "voice_agent" });
 		await sense.wave(480, { speaking: 0.9, route: "voice_agent" });
-		play(1_000, 2_000);
-		await sense.wave(1_600, { speaking: 0.1, eou: 0.9, mid: 0.8, complete: 0.2 });
-		await sense.wave(2_000, { speaking: 0.9, route: "voice_agent" });
-		await sense.wave(2_080, { speaking: 0.9, route: "voice_agent" });
-		play(2_000, 3_000);
-		expect(heard).toHaveLength(3_000 / 40);
+		play(1_000, 2_400);
+		await sense.wave(1_600, { speaking: 0.1 });
+		play(2_400, 4_000);
+		await sense.wave(2_400, { speaking: 0.9 });
+		await sense.wave(2_800, { speaking: 0.9, route: "dom" });
+		await sense.wave(2_880, { speaking: 0.9, route: "dom" });
+		expect(heard).toHaveLength(4_000 / 40);
 	});
 
-	it("replays an utterance Sense routes only after its turn ended, and never replays it twice", async () => {
+	it("replays an utterance Sense routes only after it ended, then streams the live mic without replaying it twice", async () => {
 		// Measured on live Sense: "drag the report file into the trash" routed 1.7 s after the speech ended.
 		const { sense, heard, play, at } = setup();
 		play(0, 5_200);
 		await sense.wave(1_040, { speaking: 0.9 });
-		await sense.wave(3_800, ENDED);
+		await sense.wave(3_800, { speaking: 0.1 });
 		await sense.wave(5_200, { route: "dexter" });
 		await sense.wave(5_280, { route: "dexter" });
 		expect(heard[0]).toEqual(at(1_040 - PREROLL_MS));

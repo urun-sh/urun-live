@@ -133,6 +133,8 @@ export type ScreenOverlay = {
   h?: number;
   text?: string;
   color?: string;
+  /** Text size in px of the 1920x1080 frame (the bot's `style.size`). */
+  size?: number;
 };
 
 export type CallNotice =
@@ -274,6 +276,12 @@ export function startCall(options: CallHostOptions): HostCall {
   let ended = false;
   let opened = false;
   let stream: MediaStream | null = null;
+  /** The mic's copy for the session room: silent while ⚡ fast mode is on (the bot's Sense front door
+   *  hears the mic over the peer then, and the planner only what Sense routes to it) or the mic is muted. */
+  let roomMic: MediaStreamTrack | null = null;
+  let micMuted = false;
+  /** ⚡ fast mode is on (the bot's `fast` frames). */
+  let fastOn = false;
   let speaking = false;
   let camera: MediaStream | null = null;
   /** The mid of the peer's camera transceiver, from the host's offer. */
@@ -460,7 +468,7 @@ export function startCall(options: CallHostOptions): HostCall {
       onAudioBlocked: () => onNotice({ type: "audio-blocked" }),
     });
     sessionRoom = room;
-    room.setMic(stream?.getAudioTracks()[0] ?? null);
+    room.setMic(roomMicTrack());
     awaitDirect("voice", DIRECT_JOIN_MS);
     if (screenOn && !screenDirect) awaitDirect("screen", DIRECT_JOIN_MS);
     watchLevels();
@@ -478,6 +486,7 @@ export function startCall(options: CallHostOptions): HostCall {
     directWaits.forEach((timer) => clearTimeout(timer));
     directWaits.clear();
     stream?.getTracks().forEach((track) => track.stop());
+    roomMic?.stop();
     stopCamera();
     peer = null;
     controlChannel = null;
@@ -562,11 +571,18 @@ export function startCall(options: CallHostOptions): HostCall {
   }
 
   /** The mic goes on the peer's audio sender, whichever of the two is ready second, unless it runs
-   *  through the session room. */
+   *  through the session room (with ⚡ on it never does). */
   function attachMic() {
-    const track = voiceDirect ? null : stream?.getAudioTracks()[0];
+    const track = voiceDirect && !fastOn ? null : stream?.getAudioTracks()[0];
     const audio = peer?.getTransceivers().find((t) => t.receiver.track.kind === "audio");
     if (track !== undefined && audio) void audio.sender.replaceTrack(track).catch(() => undefined);
+  }
+
+  /** The room's copy of the mic, made once the mic is up, and on only while ⚡ is off and the mic is not muted. */
+  function roomMicTrack(): MediaStreamTrack | null {
+    roomMic ??= stream?.getAudioTracks()[0]?.clone() ?? null;
+    if (roomMic) roomMic.enabled = !fastOn && !micMuted;
+    return roomMic;
   }
 
   /** The camera (or nothing, when it is off) goes on the peer's camera sender once it is negotiated. */
@@ -702,7 +718,7 @@ export function startCall(options: CallHostOptions): HostCall {
     });
     if (ended) return end("Call ended.");
     attachMic();
-    sessionRoom?.setMic(stream.getAudioTracks()[0] ?? null);
+    sessionRoom?.setMic(roomMicTrack());
   }
 
   async function startCamera(): Promise<MediaStream> {
@@ -749,8 +765,9 @@ export function startCall(options: CallHostOptions): HostCall {
     if (Number.isFinite(frame.w)) overlay.w = frame.w as number;
     if (Number.isFinite(frame.h)) overlay.h = frame.h as number;
     if (typeof frame.text === "string" && frame.text) overlay.text = frame.text;
-    const color = (frame.style as Record<string, unknown> | undefined)?.color;
-    if (typeof color === "string" && color) overlay.color = color;
+    const style = frame.style as Record<string, unknown> | undefined;
+    if (typeof style?.color === "string" && style.color) overlay.color = style.color;
+    if (typeof style?.size === "number" && style.size > 0) overlay.size = style.size;
     return onNotice({ type: "overlay", id, overlay });
   }
 
@@ -912,6 +929,9 @@ export function startCall(options: CallHostOptions): HostCall {
         return onNotice({ type: "create-refused", reason: typeof frame.reason === "string" ? frame.reason : "" });
       case "fast":
         if (typeof frame.on !== "boolean") return;
+        fastOn = frame.on;
+        attachMic();
+        roomMicTrack();
         return onNotice({ type: "fast", on: frame.on });
       case "overlay":
         return onOverlay(frame);
@@ -928,6 +948,8 @@ export function startCall(options: CallHostOptions): HostCall {
     mute(next: boolean) {
       // A disabled track sends silence.
       stream?.getAudioTracks().forEach((track) => (track.enabled = !next));
+      micMuted = next;
+      roomMicTrack();
       send({ type: "mute", muted: next });
     },
     async setCamera(on: boolean) {

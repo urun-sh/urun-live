@@ -1218,7 +1218,7 @@ function Control(props: {
 /** One fast-mode mark, in screen-frame pixels: circle centred on (x, y), arrow to (x + w, y + h),
  *  box from its top-left, text from its baseline's start. */
 function OverlayMark({ mark }: { mark: ScreenOverlay }) {
-  const style = mark.color ? { color: mark.color } : undefined;
+  const style = mark.color || mark.size ? { color: mark.color, fontSize: mark.size } : undefined;
   switch (mark.shape) {
     case "circle":
       return <circle style={style} cx={mark.x} cy={mark.y} r={(mark.w ?? 80) / 2} />;
