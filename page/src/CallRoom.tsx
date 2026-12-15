@@ -30,6 +30,7 @@ import {
   type CallNotice,
   type ScreenOverlay,
 } from "./callHost";
+import type { DesktopBridge } from "./desktop";
 
 type Phase = "connecting" | "live" | "ended";
 type Line = { who: "you" | "bot"; text: string };
@@ -46,6 +47,8 @@ type CallRoomProps = {
   warmId?: string;
   /** Shown when the host cannot be reached; says where calls work from. */
   unreachable?: string;
+  /** The desktop app's commands, when the page runs in it (desktop.ts). */
+  desktop?: DesktopBridge;
 };
 
 const CAPTION_LINES = 2;
@@ -102,7 +105,8 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * Chat opens a panel beside the call (over it on a phone): the caller types or pastes text and links
  * for the bot's agent, and the bot posts links and exact strings that read badly aloud. Links open in
  * a new tab. Bot messages that arrive while the panel is closed count on the Chat button, and the
- * panel stays readable after the call ends, so a link can still be copied.
+ * panel stays readable after the call ends, so a link can still be copied. In the desktop app, the
+ * "control computer" bar's text arrives as a `say` command and goes out as the caller's chat.
  *
  * Create asks the bot for Create mode: it renders the shots its agent writes on the bot's video, and
  * each lands as a clip in a strip under the stage (create/CreateStrip.tsx), where the caller reorders,
@@ -113,7 +117,7 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * is on, the bot's voice session acts on its shared screen itself, and draws marks (circles, arrows,
  * boxes, text) over it that stay until it clears them, fast mode goes off or the screen does.
  */
-export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }: CallRoomProps) {
+export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, desktop }: CallRoomProps) {
   const [phase, setPhase] = useState<Phase>("connecting");
   const [status, setStatus] = useState(warmId ? `${botName} is waiting…` : `Calling ${botName}…`);
   const [local, setLocal] = useState<CallState>({ mic: "on", camera: "off", botVideo: "off" });
@@ -428,6 +432,15 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
     ]);
     return true;
   }
+
+  // sendChat reads only the call ref and a state setter, so this render's copy serves the effect's life.
+  useEffect(
+    () =>
+      desktop?.onCommand((command) => {
+        if (command.type === "say") sendChat(command.text);
+      }),
+    [desktop],
+  );
 
   function toggleChat(open: boolean) {
     setChatOpen(open);

@@ -6,25 +6,36 @@
  * mode, in the folder the caller picks, with the app's own copy of the urun-live extension. The
  * window only ever shows that page's origin: other links open in the browser, and the page gets the
  * microphone and camera, nothing else.
+ *
+ * A global shortcut opens the "control computer" bar (bar.ts): what the caller types there goes to
+ * the page as a `say` command (preload.ts), and from the page into the call as their chat.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { app, BrowserWindow, dialog, Menu, type MenuItemConstructorOptions, session, shell } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, Menu, type MenuItemConstructorOptions, session, shell } from "electron";
 
+import type { DesktopCommand } from "../../page/src/desktop";
+import { type Bar, createBar } from "./bar";
+import { COMMAND_CHANNEL } from "./ipc";
 import { attachablePage, defaultAgentDir, findOmp, loginShellPath, type OmpServer, startOmp } from "./omp";
 
 const TITLE = "uRun Live";
 /** Permissions the call page may have: the mic and camera, and fullscreen for the shared screen. */
 const PAGE_PERMISSIONS: Record<string, true> = { media: true, fullscreen: true, "clipboard-sanitized-write": true };
+/** Opens the "control computer" bar from any app, unless settings.json names another. */
+const DEFAULT_BAR_SHORTCUT = "CommandOrControl+Shift+Space";
 
 let window: BrowserWindow | undefined;
 let omp: OmpServer | undefined;
+let bar: Bar | undefined;
 /** The page's origin, once it is known; the window never navigates elsewhere. */
 let pageOrigin: string | undefined;
 
 interface Settings {
 	/** The folder the coding agent works in. */
 	workspace?: string;
+	/** Global shortcuts, as Electron accelerators (e.g. "Alt+Space"). */
+	shortcuts?: { bar?: string };
 }
 
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
@@ -127,6 +138,13 @@ function guardSession(): void {
 	session.defaultSession.setPermissionCheckHandler((_contents, permission, origin) => sameOrigin(origin) && PAGE_PERMISSIONS[permission] === true);
 }
 
+/** Hands the call page a command; answers why it could not, or null when it did. */
+function sendCommand(command: DesktopCommand): string | null {
+	if (!window || !pageOrigin) return "The call page is not open yet.";
+	window.webContents.send(COMMAND_CHANNEL, command);
+	return null;
+}
+
 function openExternal(url: string): void {
 	if (/^https?:\/\//.test(url)) void shell.openExternal(url);
 }
@@ -139,7 +157,7 @@ function createWindow(): BrowserWindow {
 		minWidth: 480,
 		minHeight: 360,
 		backgroundColor: "#0b0d12",
-		webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+		webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
 	});
 	win.webContents.setWindowOpenHandler(({ url }) => {
 		openExternal(url);
@@ -150,13 +168,15 @@ function createWindow(): BrowserWindow {
 		event.preventDefault();
 		openExternal(url);
 	});
+	// The window is the call: closing it ends the app (the bar's hidden window would keep it running).
 	win.on("closed", () => {
 		window = undefined;
+		app.quit();
 	});
 	return win;
 }
 
-function buildMenu(): void {
+function buildMenu(barShortcut: { accelerator: string; global: boolean }): void {
 	const changeFolder: MenuItemConstructorOptions = {
 		label: "Change Agent Folder…",
 		click: async () => {
@@ -168,9 +188,17 @@ function buildMenu(): void {
 			app.quit();
 		},
 	};
+	const controlComputer: MenuItemConstructorOptions = {
+		label: "Control Computer…",
+		accelerator: barShortcut.accelerator,
+		// Shown for the global shortcut; a working accelerator of its own only when that one is taken.
+		registerAccelerator: !barShortcut.global,
+		click: () => bar?.toggle(),
+	};
 	const template: MenuItemConstructorOptions[] = [
 		...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
 		{ label: "File", submenu: [changeFolder, { type: "separator" }, process.platform === "darwin" ? { role: "close" } : { role: "quit" }] },
+		{ label: "Call", submenu: [controlComputer] },
 		{ role: "editMenu" },
 		{ role: "viewMenu" },
 		{ role: "windowMenu" },
@@ -178,11 +206,25 @@ function buildMenu(): void {
 	Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+/** Registers the bar's global shortcut: settings.json's, else the default; global is false when neither is free. */
+function registerBarShortcut(): { accelerator: string; global: boolean } {
+	for (const accelerator of new Set([readSettings().shortcuts?.bar ?? DEFAULT_BAR_SHORTCUT, DEFAULT_BAR_SHORTCUT])) {
+		try {
+			if (globalShortcut.register(accelerator, () => bar?.toggle())) return { accelerator, global: true };
+			console.warn(`uRun Live: ${accelerator} is taken by another app.`);
+		} catch {
+			console.warn(`uRun Live: "${accelerator}" in settings.json is not a shortcut Electron knows.`);
+		}
+	}
+	return { accelerator: DEFAULT_BAR_SHORTCUT, global: false };
+}
+
 async function main(): Promise<void> {
 	await app.whenReady();
 	guardSession();
-	buildMenu();
+	buildMenu(registerBarShortcut());
 	window = createWindow();
+	bar = createBar(text => sendCommand({ type: "say", text }));
 	await showMessage("Starting uRun Live…", "Connecting to omp.");
 	try {
 		const url = await pageUrl();
@@ -201,9 +243,10 @@ if (!app.requestSingleInstanceLock()) {
 		if (window.isMinimized()) window.restore();
 		window.focus();
 	});
-	// The window is the call: closing it ends the app, and the omp it started.
-	app.on("window-all-closed", () => app.quit());
-	app.on("will-quit", () => omp?.stop());
+	app.on("will-quit", () => {
+		globalShortcut.unregisterAll();
+		omp?.stop();
+	});
 	main().catch((error: unknown) => {
 		console.error(error);
 		app.exit(1);
