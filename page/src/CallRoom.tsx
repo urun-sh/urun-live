@@ -30,7 +30,7 @@ import {
   type CallNotice,
   type ScreenOverlay,
 } from "./callHost";
-import type { DesktopBridge } from "./desktop";
+import type { DesktopBridge, DesktopCommand } from "./desktop";
 
 type Phase = "connecting" | "live" | "ended";
 type Line = { who: "you" | "bot"; text: string };
@@ -387,10 +387,16 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
 
   const inCall = phase === "connecting" || phase === "live";
 
-  function toggleMic() {
-    const muted = shown.mic === "on";
+  // Push to talk: true while a held key has the mic unmuted, so its release mutes it again.
+  const talking = useRef(false);
+  function setMic(muted: boolean) {
     call.current?.mute(muted);
     setLocal((current) => ({ ...current, mic: muted ? "muted" : "on" }));
+  }
+
+  function toggleMic() {
+    talking.current = false;
+    setMic(shown.mic === "on");
   }
 
   async function toggleCamera() {
@@ -433,14 +439,20 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
     return true;
   }
 
-  // sendChat reads only the call ref and a state setter, so this render's copy serves the effect's life.
-  useEffect(
-    () =>
-      desktop?.onCommand((command) => {
-        if (command.type === "say") sendChat(command.text);
-      }),
-    [desktop],
-  );
+  // The newest render's handler: a toggle must see the mic as it is now.
+  const onDesktopCommand = useRef<(command: DesktopCommand) => void>(() => {});
+  onDesktopCommand.current = (command) => {
+    if (command.type === "say") sendChat(command.text);
+    else if (command.action === "toggle") toggleMic();
+    else if (command.action === "hold" && shown.mic === "muted") {
+      talking.current = true;
+      setMic(false);
+    } else if (command.action === "release" && talking.current) {
+      talking.current = false;
+      setMic(true);
+    }
+  };
+  useEffect(() => desktop?.onCommand((command) => onDesktopCommand.current(command)), [desktop]);
 
   function toggleChat(open: boolean) {
     setChatOpen(open);

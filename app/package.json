@@ -19,6 +19,9 @@
 		"dist": "npm run build && npm run stage:extension && electron-builder --publish never",
 		"smoke": "node scripts/smoke-test-packaged-app.mjs"
 	},
+	"dependencies": {
+		"uiohook-napi": "1.5.5"
+	},
 	"devDependencies": {
 		"@types/node": "24.13.3",
 		"electron": "44.2.0",
@@ -36,6 +39,7 @@
 		"icon": "build/icon.png",
 		"files": ["dist/**/*", "package.json"],
 		"afterPack": "scripts/after-pack.cjs",
+		"npmRebuild": false,
 		"publish": [
 			{
 				"provider": "github",

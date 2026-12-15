@@ -5,7 +5,12 @@
  */
 export type DesktopCommand =
   /** Typed text for the agent, sent as the caller's chat: it goes into the call as their speech does. */
-  { type: "say"; text: string };
+  | { type: "say"; text: string }
+  /**
+   * The caller's mic: `toggle` mutes or unmutes it; `hold` unmutes a muted mic for push to talk, and
+   * `release` mutes it again, only if `hold` unmuted it.
+   */
+  | { type: "mic"; action: "toggle" | "hold" | "release" };
 
 export type DesktopBridge = {
   /** Calls `listener` with each command from the app; returns the function that stops it. */
