@@ -26,13 +26,14 @@ import { CLIP_FRAMES, DEFAULT_AVATAR_LOOK } from "./avatar";
 import { LiveController, lastAssistantText, messageText } from "./controller";
 import { parseEditOp } from "./create/workspace";
 import { composeLtxPrompt } from "./ltxDirector";
+import { wireHome } from "./home/index";
 import { type PageHost, servePage } from "./page-host";
 
 const COMMAND = "urun-live";
 const SHORTCUT = "ctrl+alt+u";
-const SUBCOMMANDS = ["start", "stop", "key", "status", "say", "play", "mute", "unmute", "headphones", "endpoint", "text", "bridge", "page", "video", "avatar", "fast"];
+const SUBCOMMANDS = ["start", "stop", "key", "status", "say", "play", "mute", "unmute", "headphones", "endpoint", "text", "bridge", "page", "video", "avatar", "fast", "home"];
 
-const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|mute|unmute|headphones [on|off]|endpoint [url|reset]|text|page|video [on|off|clip 65|121]|avatar [prompt|reset]|fast [on|off]>
+const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|mute|unmute|headphones [on|off]|endpoint [url|reset]|text|page|video [on|off|clip 65|121]|avatar [prompt|reset]|fast [on|off]|home [new|forget <fact>|remember <fact>]>
   key              paste your uRun API key (masked prompt; also: URUN_API_KEY env var)
   start            start a voice session with microphone and speaker
   text             start a session without audio devices (drive with say/play)
@@ -43,7 +44,8 @@ const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|
   video on|off     the bot's LTX avatar video beside the voice call (same voice session); down the bridge, speaking in its own voice
   video clip 65|121  frames per avatar clip: 65 (default) starts speaking sooner, 121 runs longer shots
   avatar [prompt|reset]  show or set the avatar's look and scene (kept in the key file)
-  fast [on|off]    ⚡ fast mode: the voice session sees the shared screen and clicks, types and points on it itself`;
+  fast [on|off]    ⚡ fast mode: the voice session sees the shared screen and clicks, types and points on it itself
+  home [new|forget <fact>|remember <fact>]  the agent's home (SOUL.md, MEMORY.md, skills): show it, start a fresh Home Chat, or forget or add a fact`;
 
 /** Best effort: the link is in the notice too, for a machine with no browser opener. */
 function openInBrowser(url: string): void {
@@ -69,6 +71,7 @@ function hostAgentDir(pi: ExtensionAPI): string | undefined {
 export default function urunLive(pi: ExtensionAPI): void {
 	const controller = new LiveController(pi);
 	const agentDir = hostAgentDir(pi);
+	const home = wireHome(pi, { hostAgentDir: agentDir, callLabel: () => (controller.active ? "uRun Live call" : null) });
 	try {
 		const look = readKeyFile(keyFilePath(agentDir)).avatarLook;
 		if (look) controller.setAvatarLook(look);
@@ -119,9 +122,11 @@ export default function urunLive(pi: ExtensionAPI): void {
 
 	let pageHost: PageHost | undefined;
 
-	/** The call page on this machine: each call it starts runs on a bridge to its own server. */
-	function page(ctx: ExtensionContext): void {
+	/** The call page on this machine: each call it starts runs on a bridge to its own server, in the
+	 *  Home Chat when this session is still empty. */
+	async function page(ctx: ExtensionCommandContext): Promise<void> {
 		if (!credentials(ctx)) return;
+		await home.resumeChat(ctx);
 		pageHost ??= servePage(async url => {
 			if (controller.active) throw new Error("A uRun Live call is already running here; end it first.");
 			const creds = resolveCredentials(agentDir);
@@ -270,7 +275,10 @@ export default function urunLive(pi: ExtensionAPI): void {
 						await bridge(ctx, restParts);
 						return;
 					case "page":
-						page(ctx);
+						await page(ctx);
+						return;
+					case "home":
+						await home.command(rest, ctx);
 						return;
 					case "stop":
 						controller.stop();
