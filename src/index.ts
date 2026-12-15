@@ -10,14 +10,17 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import {
 	clearKeyFile,
+	clearPageLink,
 	DEFAULT_BASE_URL,
 	keyFilePath,
 	liveWebSocketUrl,
 	normalizeBaseUrl,
+	pageLinkFile,
 	readKeyFile,
 	resolveCredentials,
 	type UrunCredentials,
 	writeKeyFile,
+	writePageLink,
 } from "./config";
 import { CLIP_FRAMES, DEFAULT_AVATAR_LOOK } from "./avatar";
 import { LiveController, lastAssistantText, messageText } from "./controller";
@@ -125,7 +128,9 @@ export default function urunLive(pi: ExtensionAPI): void {
 			if (!creds) throw new Error(`No uRun API key. Run /${COMMAND} key (or set URUN_API_KEY).`);
 			await controller.start(ctx, creds, { audio: false, bridge: { url } });
 		});
-		openInBrowser(pageHost.url);
+		// The desktop app reads the link from this file; when it started this omp, it shows the page itself.
+		writePageLink(pageLinkFile(agentDir), pageHost.url);
+		if (!process.env.URUN_LIVE_PAGE_FILE) openInBrowser(pageHost.url);
 		ctx.ui.notify(`uRun Live call page: ${pageHost.url}`, "info");
 	}
 
@@ -335,6 +340,7 @@ export default function urunLive(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", () => {
 		controller.stop();
 		pageHost?.stop();
+		if (pageHost) clearPageLink(pageLinkFile(agentDir));
 		pageHost = undefined;
 	});
 	// Progress text (assistant turns that end in tool calls) is quiet context for the voice model.

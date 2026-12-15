@@ -1,0 +1,56 @@
+# Desktop app
+
+`app/` packages the local call page (`/urun-live page`) as a desktop app for macOS, Windows and Linux. It is an Electron shell whose packaging, signing and CI are ported from [urun-sh/tau](https://github.com/urun-sh/tau). Tau's agent and UI are not part of it.
+
+## How it finds the page
+
+1. `URUN_LIVE_PAGE_URL`, if set.
+2. An omp you started that already serves the page. `/urun-live page` writes its link to `urun-live-page.json` in the agent dir (owner-only, removed when that omp exits).
+3. Otherwise the app starts its own omp: `omp --mode rpc --no-extensions -e <app>/urun-live/src/index.ts --cwd <folder>`, and sends it `/urun-live page`. The app sets `URUN_LIVE_PAGE_FILE`, so that omp writes the link there and opens no browser. The app answers omp's dialogs with "cancelled" and shows omp's warnings if no page comes.
+
+The app ships its own copy of the extension (`src/`, `page/dist`, `video/` and their production dependencies). The page and the extension it talks to therefore always come from one commit. `--no-extensions` keeps an installed urun-live plugin from registering `/urun-live` twice.
+
+omp itself is not bundled. The app looks for it on the login shell's PATH, because an app opened from Finder only gets launchd's PATH. `URUN_LIVE_OMP` overrides the path. The folder the agent works in is picked on first launch (File > Change Agent Folder…, or `URUN_LIVE_WORKSPACE`). omp uses your own agent dir (`~/.omp/agent`), so its models, keys and sessions are yours. `OmpOptions.agentHome` in `app/src/omp.ts` is where an agent home of the app's own would be passed.
+
+The window shows only the page's origin. Other links open in your browser. The page gets the microphone, the camera, fullscreen and clipboard writes, and no other permission.
+
+## Build
+
+Builds and tests run in a uRun sandbox or in CI, not on shared machines.
+
+```sh
+cd app
+npm ci
+npm run typecheck && npm test
+npm run package          # release/<platform>-unpacked
+npm run dist             # dmg + zip (macOS), AppImage + deb (Linux), nsis (Windows)
+node scripts/smoke-test-packaged-app.mjs <packaged binary> [--omp]
+```
+
+The smoke test launches the packaged app and asks its window over the DevTools protocol whether the call page is rendered. By default it serves `page/dist` itself. With `--omp`, the app starts omp as it would for a user.
+
+## CI
+
+`docs/patches/desktop-app.yml` is the workflow for `.github/workflows/desktop-app.yml`. It builds macOS arm64 and x64, Linux x64 and Windows x64 on pull requests that touch the app or the extension, on `app-v*` tags and on demand. Each job type-checks, tests, packages, smoke-tests the packaged app, checks the macOS signature, and uploads the installers with their update metadata (`latest-<os>-<arch>.yml`) and `SHA256SUMS`.
+
+## Signing
+
+Without secrets, macOS builds are ad-hoc signed, the minimum arm64 macOS launches. Gatekeeper asks the user to allow the app once: Privacy & Security > Open Anyway. Windows builds are unsigned.
+
+The workflow signs and notarizes once these repository secrets exist:
+
+| Secret | What |
+| --- | --- |
+| `MAC_CSC_LINK` | Base64 of a "Developer ID Application" certificate exported as .p12 |
+| `MAC_CSC_KEY_PASSWORD` | That .p12's password |
+| `MAC_SIGNING_IDENTITY` | The certificate's name, e.g. `Developer ID Application: uRun Inc (TEAMID)` |
+| `APPLE_API_KEY_BASE64` | Base64 of an App Store Connect API key (.p8) with the Developer role, for notarization |
+| `APPLE_API_KEY_ID` | That key's ID |
+| `APPLE_API_ISSUER` | The issuer ID from App Store Connect > Users and Access > Integrations |
+| `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` | Optional: a Windows code-signing certificate (.pfx) and its password |
+
+Signed builds turn on the hardened runtime with `app/build/entitlements.mac.plist` (JIT, microphone, camera).
+
+## Updates
+
+electron-builder writes the update feed (`latest-*.yml`, publish target GitHub releases of urun-sh/urun-live) next to every installer. The app does not check for updates yet: on macOS, Squirrel only installs updates to an app signed with a Developer ID, so the updater is added together with signing.
