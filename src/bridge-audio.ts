@@ -11,14 +11,16 @@
  *   in:  mute {muted} | video-enable {who, on} | voice {voice} | media {video:"h264", camera?} |
  *        media-tags | share {target:"browser"|"computer", on} | control {human} |
  *        input {kind, ...} (human-input.ts) | avatar-direct {room, on} | stop |
- *        create {on} | create-play {id} | create-edit {version, op} | create-export {aspect}
+ *        create {on} | create-play {id} | create-edit {version, op} | create-export {aspect} |
+ *        fast {on}
  *   out: status | ready {sessionId} | transcript {who, text} |
  *        state {mic, camera, botVideo} | voices {voices: [{id, label, hint?}], voice} |
  *        share {browser, computer} | screen {on, title, source} | control {human, source?} |
  *        media {video:"h264", camera?:"h264"} | avatar {url, token, gen, room, expiresAt} |
  *        avatar-voice {on} | ended {reason} |
  *        timeline {on, version, title, clips, program, overlays, exports, seconds} |
- *        clip-data {id, kind:"clip"|"export", seq, last, b64} | create-refused {version, reason}
+ *        clip-data {id, kind:"clip"|"export", seq, last, b64} | create-refused {version, reason} |
+ *        fast {on} | overlay {id, shape, x?, y?, w?, h?, text?, style?} | pointer {x, y, click}
  * `voices` follows `ready` and answers every `voice` pick with the voice now speaking. `control`
  * {human:true} is the caller taking the shared screen (the agent's browser and computer pause), and
  * {human:false} giving it back; the bot answers each, and sends {human:false} after `ready`, so the
@@ -38,11 +40,17 @@
  * {kind:"trim", clip, in, out} | {kind:"delete", clip}); a stale version or a bad op is answered
  * with `create-refused`, then a fresh `timeline`.
  * `create-export {aspect:"16:9"|"1:1"|"9:16"}` renders the program to an mp4.
+ * ⚡ fast mode: `fast {on}` follows `ready` (off) and answers every `fast` toggle with the state now
+ * in force; a page shows its ⚡ toggle only once it has one. While it is on, the session acts on the
+ * shared screen (act.ts): each act's point goes out as `pointer` (fractions of the frame, `click` on
+ * a press) and each of the session's marks as `overlay` (overlay.ts; frame pixels). The page clears
+ * its marks when fast mode or the screen goes off.
  */
 import type { AvatarViewerGrant } from "./avatar-video";
 import type { CreateFrame } from "./create/session";
 import { type Aspect, type EditOp, isAspect, parseEditOp } from "./create/workspace";
 import { type HumanInput, parseHumanInput } from "./human-input";
+import type { Overlay } from "./overlay";
 import type { VoiceOption } from "./voices";
 
 /** The host waits for the bridge; we refuse to wait longer than this for the socket to open. */
@@ -90,6 +98,8 @@ export interface BridgeHandlers {
 	onStop(): void;
 	/** A Create mode frame from the page. */
 	onCreate(frame: CreateIn): void;
+	/** The caller's ⚡ toggle: fast mode on or off. */
+	onFast(on: boolean): void;
 	/** The socket closed (either side); not called after a local `end()`. */
 	onClose(): void;
 }
@@ -121,6 +131,9 @@ export type BridgeEvent =
 	| ({ type: "avatar"; expiresAt: number | null } & AvatarViewerGrant)
 	| { type: "avatar-voice"; on: boolean }
 	| { type: "ended"; reason: string }
+	| { type: "fast"; on: boolean }
+	| ({ type: "overlay" } & Overlay)
+	| { type: "pointer"; x: number; y: number; click: boolean }
 	| CreateFrame;
 
 export class BridgeAudio {
@@ -192,6 +205,7 @@ export class BridgeAudio {
 				const op = parseEditOp(record.op);
 				if (op) handlers.onCreate({ type: "create-edit", version: record.version as number, op });
 			} else if (record.type === "create-export" && isAspect(record.aspect)) handlers.onCreate({ type: "create-export", aspect: record.aspect });
+			else if (record.type === "fast" && typeof record.on === "boolean") handlers.onFast(record.on);
 		});
 		socket.addEventListener("error", () => {
 			// The close event that follows reports the failure.

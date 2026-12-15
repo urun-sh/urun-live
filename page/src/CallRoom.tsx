@@ -28,6 +28,7 @@ import {
   type CallVoice,
   type HostCall,
   type CallNotice,
+  type ScreenOverlay,
 } from "./callHost";
 
 type Phase = "connecting" | "live" | "ended";
@@ -51,6 +52,11 @@ const CAPTION_LINES = 2;
 /** The action log shows this many lines, each for this long. */
 const LOG_LINES = 3;
 const LOG_LINE_MS = 12_000;
+/** Fast mode's marks are in pixels of the bot's screen frame. */
+const SCREEN_W = 1920;
+const SCREEN_H = 1080;
+/** An arrow's head, in screen-frame pixels. */
+const ARROW_HEAD = 28;
 
 type Shape = { width: number; height: number };
 type PickOption = { id: string; label: string; hint?: string };
@@ -102,6 +108,10 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * each lands as a clip in a strip under the stage (create/CreateStrip.tsx), where the caller reorders,
  * trims, deletes and exports. Play runs the program, or an export, on the stage (ProgramMonitor) until
  * Live; the files come from the bot over the call's socket as they are asked for.
+ *
+ * ⚡ shows only for a bot that has fast mode (it sends `fast`): it turns fast mode on and off. While it
+ * is on, the bot's voice session acts on its shared screen itself, and draws marks (circles, arrows,
+ * boxes, text) over it that stay until it clears them, fast mode goes off or the screen does.
  */
 export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }: CallRoomProps) {
   const [phase, setPhase] = useState<Phase>("connecting");
@@ -122,6 +132,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const [screen, setScreen] = useState<{ on: boolean; title?: string; source?: "browser" | "desktop" }>({ on: false });
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const [share, setShare] = useState({ browser: false, computer: false });
+  /** Null until the bot says it has fast mode. */
+  const [fast, setFast] = useState<boolean | null>(null);
+  const [overlays, setOverlays] = useState<ScreenOverlay[]>([]);
   const [control, setControl] = useState<{ human: boolean; source?: "browser" | "desktop" }>({ human: false });
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [chatOpen, setChatOpen] = useState(false);
@@ -185,7 +198,10 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
       case "screen-stream":
         return setScreenStream(notice.stream);
       case "screen":
-        if (!notice.on) setPointer(null);
+        if (!notice.on) {
+          setPointer(null);
+          setOverlays([]);
+        }
         return setScreen({ on: notice.on, title: notice.title, source: notice.source });
       case "share":
         return setShare({ browser: notice.browser, computer: notice.computer });
@@ -246,6 +262,16 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         setTimeout(() => setLog((current) => current.filter((line) => line.id !== id)), LOG_LINE_MS);
         return;
       }
+      case "fast":
+        if (!notice.on) setOverlays([]);
+        return setFast(notice.on);
+      case "overlay": {
+        const { id, overlay } = notice;
+        return setOverlays((current) => {
+          const rest = current.filter((mark) => mark.id !== id);
+          return overlay ? [...rest, overlay] : rest;
+        });
+      }
       case "audio-blocked":
         return setAudioBlocked(true);
       case "ended":
@@ -262,6 +288,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         setLog([]);
         setLooking(false);
         setPointer(null);
+        setOverlays([]);
         setTabs({ list: [] });
         setHandoff(null);
         setAudioBlocked(false);
@@ -669,6 +696,19 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
                       </span>
                     </div>
                   ) : null}
+                  {fast && overlays.length > 0 ? (
+                    <div
+                      className="oc-screenmap"
+                      aria-hidden="true"
+                      style={screenFrame ? ({ "--oc-sar": screenFrame.width / screenFrame.height } as CSSProperties) : undefined}
+                    >
+                      <svg className="oc-overlays" viewBox={`0 0 ${SCREEN_W} ${SCREEN_H}`} preserveAspectRatio="none">
+                        {overlays.map((mark) => (
+                          <OverlayMark key={mark.id} mark={mark} />
+                        ))}
+                      </svg>
+                    </div>
+                  ) : null}
                 </>
               }
             >
@@ -871,6 +911,17 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
             disabled={phase !== "live"}
             onClick={() => call.current?.setCreate(!createOn)}
           />
+          {fast !== null ? (
+            <Control
+              label={fast ? "Fast mode off" : "Fast mode on"}
+              off={!fast}
+              path={BOLT}
+              slash={false}
+              className="oc-fast"
+              disabled={phase !== "live"}
+              onClick={() => call.current?.setFast(!fast)}
+            />
+          ) : null}
           <Control
             label={unread > 0 ? `Chat, ${unread} new` : chatOpen ? "Close chat" : "Chat"}
             off={!chatOpen}
@@ -1164,6 +1215,37 @@ function Control(props: {
   );
 }
 
+/** One fast-mode mark, in screen-frame pixels: circle centred on (x, y), arrow to (x + w, y + h),
+ *  box from its top-left, text from its baseline's start. */
+function OverlayMark({ mark }: { mark: ScreenOverlay }) {
+  const style = mark.color ? { color: mark.color } : undefined;
+  switch (mark.shape) {
+    case "circle":
+      return <circle style={style} cx={mark.x} cy={mark.y} r={(mark.w ?? 80) / 2} />;
+    case "box":
+      return <rect style={style} x={mark.x} y={mark.y} width={mark.w ?? 120} height={mark.h ?? 80} rx={8} />;
+    case "text":
+      return (
+        <text style={style} x={mark.x} y={mark.y}>
+          {mark.text}
+        </text>
+      );
+    case "arrow": {
+      const toX = mark.x + (mark.w ?? 0);
+      const toY = mark.y + (mark.h ?? 0);
+      const angle = Math.atan2(toY - mark.y, toX - mark.x);
+      const head = (turn: number) =>
+        `${toX - ARROW_HEAD * Math.cos(angle + turn)},${toY - ARROW_HEAD * Math.sin(angle + turn)}`;
+      return (
+        <g style={style}>
+          <line x1={mark.x} y1={mark.y} x2={toX} y2={toY} />
+          <polyline points={`${head(0.5)} ${toX},${toY} ${head(-0.5)}`} />
+        </g>
+      );
+    }
+  }
+}
+
 /**
  * The call's chat panel: messages oldest first, scrolled to the newest, and a field that sends on
  * Enter (Shift+Enter for a new line). Sending waits for the call to be live; after it, the
@@ -1361,6 +1443,8 @@ const EYE =
 /** A clapperboard. */
 const MOVIE =
   "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z";
+/** A lightning bolt: ⚡ fast mode. */
+const BOLT = "M7 2v11h3v9l7-12h-4l4-8z";
 const LOCK =
   "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z";
 const BACK = "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";

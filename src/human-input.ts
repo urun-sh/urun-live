@@ -184,6 +184,11 @@ export class DesktopInput {
 		return new DesktopInput(await X11Input.connect(display));
 	}
 
+	/** The XTest connection, for ⚡ fast mode's acts (act.ts) on the same desktop. */
+	get x11(): X11Input {
+		return this.#x11;
+	}
+
 	async apply(input: HumanInput): Promise<void> {
 		const x11 = this.#x11;
 		switch (input.kind) {

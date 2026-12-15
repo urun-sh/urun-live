@@ -27,9 +27,9 @@ import { type PageHost, servePage } from "./page-host";
 
 const COMMAND = "urun-live";
 const SHORTCUT = "ctrl+alt+u";
-const SUBCOMMANDS = ["start", "stop", "key", "status", "say", "play", "mute", "unmute", "headphones", "endpoint", "text", "bridge", "page", "video", "avatar"];
+const SUBCOMMANDS = ["start", "stop", "key", "status", "say", "play", "mute", "unmute", "headphones", "endpoint", "text", "bridge", "page", "video", "avatar", "fast"];
 
-const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|mute|unmute|headphones [on|off]|endpoint [url|reset]|text|page|video [on|off|clip 65|121]|avatar [prompt|reset]>
+const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|mute|unmute|headphones [on|off]|endpoint [url|reset]|text|page|video [on|off|clip 65|121]|avatar [prompt|reset]|fast [on|off]>
   key              paste your uRun API key (masked prompt; also: URUN_API_KEY env var)
   start            start a voice session with microphone and speaker
   text             start a session without audio devices (drive with say/play)
@@ -39,7 +39,8 @@ const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|
   play <file>      stream an audio file as if spoken (needs ffmpeg)
   video on|off     the bot's LTX avatar video beside the voice call (same voice session); down the bridge, speaking in its own voice
   video clip 65|121  frames per avatar clip: 65 (default) starts speaking sooner, 121 runs longer shots
-  avatar [prompt|reset]  show or set the avatar's look and scene (kept in the key file)`;
+  avatar [prompt|reset]  show or set the avatar's look and scene (kept in the key file)
+  fast [on|off]    ⚡ fast mode: the voice session sees the shared screen and clicks, types and points on it itself`;
 
 /** Best effort: the link is in the notice too, for a machine with no browser opener. */
 function openInBrowser(url: string): void {
@@ -175,6 +176,7 @@ export default function urunLive(pi: ExtensionAPI): void {
 			`session: ${controller.active ? `live (${controller.sessionId}), open delegations ${controller.openDelegations.length}, assistant audio ${controller.audioBytesReceived} bytes` : "stopped"}`,
 			`video: ${videoLine()}`,
 			`screen: ${screenLine()}`,
+			`fast: ${controller.fast ? "on" : "off"}`,
 			`avatar: ${controller.avatarLook}`,
 			...controller.transcript.slice(-6).map(line => `  ${line}`),
 		];
@@ -299,6 +301,14 @@ export default function urunLive(pi: ExtensionAPI): void {
 						return;
 					case "avatar":
 						setAvatar(rest, ctx);
+						return;
+					case "fast":
+						if (rest !== "on" && rest !== "off") {
+							ctx.ui.notify(`fast: ${controller.fast ? "on" : "off"}`, "info");
+							return;
+						}
+						controller.setFast(rest === "on");
+						ctx.ui.notify(`⚡ Fast mode ${rest}.`, "info");
 						return;
 					default:
 						ctx.ui.notify(USAGE, "info");
