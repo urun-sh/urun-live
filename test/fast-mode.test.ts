@@ -307,12 +307,14 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 			expect(await page.next(frame => frame.type === "fast", from)).toEqual({ type: "fast", on });
 			return session.next(frame => frame.type === "session.update", sent);
 		};
+		const prompt = (update: Frame): string => String(((update.session as Frame).fast as Frame).instructions);
 		const off = await toggle(false);
 		expect(off.session).toMatchObject({ fast: { on: false }, turn_detection: { type: "smart_turn" } });
-		expect(String((off.session as Frame).instructions)).not.toStartWith("OUTPUT CONTRACT.");
+		expect(off.session).not.toHaveProperty("instructions");
+		expect(prompt(off)).not.toStartWith("OUTPUT CONTRACT.");
 		const on = await toggle(true);
 		expect(on.session).toMatchObject({ fast: { on: true }, turn_detection: { type: "pass_through" } });
-		expect(String((on.session as Frame).instructions)).toStartWith("OUTPUT CONTRACT.");
+		expect(prompt(on)).toStartWith("OUTPUT CONTRACT.");
 		await toggle(false);
 		expect(session.frames.filter(frame => frame.type === "session.start")).toHaveLength(starts);
 		const before = session.frames.length;

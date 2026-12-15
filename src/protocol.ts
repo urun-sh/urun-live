@@ -152,12 +152,13 @@ export interface SessionConfig {
 /**
  * ⚡ fast mode switched in place on an s2s-fastmode session: on, the planner's prompt, `fast` and
  * `pass_through`; off, the voice agent's prompt and the engine's own turn detector (`smart_turn`), as a
- * session started without `turn_detection` runs.
+ * session started without `turn_detection` runs. The prompt rides in `fast.instructions`: the GPT-Live
+ * adapter refuses a session's own `instructions` after start (`immutable_field_update`).
  */
 export function fastUpdate(on: boolean, instructions: string): string {
 	return JSON.stringify({
 		type: "session.update",
-		session: { instructions, fast: { on }, turn_detection: { type: on ? "pass_through" : "smart_turn" } },
+		session: { fast: { on, instructions }, turn_detection: { type: on ? "pass_through" : "smart_turn" } },
 	});
 }
 
