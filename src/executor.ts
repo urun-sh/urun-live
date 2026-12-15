@@ -3,13 +3,14 @@
  * it hears the caller and answers with one short task program, Python-shaped, in its reply text
  * (PLANNER_INSTRUCTIONS in program.ts):
  *
- *   step("compose", until="Is a 'New Message' compose window open?", do=lambda: dom.click("button", "Compose"))
- *   step("to", until="Does the To field show alex@example.com?", do=lambda: dom.fill("textbox", "To", "alex@example.com"))
+ *   step("compose", do=lambda: dom.click("button", "Compose"), until="Is a 'New Message' compose window open?")
+ *   step("to", do=lambda: dom.fill("textbox", "To", "alex@example.com"), until="Does the To field show alex@example.com?")
  *   done()
  *
  * Each statement runs the moment it is complete in the stream ({@link ProgramStream}), while the
- * planner is still writing the next one. A step acts at once (no check before it), running its
- * actions in order, then:
+ * planner is still writing the next one. A step written `do` first starts its actions the moment
+ * its `do=...` argument is complete, in program order, while its `until` still streams. A step acts
+ * at once (no check before it), running its actions in order, then:
  *   - on the shared browser, the page itself confirms it (a filled field holds its text, a toggle
  *     reads aria-pressed, text that `until` quotes is shown) before the next step starts;
  *   - where the page cannot tell (the call desktop, a `dexter` gesture), Sense answers `until` on
@@ -25,7 +26,7 @@
  * earlier program and watcher the moment it parses.
  */
 
-import { ProgramStream, parseStatement, type Statement, type Step, type StepAction } from "./program";
+import { ProgramStream, parseDo, parseStatement, type Statement, type Step, type StepAction } from "./program";
 
 /** The voice session's model while fast mode is on: the planner. */
 export const PLANNER_MODEL = "s2s-fastmode";
@@ -59,6 +60,8 @@ interface Run {
 	confirms: Promise<boolean>[];
 	steps: string[];
 	lastUntil: string | undefined;
+	/** The next step's actions, started from its `do=...` before the step was complete: their error, else undefined. */
+	early: Promise<string | undefined> | undefined;
 	/** Cancelled, failed, or fast mode went off: its statements and watchers stop. */
 	stopped: boolean;
 	/** Reached done(); its `when` watchers keep watching. */
@@ -84,10 +87,20 @@ export class Executor {
 			if (event.kind === "start") {
 				// A new program runs after the ones before it: the caller's next clause.
 				this.#runs = this.#runs.filter(run => !run.stopped);
-				this.#runs.push({ confirms: [], steps: [], lastUntil: undefined, stopped: false, finished: false });
+				this.#runs.push({ confirms: [], steps: [], lastUntil: undefined, early: undefined, stopped: false, finished: false });
+			} else if (event.kind === "do") {
+				const run = this.#runs.at(-1);
+				const actions = run ? parseDo(event.src) : [];
+				// A do that does not parse yet fails with its whole statement.
+				if (!run || typeof actions === "string" || actions.length === 0) continue;
+				const early = this.#queue.then(() => (run.stopped ? "stopped" : this.#act(actions)));
+				run.early = early;
+				this.#queue = early.then(() => undefined);
 			} else if (event.kind === "statement") {
 				const run = this.#runs.at(-1);
 				if (!run) continue;
+				const early = run.early;
+				run.early = undefined;
 				const statement = parseStatement(event.src);
 				// cancel() takes effect as it parses, not behind the statements it stops.
 				if (typeof statement !== "string" && statement.kind === "cancel") {
@@ -96,7 +109,7 @@ export class Executor {
 					continue;
 				}
 				// A statement that throws must not skip every statement after it.
-				this.#queue = this.#queue.then(() => this.#do(run, statement)).catch((error: unknown) => this.#o.log?.(`[fast loop] ${error instanceof Error ? error.message : String(error)}`));
+				this.#queue = this.#queue.then(() => this.#do(run, statement, early)).catch((error: unknown) => this.#o.log?.(`[fast loop] ${error instanceof Error ? error.message : String(error)}`));
 			}
 		}
 	}
@@ -107,7 +120,7 @@ export class Executor {
 		this.#runs = [];
 	}
 
-	async #do(run: Run, statement: Statement | string): Promise<void> {
+	async #do(run: Run, statement: Statement | string, early?: Promise<string | undefined>): Promise<void> {
 		if (run.stopped) return;
 		if (typeof statement === "string") return this.#fail(run, "program", `the line did not parse: ${statement}`);
 		switch (statement.kind) {
@@ -124,11 +137,12 @@ export class Executor {
 			case "repeat":
 				return this.#repeat(run, statement.step, statement.everyMs);
 			case "step":
-				return this.#step(run, statement.step);
+				return this.#step(run, statement.step, early);
 		}
 	}
 
-	async #step(run: Run, step: Step): Promise<void> {
+	/** `early`: the step's actions, already started from its `do=...`. */
+	async #step(run: Run, step: Step, early?: Promise<string | undefined>): Promise<void> {
 		run.lastUntil = step.until;
 		if (step.actions.length === 0) {
 			if (!(await this.#confirm(step))) return this.#fail(run, step.name, `the screen never showed: ${step.until}`);
@@ -137,7 +151,7 @@ export class Executor {
 		}
 		const surface = this.#o.surface();
 		if (!surface) return this.#fail(run, step.name, "no screen is shared");
-		const error = await this.#act(step.actions, surface);
+		const error = await (early ?? this.#act(step.actions, surface));
 		if (error) return this.#fail(run, step.name, error);
 		// Overlays draw on the caller's page, not the screen: nothing there to check.
 		const last = step.actions.findLast(action => action.kind !== "overlay");
