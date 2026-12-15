@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type Act, runBrowserAct, runDesktopAct } from "./act";
+import { type Act, type BrowserTab, runBrowserAct, runDesktopAct } from "./act";
 import { BrowserInputMapper, DesktopInput, type HumanInput } from "./human-input";
 
 export const SCREEN_WIDTH = 1920;
@@ -405,15 +405,22 @@ export class ScreenShare {
 		});
 	}
 
+	/** The shown browser tab over CDP; undefined when the shown source is not the browser. */
+	async browserTab(): Promise<BrowserTab | undefined> {
+		if (this.#shown !== "browser") return undefined;
+		// A tab being attached is the one about to show: the caller waits for it.
+		if (this.#attaching) await this.#attached;
+		const cdp = this.#cdp;
+		const sessionId = this.#active?.sessionId;
+		if (!cdp || !sessionId) throw new Error("the shared browser has no tab open");
+		return { send: (method, params) => cdp.send(method, params, sessionId), viewport: this.#viewport };
+	}
+
 	/** ⚡ fast mode's `act` on the shown source (act.ts); `signal` stops it between steps. */
 	async act(act: Act, signal: AbortSignal): Promise<void> {
-		if (this.#shown === "browser") {
-			// A tab being attached is the one about to show: the act waits for it.
-			if (this.#attaching) await this.#attached;
-			const cdp = this.#cdp;
-			const sessionId = this.#active?.sessionId;
-			if (!cdp || !sessionId) throw new Error("the shared browser has no tab open");
-			await runBrowserAct({ send: (method, params) => cdp.send(method, params, sessionId), viewport: this.#viewport }, act, signal);
+		const tab = await this.browserTab();
+		if (tab) {
+			await runBrowserAct(tab, act, signal);
 			return;
 		}
 		if (this.#shown !== "desktop" || !this.#display) throw new Error("no screen is shared");

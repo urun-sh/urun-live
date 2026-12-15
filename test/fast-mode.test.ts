@@ -1,6 +1,7 @@
-// bun test test/: ⚡ fast mode end to end. A stub voice session replays `act` and `overlay` calls
-// against the call's real headless Chromium (needs a Chromium: Playwright's, or URUN_LIVE_CHROMIUM,
-// and ffmpeg for the share's encoder), with a stub call page on the bridge.
+// bun test test/: ⚡ fast mode end to end. A stub voice session streams planner programs and replays
+// `act` and `overlay` calls against the call's real headless Chromium (needs a Chromium: Playwright's,
+// or URUN_LIVE_CHROMIUM, and ffmpeg for the share's encoder), with a stub call page on the bridge and
+// a stub Sense that answers yes.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Server, ServerWebSocket } from "bun";
 
@@ -41,6 +42,9 @@ const FIXTURE = `<!doctype html><title>fast fixture</title>
 <button id="btn" style="position:absolute;left:100px;top:100px;width:200px;height:100px" onclick="window.clicks=(window.clicks||0)+1">B</button>
 <input id="field" style="position:absolute;left:100px;top:400px;width:400px;height:40px">
 <div id="far" style="position:absolute;left:100px;top:3000px;width:100px;height:50px" onclick="window.far=1">far</div>
+<button id="star" aria-pressed="false" style="position:absolute;left:700px;top:100px" onclick="this.setAttribute('aria-pressed','true')">Star</button>
+<label style="position:absolute;left:700px;top:200px">Search <input id="q"></label>
+<button style="position:absolute;left:700px;top:300px" onclick="setTimeout(()=>{const d=document.createElement('div');d.textContent='Results ready';document.body.append(d)},100)">Show</button>
 </body>`;
 
 const chrome = findChromium();
@@ -52,7 +56,11 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 	let pageSocket: ServerWebSocket<unknown> | undefined;
 	let server: Server<unknown>;
 	let bridge: Server<unknown>;
-	const notices: string[] = [];
+	const notices = new Inbox();
+	/** The `until`s Sense was asked, in order. */
+	const sensed: string[] = [];
+	/** PCM frames the page received (tag 0, or untagged PCM of a zero first sample). */
+	let pageAudio = 0;
 	const controller = new LiveController({
 		events: { emit() {} },
 		sendUserMessage: async () => {},
@@ -76,6 +84,12 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 			fetch(request, srv) {
 				const { pathname } = new URL(request.url);
 				if (pathname === "/fixture") return new Response(FIXTURE, { headers: { "content-type": "text/html" } });
+				if (pathname === "/v1/systemone") {
+					return request.json().then(body => {
+						sensed.push((body as { questions: { q: { instructions: string } } }).questions.q.instructions);
+						return Response.json({ answers: { q: { type: "noul", choice: "true" } } });
+					});
+				}
 				if (pathname === "/second") return new Response("<!doctype html><title>second</title>", { headers: { "content-type": "text/html" } });
 				return srv.upgrade(request) ? undefined : new Response("no", { status: 400 });
 			},
@@ -99,11 +113,12 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 				},
 				message(_ws, message) {
 					if (typeof message === "string") page.push(JSON.parse(message) as Frame);
+					else if (message[0] === 0) pageAudio += 1;
 				},
 			},
 		});
 		const ctx = {
-			ui: { setStatus() {}, setWidget() {}, notify: (message: string) => notices.push(message) },
+			ui: { setStatus() {}, setWidget() {}, notify: (message: string) => notices.push({ text: message }) },
 			isIdle: () => true,
 		};
 		await controller.start(ctx as never, { apiKey: "stub", baseUrl: `http://127.0.0.1:${server.port}`, source: "env" }, { audio: false, bridge: { url: `ws://127.0.0.1:${bridge.port}` } });
@@ -150,12 +165,45 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		expect(await tab.evaluate("window.clicks ?? 0")).toBe(0);
 	});
 
-	it("the ⚡ toggle turns fast mode on in the session and answers the page", async () => {
+	it("the ⚡ toggle moves the call to the planner session and answers the page", async () => {
 		const from = page.frames.length;
+		const starts = session.frames.filter(frame => frame.type === "session.start").length;
 		pageSocket?.send(JSON.stringify({ type: "fast", on: true }));
 		expect(await page.next(frame => frame.type === "fast", from)).toEqual({ type: "fast", on: true });
-		expect(await session.next(frame => frame.type === "session.update")).toEqual({ type: "session.update", session: { fast: { on: true } } });
+		const start = session.frames.filter(frame => frame.type === "session.start")[starts];
+		expect(start?.session).toMatchObject({ model: "s2s-fastmode", fast: { on: true }, turn_detection: { type: "pass_through" } });
+		expect((start?.session as Frame).instructions).toStartWith("OUTPUT CONTRACT.");
 	});
+
+	it("the planner's program runs on the shared tab as it streams, and its voice never reaches the page", async () => {
+		const program = [
+			"```python",
+			`step("star", until="Is Star pressed?", do=lambda: dom.click("button", "Star"))`,
+			`step("search", until="Does Search show 'fast loop'?", do=lambda: dom.fill("textbox", "Search", "fast loop"))`,
+			`step("show", until="Does the page say 'Results ready'?", do=lambda: dom.click("button", "Show"))`,
+			"done()",
+			"```",
+		].join("\n");
+		const noticed = notices.frames.length;
+		const pageFrom = page.frames.length;
+		const audioFrom = pageAudio;
+		const pcm = Buffer.alloc(4800);
+		for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.round(8000 * Math.sin(i / 4)), i * 2);
+		sessionSocket?.send(JSON.stringify({ type: "session.output_audio.delta", delta: pcm.toString("base64") }));
+		// Streamed in pieces, as the planner writes it.
+		for (let i = 0; i < program.length; i += 7) sessionSocket?.send(JSON.stringify({ type: "session.output_transcript.delta", delta: program.slice(i, i + 7) }));
+		await notices.next(frame => frame.text === "uRun Live fast mode: the task is done.", noticed);
+		expect(await tab.evaluate("[document.querySelector('#star').getAttribute('aria-pressed'), document.querySelector('#q').value, document.body.innerText.includes('Results ready')]")).toEqual([
+			"true",
+			"fast loop",
+			true,
+		]);
+		// The page confirmed every step; Sense only checked the last one at done().
+		expect(sensed).toEqual(["Does the page say 'Results ready'?"]);
+		// The audio went out on the bridge before the program's text, which the page has had: none of it played.
+		await page.next(frame => frame.type === "transcript", pageFrom);
+		expect(pageAudio).toBe(audioFrom);
+	}, 30_000);
 
 	it("acts land on the shared tab: by point, by target, falling back to the point, typing and chords", async () => {
 		// Act points are pixels of the 1920x1080 frame, where the tab's page sits scaled to fit and centred.
@@ -218,18 +266,21 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		await page.next(frame => frame.type === "control" && frame.human === false, page.frames.length - 1);
 	}, 30_000);
 
-	it("fast off: the session hears it and calls go unanswered again", async () => {
+	it("fast off: the call moves back to the voice agent and calls go unanswered again", async () => {
 		const from = page.frames.length;
+		const starts = session.frames.filter(frame => frame.type === "session.start").length;
 		pageSocket?.send(JSON.stringify({ type: "fast", on: false }));
 		expect(await page.next(frame => frame.type === "fast", from)).toEqual({ type: "fast", on: false });
-		const update = await session.next(frame => frame.type === "session.update" && (frame.session as Frame).fast !== undefined && ((frame.session as Frame).fast as Frame).on === false);
-		expect(update).toBeDefined();
+		const start = session.frames.filter(frame => frame.type === "session.start")[starts];
+		expect(start?.session).toMatchObject({ model: "voice-agent" });
+		expect(start?.session).not.toHaveProperty("fast");
+		expect(start?.session).not.toHaveProperty("turn_detection");
 		const before = session.frames.length;
 		sessionSocket?.send(JSON.stringify({ type: "response.function_call_arguments.done", call_id: "off_2", name: "act", arguments: "{}" }));
 		// As above: a call left unanswered shows only by waiting.
 		await Bun.sleep(300);
 		expect(session.frames.slice(before)).toEqual([]);
-		expect(notices.filter(notice => /error/i.test(notice))).toEqual([]);
+		expect(notices.frames.filter(notice => /error/i.test(String(notice.text)))).toEqual([]);
 	});
 });
 
@@ -238,6 +289,7 @@ describe("fast mode wire", () => {
 		const off = JSON.parse(sessionStart({ model: "m", instructions: "i" }));
 		expect(off.session).toEqual({ model: "m", instructions: "i", audio: { format: { type: "audio/pcm", rate: 24000 } }, delegation: { type: "client" } });
 		expect(JSON.parse(sessionStart({ model: "m", instructions: "i", fast: true })).session.fast).toEqual({ on: true });
+		expect(JSON.parse(sessionStart({ model: "m", instructions: "i", turnDetection: "pass_through" })).session.turn_detection).toEqual({ type: "pass_through" });
 	});
 
 	it("parses function calls and the session's room", () => {

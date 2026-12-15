@@ -145,6 +145,8 @@ export interface SessionConfig {
 	input?: readonly MessageItem[];
 	/** ⚡ fast mode on from the start (`session.fast`); off sends nothing, as before fast mode existed. */
 	fast?: boolean;
+	/** `pass_through`: the session answers each turn its own ASR ends, with no turn model in between (⚡ fast mode's planner). */
+	turnDetection?: "pass_through";
 }
 
 export function transcriptItem(role: MessageItem["role"], text: string): MessageItem {
@@ -164,17 +166,13 @@ export function sessionStart(config: SessionConfig): string {
 			delegation: { type: "client" },
 			...(config.input?.length ? { input: config.input } : {}),
 			...(config.fast ? { fast: { on: true } } : {}),
+			...(config.turnDetection ? { turn_detection: { type: config.turnDetection } } : {}),
 		},
 	});
 }
 
 export function inputAudioAppend(pcm: Uint8Array): string {
 	return JSON.stringify({ type: "session.input_audio.append", audio: Buffer.from(pcm).toString("base64") });
-}
-
-/** ⚡ fast mode on or off mid-session. */
-export function fastUpdate(on: boolean): string {
-	return JSON.stringify({ type: "session.update", session: { fast: { on } } });
 }
 
 /** The answer to a `session.function_call`: `output` as the call's JSON result. */
