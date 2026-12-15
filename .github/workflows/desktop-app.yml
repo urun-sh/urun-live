@@ -1,0 +1,173 @@
+# Goes to .github/workflows/desktop-app.yml (the bot cannot push workflow files; see docs/desktop-app.md).
+# Ported from urun-sh/tau's .github/workflows/release-packages.yaml: one job per platform, ad-hoc
+# signed macOS until a Developer ID exists, a launch smoke test of the packaged app, update metadata
+# named per OS and arch, and SHA256SUMS next to the installers.
+name: Desktop app
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag, or SHA to package
+        required: true
+        default: main
+        type: string
+  push:
+    tags:
+      - "app-v*"
+  pull_request:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "src/**"
+      - "page/dist/**"
+      - "video/**"
+      - "package.json"
+      - ".github/workflows/desktop-app.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-14
+            target: --mac --arm64
+            artifact: urun-live-macos-arm64
+          - name: macOS x64
+            os: macos-15-intel
+            target: --mac --x64
+            artifact: urun-live-macos-x64
+          - name: Linux x64
+            os: ubuntu-24.04
+            target: --linux --x64
+            artifact: urun-live-linux-x64
+          - name: Windows x64
+            os: windows-2022
+            target: --win --x64
+            artifact: urun-live-windows-x64
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.15.0
+
+      - name: Install Linux packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfuse2t64 xvfb
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck and test
+        run: npm run typecheck && npm test
+
+      - name: Build and stage the extension
+        run: npm run build && npm run stage:extension
+
+      - name: Build native package
+        env:
+          # Signed only when the Developer ID secrets exist; otherwise ad-hoc (package.json
+          # mac.identity "-"), which arm64 macOS needs before it launches the app at all.
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          MAC_SIGNING_IDENTITY: ${{ secrets.MAC_SIGNING_IDENTITY }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          # electron-builder skips all signing on pull requests, the ad-hoc one included, unless
+          # this is set; with no secrets on fork PRs there is nothing to leak.
+          CSC_FOR_PULL_REQUEST: true
+        run: |
+          set -euo pipefail
+          extra=()
+          if [[ "$RUNNER_OS" == macOS && -n "${MAC_SIGNING_IDENTITY:-}" ]]; then
+            # Developer ID, hardened runtime and notarization (electron-builder reads APPLE_API_*).
+            printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/apple-api-key.p8"
+            export APPLE_API_KEY="$RUNNER_TEMP/apple-api-key.p8"
+            extra+=(-c.mac.identity="$MAC_SIGNING_IDENTITY" -c.mac.hardenedRuntime=true -c.mac.notarize=true)
+          else
+            unset CSC_LINK CSC_KEY_PASSWORD
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          if [[ "$RUNNER_OS" == Windows && -z "${WIN_CSC_LINK:-}" ]]; then unset WIN_CSC_LINK WIN_CSC_KEY_PASSWORD; fi
+          npx electron-builder ${{ matrix.target }} --publish never "${extra[@]}"
+
+      - name: Smoke test the packaged app
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            macOS) binary="$(find release -maxdepth 4 -path '*.app/Contents/MacOS/*' -type f | head -1)" ;;
+            Linux) binary="release/linux-unpacked/urun-live" ;;
+            Windows) binary="release/win-unpacked/urun-live.exe" ;;
+          esac
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a node scripts/smoke-test-packaged-app.mjs "$binary" --timeout-ms 120000
+          else
+            node scripts/smoke-test-packaged-app.mjs "$binary" --timeout-ms 120000
+          fi
+
+      - name: Verify macOS signature
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          app="$(find release -maxdepth 3 -name '*.app' -type d | head -1)"
+          codesign -dv --verbose=4 "$app" 2>&1 | tee /tmp/codesign.txt
+          codesign --verify --deep --strict --verbose=2 "$app"
+          if grep -q 'Signature=adhoc' /tmp/codesign.txt; then
+            echo "::warning::uRun Live is ad-hoc signed (no Developer ID yet): Gatekeeper asks the user to allow it once."
+          fi
+
+      - name: Name update metadata and checksums per platform
+        run: |
+          set -euo pipefail
+          arch="${{ matrix.artifact }}"; arch="${arch##*-}"
+          case "$RUNNER_OS" in
+            macOS) mv release/latest-mac.yml "release/latest-macos-$arch.yml" ;;
+            Linux) [[ -f release/latest-linux.yml ]] && mv release/latest-linux.yml "release/latest-linux-$arch.yml" ;;
+            Windows) mv release/latest.yml "release/latest-windows-$arch.yml" ;;
+          esac
+          cd release
+          files=$(ls *.dmg *.zip *.AppImage *.deb *.exe 2>/dev/null || true)
+          if command -v sha256sum >/dev/null; then sha256sum $files > SHA256SUMS; else shasum -a 256 $files > SHA256SUMS; fi
+          cat SHA256SUMS
+
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            app/release/*.dmg
+            app/release/*.zip
+            app/release/*.AppImage
+            app/release/*.deb
+            app/release/*.exe
+            app/release/*.blockmap
+            app/release/latest-*.yml
+            app/release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

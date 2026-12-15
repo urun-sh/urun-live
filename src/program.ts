@@ -48,7 +48,7 @@ export const PLANNER_INSTRUCTIONS = [
 	"",
 	"Rules:",
 	`- \`until\` and \`event\` ask about the screen only, never about what you did, and end with "?". Text the user dictated goes inside single quotes with its own punctuation, then the "?": until="Does the message body say 'Meet at noon.'?".`,
-	"- When a step moves, deletes or drops something, `until` asks about the end state where it started: is it gone from there? Never ask whether it is at, over or inside its destination; a dropped item disappears.",
+	"- When a step moves, deletes or drops something, `until` asks about the end state on the whole screen: is the item shown nowhere any more, or does the target show it took it (a full Trash, a new count)? Never ask only whether it left where it started: an item dropped beside its target has left too.",
 	"- One step per user-visible change. Prefer dom over dexter, and dexter over pointer. Picking a tool is its own step. A message starting [fast loop] reports a step that did not work: answer with a new program for the rest of the task.",
 	'- "That", "it" and "this" mean the last thing you showed or changed. A style change to an overlay keeps its text: overlay.text with the same id and only the changed field.',
 	'- Before an irreversible action (send, delete, export over a file, buy), do NOT do it: show answer("Send it? Say yes to send.") and done(). Do it only after the user says yes.',

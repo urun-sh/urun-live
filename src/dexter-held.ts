@@ -21,7 +21,8 @@
  * way the buttons are released and `session_end` goes up.
  *
  * The screen is the shared browser's shown tab (CDP stills and mouse events) or the call desktop
- * (an ffmpeg x11grab stream and XTest); both are scaled to VIEW for Dexter.
+ * (an ffmpeg x11grab stream and XTest); both are scaled to VIEW for Dexter. On the browser, a drag
+ * onto a target the page names (dropOnPage) is checked against the element under its release.
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -71,6 +72,8 @@ export interface DexterResult {
 	firstMoveMs?: number;
 	pressMs?: number;
 	releaseMs?: number;
+	/** Where the button was released, in fractions of the screen. */
+	release?: [number, number];
 	moves: number;
 	/** From each obs that asked for rows to the rows read from it. */
 	rttMs: number[];
@@ -479,6 +482,7 @@ class Gesture {
 		if (pressed) this.#result.pressMs ??= ms;
 		if (released) {
 			this.#result.releaseMs = ms;
+			this.#result.release = [this.#at[0], this.#at[1]];
 			this.#released = true;
 		}
 	}
@@ -508,9 +512,7 @@ class Gesture {
 
 /** The shown browser tab as a Dexter screen: scaled CDP stills of its top 16:9, CDP mouse events. */
 export async function browserDexterScreen(tab: BrowserTab): Promise<DexterScreen> {
-	// The page's own layout width: the share's screencast metadata (tab.viewport) can trail a navigation.
-	const { cssLayoutViewport } = (await tab.send("Page.getLayoutMetrics", {})) as { cssLayoutViewport: { clientWidth: number } };
-	const width = cssLayoutViewport.clientWidth;
+	const width = await layoutWidth(tab);
 	const height = (width * VIEW.h) / VIEW.w;
 	const clip = { x: 0, y: 0, width, height, scale: VIEW.w / width };
 	let left = false;
@@ -552,6 +554,59 @@ export async function browserDexterScreen(tab: BrowserTab): Promise<DexterScreen
 		},
 		close() {},
 	};
+}
+
+/** The page's own layout width: the share's screencast metadata (tab.viewport) can trail a navigation. */
+async function layoutWidth(tab: BrowserTab): Promise<number> {
+	const { cssLayoutViewport } = (await tab.send("Page.getLayoutMetrics", {})) as { cssLayoutViewport: { clientWidth: number } };
+	return cssLayoutViewport.clientWidth;
+}
+
+/** The place a drag instruction drops on: its last quoted name, when it names an item and a place. */
+export function dropTarget(instruction: string): string | undefined {
+	if (!/^drag\b/i.test(instruction.trim())) return undefined;
+	const names = [...instruction.matchAll(/"([^"]+)"/g)].map(match => match[1].trim());
+	return names.length >= 2 ? names[names.length - 1] : undefined;
+}
+
+/** A drag's release on the browser page: on the drop target or not, and what it landed on. */
+export interface PageDrop {
+	on: boolean;
+	under: string;
+	/** The release, in CSS pixels. */
+	x: number;
+	y: number;
+}
+
+/**
+ * In the page: whether (x, y) lies on an element named `target` (aria-label, title, alt or short
+ * text, case-insensitive) smaller than a quarter of the viewport, or inside one. Null when the page
+ * shows no such element (a canvas, an image), so it cannot tell.
+ */
+const DROP_SCRIPT = `(x, y, target) => {
+	const want = target.toLowerCase();
+	const quarter = (innerWidth * innerHeight) / 4;
+	const text = el => (typeof el.innerText === "string" && el.innerText.length <= 60 ? el.innerText : "");
+	const named = el => [el.getAttribute("aria-label"), el.getAttribute("title"), el.getAttribute("alt"), text(el)].join(" ").toLowerCase().includes(want);
+	const small = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.width * r.height < quarter; };
+	const isTarget = el => small(el) && named(el);
+	if (![...document.querySelectorAll("body *")].some(isTarget)) return null;
+	for (const hit of document.elementsFromPoint(x, y)) for (let el = hit; el && el !== document.body; el = el.parentElement) if (isTarget(el)) return { on: true, under: target };
+	const top = document.elementFromPoint(x, y);
+	return { on: false, under: top ? top.getAttribute("aria-label") || (small(top) && text(top).trim().slice(0, 40)) || top.tagName.toLowerCase() : "nothing" };
+}`;
+
+/** Checks a drag's release against the drop target the page shows; undefined when the page shows none. */
+export async function dropOnPage(tab: BrowserTab, target: string, release: [number, number]): Promise<PageDrop | undefined> {
+	const width = await layoutWidth(tab);
+	const x = Math.round(release[0] * width);
+	const y = Math.round((release[1] * width * VIEW.h) / VIEW.w);
+	const { result } = (await tab.send("Runtime.evaluate", { expression: `(${DROP_SCRIPT})(${x}, ${y}, ${JSON.stringify(target)})`, returnByValue: true })) as {
+		result: { value?: { on?: unknown; under?: unknown } | null };
+	};
+	const value = result.value;
+	if (!value || typeof value.on !== "boolean") return undefined;
+	return { on: value.on, under: String(value.under), x, y };
 }
 
 /** The call desktop at X display `display` as a Dexter screen: an ffmpeg x11grab MJPEG stream scaled to VIEW, XTest input. */

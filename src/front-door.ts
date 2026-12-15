@@ -1,12 +1,12 @@
 /**
  * ⚡ Fast mode's front door: Sense hears the caller first. The mic streams into a Sense session
  * (`@urun-sh/sense`) and into {@link MicRing}. Sense answers, many times a second, who the caller's words
- * are for (`route`) and whether their turn just ended: the trained end-of-turn head `eou_prob`, read with
- * the live voice agent's own rule ({@link turnEnded}). The planner hears nothing until the route, stable,
- * says the caller is talking to the agent ({@link TO_PLANNER}). Then the ring is replayed into the planner
- * from {@link PREROLL_MS} before the utterance began (Sense's routes land up to seconds after the words),
- * and the live mic follows through the turn's end and the pause after it, which the planner's own ASR ends
- * the turn on. The next utterance Sense hears is Sense's alone again until its route is stable.
+ * are for (`route`) and whether someone is speaking (`user_speaking`). The planner hears nothing until the
+ * route, stable, says the caller is talking to the agent ({@link TO_PLANNER}): the first intent, while the
+ * caller is still talking, never a turn's end. Then the ring is replayed into the planner from
+ * {@link PREROLL_MS} before the utterance began (Sense's routes land up to seconds after the words), and the
+ * live mic follows for as long as the front door is open, so each later clause reaches the planner as it
+ * is said.
  */
 import { Sense, type Session, type Wave } from "@urun-sh/sense";
 
@@ -28,48 +28,21 @@ const ROUTE_RULES = {
 export const TO_PLANNER: Record<string, true> = { dom: true, dexter: true, keys: true, voice_agent: true, done: true };
 
 /**
- * Opens Sense's session with the front door's questions; `base` is the hub's https:// origin. The
- * turn questions are the live voice agent's (examples qwen-voice-sense `sense-questions.ts`), worded as there.
+ * Opens Sense's session with the front door's questions; `base` is the hub's https:// origin.
+ * `user_speaking` is worded as the live voice agent's (examples qwen-voice-sense `sense-questions.ts`).
  */
 export function openSense(base: string, apiKey: string): Session {
 	const app = new Sense({ apiKey, baseUrl: base.replace(/^http/, "ws"), model: SENSE_MODEL });
 	app.choice("route", { instructions: "Who should handle what the user is saying now?", criteria: ROUTE_RULES });
-	app.noul("eou_prob", {
-		instructions: "Did the current speaker just finish their turn?",
-		criteria: { true: "the turn just ended", false: "the turn continues, a pause and not an end" },
-	});
 	app.noul("user_speaking", {
 		instructions: "Is a human speaking in this audio right now?",
 		criteria: { true: "human speech", false: "silence or non-speech" },
 	});
-	app.noul("mid_sentence_pause", {
-		instructions: "Is the user pausing in the middle of a sentence, with more to say?",
-		criteria: { true: "pausing mid-sentence", false: "the sentence is finished" },
-	});
-	app.noul("thought_complete", {
-		instructions: "Has the user finished saying a complete thought or question?",
-		criteria: { true: "a complete thought", false: "the thought is unfinished" },
-	});
 	return app.session();
 }
 
-/** P(the turn just ended) a wave must reach to end it (qwen-voice-sense `Tuning.eou_commit_p`). */
-export const EOU_P = 0.7;
-/** Above this P(speaking) someone is speaking: an utterance starts, and no turn ends. */
+/** Above this P(speaking) someone is speaking: a wave after a quiet one starts an utterance. */
 export const SPEAKING_P = 0.5;
-
-/**
- * The live voice agent's one-wave end-of-turn rule (qwen-voice-sense `policies._turn_finished`): the turn
- * just ended, nobody is speaking, the caller is not pausing mid-sentence and the thought is complete.
- */
-export function turnEnded(wave: Wave): boolean {
-	return (
-		wave.result("eou_prob").p >= EOU_P &&
-		wave.result("user_speaking").p <= SPEAKING_P &&
-		wave.result("mid_sentence_pause").p <= 0.5 &&
-		wave.result("thought_complete").p > 0.5
-	);
-}
 
 /** Mic audio kept for the replay: 30 s. */
 export const RING_MS = 30_000;
@@ -89,11 +62,6 @@ class Stable {
 		this.#run = choice === this.#last ? this.#run + 1 : 1;
 		this.#last = choice;
 		return this.#run >= STABLE_WAVES ? choice : undefined;
-	}
-
-	reset(): void {
-		this.#last = "";
-		this.#run = 0;
 	}
 }
 
@@ -138,9 +106,9 @@ export class FrontDoor {
 	#closed = false;
 	/** Media time of the wave that first heard the caller's latest utterance (undefined before any). */
 	#utteranceMs: number | undefined;
-	/** Sense ended the latest utterance's turn; the next speech starts a new utterance. */
-	#ended = false;
-	/** The planner hears the live mic, from the routed utterance through the pause after it. */
+	/** The latest wave heard someone speaking. */
+	#speaking = false;
+	/** The planner hears the live mic, from the routed utterance until the front door closes. */
 	#handed = false;
 
 	constructor(o: FrontDoorOptions) {
@@ -183,21 +151,15 @@ export class FrontDoor {
 	}
 
 	#onWave(wave: Wave): void {
-		if (wave.result("user_speaking").p > SPEAKING_P && (this.#utteranceMs === undefined || this.#ended)) {
-			// A new utterance: the planner had its turn and the pause after it; this one is Sense's to route.
-			this.#utteranceMs = wave.tMs;
-			this.#ended = false;
-			this.#handed = false;
-			this.#route.reset();
-		} else if (this.#utteranceMs !== undefined && !this.#ended && turnEnded(wave)) {
-			this.#ended = true;
-			this.#o.log?.(`[front door] turn ended at ${wave.tMs} ms`);
-		}
+		if (this.#handed) return;
+		const speaking = wave.result("user_speaking").p > SPEAKING_P;
+		if (speaking && !this.#speaking) this.#utteranceMs = wave.tMs;
+		this.#speaking = speaking;
 		const route = this.#route.observe(String(wave.result("route").value));
-		if (route === undefined || !TO_PLANNER[route] || this.#handed || this.#utteranceMs === undefined) return;
+		if (route === undefined || !TO_PLANNER[route] || this.#utteranceMs === undefined) return;
 		this.#handed = true;
 		const from = this.#utteranceMs - PREROLL_MS;
 		for (const pcm of this.#ring.since(from)) this.#o.planner(pcm);
-		this.#o.log?.(`[front door] route ${route} at ${wave.tMs} ms: the planner hears the caller from ${from} ms`);
+		this.#o.log?.(`[front door] route ${route} at ${wave.tMs} ms: the planner hears the caller from ${from} ms on`);
 	}
 }
