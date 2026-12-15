@@ -33,6 +33,8 @@ The smoke test launches the packaged app and asks its window over the DevTools p
 
 `.github/workflows/desktop-app.yml` builds macOS arm64 and x64, Linux x64 and Windows x64 on pull requests that touch `app/` or the workflow, on `app-v*` tags and on demand. `docs/patches/desktop-app.yml` is where the bot proposes changes to it, since it cannot push workflows. Each job type-checks, tests, packages, smoke-tests the packaged app, checks the macOS signature, and uploads the installers with their update metadata (`latest-<os>-<arch>.yml`) and `SHA256SUMS`.
 
+`docs/patches/test.yml` is the workflow for `.github/workflows/test.yml`. It runs on every pull request and every push to main, with no path filter, so its jobs can be required checks. `Test extension` runs `bun run typecheck` and `bun run test` at the root. `Test page` and `Test app` run `npm run typecheck` and `npm test` in `page/` and `app/`.
+
 ## Signing
 
 Without secrets, macOS builds are ad-hoc signed, the minimum arm64 macOS launches. Gatekeeper asks the user to allow the app once: Privacy & Security > Open Anyway. Windows builds are unsigned.

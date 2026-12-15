@@ -116,6 +116,7 @@ export function servePage(startCall: (bridgeUrl: string) => Promise<void>): Page
 			return new Response("Not found", { status: 404 });
 		},
 		websocket: {
+			data: {} as Leg,
 			open(socket) {
 				const leg = socket.data;
 				if (leg.kind !== "bridge") return;

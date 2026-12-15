@@ -88,7 +88,8 @@ export class X11Input {
 		this.#root = setup.readUInt32LE(screen);
 		this.width = setup.readUInt16LE(screen + 20);
 		this.height = setup.readUInt16LE(screen + 22);
-		socket.on("data", chunk => this.#read(chunk));
+		// No setEncoding on this socket, so every chunk is a Buffer.
+		socket.on("data", chunk => this.#read(chunk as Buffer));
 		socket.on("close", () => this.#fail(new Error("the X connection closed")));
 		socket.on("error", error => this.#fail(error));
 	}
