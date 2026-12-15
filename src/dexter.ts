@@ -11,6 +11,11 @@
  * 4401 key refused, 4410 session over; 1008, 1011 and 1012 ask for a new connection). One hub session
  * serves one connection, so every end terminates it.
  *
+ * The streams alone do not count as an attached client: the SFU's consumer count is the `role: "client"`
+ * awareness states of the session's `$presence` doc, and the runtime parks a session that count leaves at 0
+ * for two minutes after it starts. So the connection also holds `/doc/<id>/$presence` open (y-websocket)
+ * with that awareness state, renewed well inside y-protocols' 30 s timeout.
+ *
  * Messages carry upstream's own field names (Dexter 959f53a, `vla_protocol/messages.py`), and what Dexter
  * sends is checked as upstream checks it. Playing `actions` rows on a screen is the caller's.
  */
@@ -27,6 +32,10 @@ const KIND_BINARY = 0x00;
 const KIND_JSON = 0x02;
 const KIND_END = 0x03;
 const KIND_CHUNK = 0x04;
+const PRESENCE_DOC = "$presence";
+/** y-websocket's awareness message, and how often the state is renewed (y-protocols drops it after 30 s). */
+const MESSAGE_AWARENESS = 1;
+const PRESENCE_RENEW_MS = 15_000;
 /** The largest envelope, header included: the SFU's data channel drops any message past 256 KiB. */
 export const MAX_ENVELOPE_BYTES = 253_952;
 const ROW_WIDTH = 5;
@@ -236,24 +245,56 @@ export interface DexterOptions {
 	signal?: AbortSignal;
 }
 
+/** y-protocols' unsigned varint. */
+function varUint(out: number[], n: number): void {
+	while (n > 0x7f) {
+		out.push(0x80 | (n & 0x7f));
+		n = Math.floor(n / 128);
+	}
+	out.push(n);
+}
+
+/** A y-websocket awareness message carrying one client's state at `clock`; a null state removes it. */
+export function awarenessMessage(clientId: number, clock: number, state: Record<string, unknown> | null): Uint8Array {
+	const json = new TextEncoder().encode(JSON.stringify(state));
+	const update: number[] = [];
+	varUint(update, 1);
+	varUint(update, clientId);
+	varUint(update, clock);
+	varUint(update, json.length);
+	update.push(...json);
+	const out: number[] = [];
+	varUint(out, MESSAGE_AWARENESS);
+	varUint(out, update.length);
+	out.push(...update);
+	return new Uint8Array(out);
+}
+
 /** One `dexter` hub session and its thin-protocol connection. */
 export class DexterSession {
 	readonly id: string;
 	#up: WebSocket;
 	#down: WebSocket;
+	#presence: WebSocket;
+	#presenceTimer: ReturnType<typeof setInterval>;
 	#terminate: () => Promise<void>;
 	#chunks: Uint8Array[] = [];
 	#ended: Promise<void> | undefined;
 	#onMessage: (message: ServerMessage) => void = () => {};
 	#onClose: (code: number, reason: string) => void = () => {};
 
-	private constructor(id: string, up: WebSocket, down: WebSocket, terminate: () => Promise<void>) {
+	private constructor(id: string, up: WebSocket, down: WebSocket, presence: WebSocket, terminate: () => Promise<void>) {
 		this.id = id;
 		this.#up = up;
 		this.#down = down;
+		this.#presence = presence;
 		this.#terminate = terminate;
 		down.onmessage = event => this.#receive(event.data);
-		for (const socket of [up, down]) socket.onclose = event => void this.#end(event.code, event.reason || "the stream closed");
+		for (const socket of [up, down, presence]) socket.onclose = event => void this.#end(event.code, event.reason || "the stream closed");
+		const clientId = Math.floor(Math.random() * 0xffffffff);
+		let clock = 0;
+		presence.send(awarenessMessage(clientId, clock, { role: "client" }));
+		this.#presenceTimer = setInterval(() => presence.send(awarenessMessage(clientId, ++clock, { role: "client" })), PRESENCE_RENEW_MS);
 	}
 
 	/** Creates the hub session, waits until it runs and opens both streams. */
@@ -284,27 +325,29 @@ export class DexterSession {
 				view = await call("GET", `/v1/sessions/${id}`);
 			}
 			const attach = view.sfu_attach;
-			for (const name of ["thin_up", "thin_down"]) {
+			const dial = (path: string, protocol?: string): Promise<WebSocket> => {
 				const url = new URL(str(attach, "url").replace(/^http/, "ws"));
-				url.pathname = `/stream/${encodeURIComponent(id)}/${name}`;
+				url.pathname = path;
 				url.searchParams.set("gen", String(field(attach, "gen")));
 				url.searchParams.set("token", str(attach, "token"));
 				url.searchParams.set("peer", "client");
-				const socket = new WebSocket(url, STREAM_PROTOCOL);
+				const socket = new WebSocket(url, protocol);
 				socket.binaryType = "arraybuffer";
 				sockets.push(socket);
-				await new Promise<void>((resolve, reject) => {
-					socket.onopen = () => resolve();
-					socket.onerror = () => reject(new Error(`dexter stream ${name} did not open`));
-					socket.onclose = event => reject(new Error(`dexter stream ${name} closed: ${event.code} ${event.reason}`));
+				return new Promise<WebSocket>((resolve, reject) => {
+					socket.onopen = () => resolve(socket);
+					socket.onerror = () => reject(new Error(`dexter ${path} did not open`));
+					socket.onclose = event => reject(new Error(`dexter ${path} closed: ${event.code} ${event.reason}`));
 				});
-			}
+			};
+			for (const name of ["thin_up", "thin_down"]) await dial(`/stream/${encodeURIComponent(id)}/${name}`, STREAM_PROTOCOL);
+			await dial(`/doc/${encodeURIComponent(id)}/${PRESENCE_DOC}`);
 		} catch (error) {
 			for (const socket of sockets) socket.close();
 			await terminate().catch(() => {});
 			throw error;
 		}
-		return new DexterSession(id, sockets[0], sockets[1], terminate);
+		return new DexterSession(id, sockets[0], sockets[1], sockets[2], terminate);
 	}
 
 	onMessage(listener: (message: ServerMessage) => void): void {
@@ -368,7 +411,8 @@ export class DexterSession {
 	/** Ends once: both streams close, the listener hears why, and the hub session is terminated (a failed terminate rejects {@link close}). */
 	#end(code: number, reason: string): Promise<void> {
 		if (this.#ended) return this.#ended;
-		for (const socket of [this.#up, this.#down]) {
+		clearInterval(this.#presenceTimer);
+		for (const socket of [this.#up, this.#down, this.#presence]) {
 			socket.onclose = null;
 			socket.close();
 		}

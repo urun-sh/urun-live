@@ -29,6 +29,7 @@ function stubHub(queued: number, then: "running" | "failed" = "running") {
 	const calls: { method: string; path: string; auth: string | null; body: unknown }[] = [];
 	const streams: Record<string, ServerWebSocket<Stream>> = {};
 	const up: Uint8Array[] = [];
+	const presence: Uint8Array[] = [];
 	let polls = 0;
 	let opened = () => {};
 	const bothOpen = new Promise<void>(resolve => {
@@ -38,10 +39,10 @@ function stubHub(queued: number, then: "running" | "failed" = "running") {
 		port: 0,
 		async fetch(request, srv) {
 			const url = new URL(request.url);
-			const stream = url.pathname.match(/^\/stream\/hub-1\/(thin_up|thin_down)$/);
+			const stream = url.pathname.match(/^\/stream\/hub-1\/(thin_up|thin_down)$|^\/doc\/hub-1\/(\$presence)$/);
 			if (stream) {
 				const protocol = request.headers.get("sec-websocket-protocol");
-				const data: Stream = { name: stream[1], query: url.searchParams, protocol };
+				const data: Stream = { name: stream[1] ?? stream[2], query: url.searchParams, protocol };
 				return srv.upgrade(request, { data }) ? undefined : new Response("no", { status: 400 });
 			}
 			const body = request.method === "POST" ? await request.json().catch(() => null) : null;
@@ -65,6 +66,7 @@ function stubHub(queued: number, then: "running" | "failed" = "running") {
 			},
 			message(ws, data) {
 				if (ws.data.name === "thin_up" && typeof data !== "string") up.push(new Uint8Array(data));
+				if (ws.data.name === "$presence" && typeof data !== "string") presence.push(new Uint8Array(data));
 			},
 		},
 	});
@@ -78,7 +80,7 @@ function stubHub(queued: number, then: "running" | "failed" = "running") {
 		frame.set(payload, 2);
 		streams.thin_down.send(frame);
 	};
-	return { hubUrl, calls, streams, up, bothOpen, down };
+	return { hubUrl, calls, streams, up, presence, bothOpen, down };
 }
 
 /** Waits for `predicate` over a few event-loop turns. */
@@ -105,6 +107,13 @@ describe("DexterSession", () => {
 			expect(stream.protocol).toBe("urun-stream-v1");
 			expect(Object.fromEntries(stream.query)).toEqual({ gen: "7", token: "grant-1", peer: "client" });
 		}
+		await until(() => hub.presence.length === 1);
+		expect(Object.fromEntries(hub.streams.$presence.data.query)).toEqual({ gen: "7", token: "grant-1", peer: "client" });
+		// y-websocket awareness: message 1, update length, one client, its id and clock, then the JSON state.
+		const update = hub.presence[0];
+		expect(update[0]).toBe(1);
+		expect(new TextDecoder().decode(update.subarray(update.length - 17))).toBe('{"role":"client"}');
+		expect(update[update.length - 18]).toBe(17);
 
 		session.send({ type: "config", protocol_version: PROTOCOL_VERSION, package_version: "urun-live", platform: "linux", features: ["step_mode"] });
 		await until(() => hub.up.length === 1);
