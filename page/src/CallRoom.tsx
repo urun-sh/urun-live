@@ -439,11 +439,13 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
     return true;
   }
 
-  // The newest render's handler: a toggle must see the mic as it is now.
+  // The newest render's handler: a toggle must see the mic and ⚡ as they are now.
   const onDesktopCommand = useRef<(command: DesktopCommand) => void>(() => {});
   onDesktopCommand.current = (command) => {
     if (command.type === "say") sendChat(command.text);
-    else if (command.action === "toggle") toggleMic();
+    else if (command.type === "fast") {
+      if (fast !== null) call.current?.setFast(!fast);
+    } else if (command.action === "toggle") toggleMic();
     else if (command.action === "hold" && shown.mic === "muted") {
       talking.current = true;
       setMic(false);
