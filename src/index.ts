@@ -541,7 +541,7 @@ export default function urunLive(pi: ExtensionAPI): void {
 	});
 	// While the caller drives the shared screen, the agent's browser and computer wait for it back.
 	pi.on("tool_call", event => {
-		const reason = controller.blockedByHuman(event.toolName, event.input);
+		const reason = controller.blockedByHuman(event.toolName, event.input as Record<string, unknown>);
 		return reason ? { block: true, reason } : undefined;
 	});
 }

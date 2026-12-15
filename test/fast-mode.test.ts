@@ -116,7 +116,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		});
 		bridge = Bun.serve({
 			port: 0,
-			fetch: (request, srv) => (srv.upgrade(request) ? undefined : new Response("no", { status: 400 })),
+			fetch: (request, srv) => (srv.upgrade(request, { data: undefined }) ? undefined : new Response("no", { status: 400 })),
 			websocket: {
 				open(ws) {
 					pageSocket = ws;

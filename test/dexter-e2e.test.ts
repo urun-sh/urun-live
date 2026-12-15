@@ -90,7 +90,7 @@ describe.skipIf(!process.env.DEXTER_E2E || !key || !chrome)("held Dexter on prod
 				if (Date.now() - opened > 600_000) throw new Error(`Dexter did not get ready: ${log.join(" | ")}`);
 				await Bun.sleep(100);
 			}
-			const sessions = new Set([dexter.sessionId]);
+			const sessions = new Set<string | undefined>([dexter.sessionId]);
 			console.log(JSON.stringify({ ready_ms: Date.now() - opened, session: dexter.sessionId }));
 
 			const play = async (rep: number | string): Promise<boolean> => {
