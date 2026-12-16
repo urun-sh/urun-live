@@ -1548,6 +1548,14 @@ body {
 .oc-pill[data-place="at"] {
   translate: 0 -100%;
 }
+/* ⚡'s checklist: its ☐/☑ lines one under another, top left at its point, with no dot. */
+.oc-pill[data-place="list"] {
+  max-width: min(60cqw, 480px);
+  white-space: pre;
+}
+.oc-pill[data-place="list"]::before {
+  display: none;
+}
 /* Reduced motion: no glide or closing in. The trail shows still, its dot and ring at rest, until the
    page drops it; ⚡'s marks show only their caption. */
 @media (prefers-reduced-motion: reduce) {

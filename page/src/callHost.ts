@@ -781,7 +781,13 @@ export function startCall(options: CallHostOptions): HostCall {
     if (Number.isFinite(frame.w)) overlay.w = frame.w as number;
     if (Number.isFinite(frame.h)) overlay.h = frame.h as number;
     if (typeof frame.text === "string" && frame.text) overlay.text = frame.text;
-    if (shape === "text" && !overlay.text) return;
+    if (shape === "checklist") {
+      // ⚡'s `mark list`: its lines are drawn from `items` and `done`, ☐/☑ each; `text` already holds them otherwise.
+      const items = Array.isArray(frame.items) ? frame.items.filter((item): item is string => typeof item === "string") : [];
+      const done = Array.isArray(frame.done) ? frame.done : [];
+      if (items.length > 0) overlay.text = items.map((item, at) => `${done[at] === true ? "☑" : "☐"} ${item}`).join("\n");
+    }
+    if ((shape === "text" || shape === "checklist") && !overlay.text) return;
     const style = frame.style as Record<string, unknown> | undefined;
     if (typeof style?.color === "string" && style.color) overlay.color = style.color;
     if (typeof style?.size === "number" && style.size > 0) overlay.size = style.size;
