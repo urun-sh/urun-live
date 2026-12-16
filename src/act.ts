@@ -3,9 +3,10 @@
  * call's shown screen. On the shared browser it runs over CDP on the tab the call shows (the
  * Chromium omp's browser helper drives): `target.css` (or `target.ax_ref`, a CDP backend node id)
  * first, and the element's centre is the point; without a target, or when it no longer resolves,
- * the point is `x`, `y`. On the call desktop it runs through XTest, the path omp's computer helpers
- * use; a desktop act needs `x`, `y`. Points are pixels of the published screen frame (SCREEN_WIDTH x
- * SCREEN_HEIGHT), the frame the session sees.
+ * the point is `x`, `y`. On the computer share's desktop it runs through that desktop's input
+ * (XTest on an X display, the path omp's computer helpers use); a desktop act needs `x`, `y`.
+ * Points are pixels of the published screen frame (SCREEN_WIDTH x SCREEN_HEIGHT), the frame the
+ * session sees.
  *
  *   act({kind: click|double_click|right_click|drag|scroll|move|type|key|navigate, x?, y?, path?,
  *        dx?, dy?, text?, keys?, url?, target?: {css?, ax_ref?}}) -> {ok, error?, ms}
@@ -19,7 +20,8 @@
  */
 import { type CdpCommand, framePoint, virtualKeyCode } from "./human-input";
 import { SCREEN_HEIGHT, SCREEN_WIDTH } from "./screen";
-import { keysymOf, type X11Input } from "./x11-input";
+import type { ScreenInput } from "./screen-input";
+import { keysymOf } from "./x11-input";
 
 export const ACT_KINDS = ["click", "double_click", "right_click", "drag", "scroll", "move", "type", "key", "navigate"] as const;
 export type ActKind = (typeof ACT_KINDS)[number];
@@ -311,20 +313,20 @@ async function clickTarget(tab: BrowserTab, act: Act, signal: AbortSignal): Prom
 	await runBrowserAct(tab, { kind: "click", ...(x !== undefined && y !== undefined ? { x, y } : {}), target }, signal);
 }
 
-/** Runs `act` on the call desktop through XTest. */
-export async function runDesktopAct(x11: X11Input, act: Act, signal: AbortSignal): Promise<void> {
+/** Runs `act` on the computer share's desktop through its input `screen`. */
+export async function runDesktopAct(screen: ScreenInput, act: Act, signal: AbortSignal): Promise<void> {
 	if (act.kind === "navigate") throw new Error("navigate needs the shared browser on screen");
 	const frame = framePath(act);
-	const points = frame?.map(point => sourcePoint(point, x11.width, x11.height));
+	const points = frame?.map(point => sourcePoint(point, screen.width, screen.height));
 	if (act.kind === "type" || act.kind === "key") {
 		if (points) {
-			x11.move(points[0].x, points[0].y);
-			x11.button(1, true);
-			x11.button(1, false);
+			screen.move(points[0].x, points[0].y);
+			screen.button(1, true);
+			screen.button(1, false);
 		}
 		if (act.kind === "type") {
 			aborted(signal);
-			await x11.type(act.text ?? "");
+			await screen.type(act.text ?? "");
 			return;
 		}
 		for (const chord of act.keys ?? []) {
@@ -332,37 +334,37 @@ export async function runDesktopAct(x11: X11Input, act: Act, signal: AbortSignal
 			const { mods, key } = parseChord(chord);
 			const keysyms = [...mods, key].map(name => keysymOf(name));
 			if (keysyms.some(keysym => keysym === undefined)) throw new Error(`the desktop cannot press ${chord}`);
-			for (const keysym of keysyms) await x11.key(keysym as number, true);
-			for (const keysym of [...keysyms].reverse()) await x11.key(keysym as number, false);
+			for (const keysym of keysyms) await screen.key(keysym as number, true);
+			for (const keysym of [...keysyms].reverse()) await screen.key(keysym as number, false);
 		}
 		return;
 	}
 	if (!points) throw new Error(`${act.kind} on the desktop needs x, y or a path`);
 	const [first] = points;
-	x11.move(first.x, first.y);
+	screen.move(first.x, first.y);
 	switch (act.kind) {
 		case "click":
 		case "right_click":
 		case "double_click": {
 			const button = act.kind === "right_click" ? 3 : 1;
 			for (let i = 0; i < (act.kind === "double_click" ? 2 : 1); i++) {
-				x11.button(button, true);
-				x11.button(button, false);
+				screen.button(button, true);
+				screen.button(button, false);
 			}
 			return;
 		}
 		case "move":
 		case "drag": {
-			if (act.kind === "drag") x11.button(1, true);
+			if (act.kind === "drag") screen.button(1, true);
 			try {
 				for (let i = 1; i < points.length; i++) {
 					for (const step of stepsBetween(points[i - 1], points[i])) {
 						aborted(signal);
-						x11.move(step.x, step.y);
+						screen.move(step.x, step.y);
 					}
 				}
 			} finally {
-				if (act.kind === "drag") x11.button(1, false);
+				if (act.kind === "drag") screen.button(1, false);
 			}
 			return;
 		}
@@ -372,8 +374,8 @@ export async function runDesktopAct(x11: X11Input, act: Act, signal: AbortSignal
 				const notches = Math.round(delta / WHEEL_NOTCH_PX) || Math.sign(delta);
 				for (let i = 0; i < Math.abs(notches); i++) {
 					aborted(signal);
-					x11.button(notches < 0 ? back : forward, true);
-					x11.button(notches < 0 ? back : forward, false);
+					screen.button(notches < 0 ? back : forward, true);
+					screen.button(notches < 0 ? back : forward, false);
 				}
 			}
 			return;

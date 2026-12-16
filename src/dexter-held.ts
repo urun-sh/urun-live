@@ -20,8 +20,8 @@
  * `impossible`, ANSWER_TIMEOUT_MS without an answer, or GESTURE_TIMEOUT_MS overall fail it. Either
  * way the buttons are released and `session_end` goes up.
  *
- * The screen is the shared browser's shown tab (CDP stills and mouse events) or the call desktop
- * (an ffmpeg x11grab stream and XTest); both are scaled to VIEW for Dexter. On the browser, a drag
+ * The screen is the shared browser's shown tab (CDP stills and mouse events) or the computer
+ * share's desktop (an ffmpeg grab and its input); both are scaled to VIEW for Dexter. On the browser, a drag
  * onto a target the page names (dropOnPage) is checked against the element under its release.
  */
 import { type ChildProcess, spawn } from "node:child_process";
@@ -29,7 +29,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { BrowserTab } from "./act";
 import { type DexterOptions, DexterSession, PROTOCOL_VERSION, type Rect, type Row, type ServerMessage } from "./dexter";
-import { X11Input } from "./x11-input";
+import type { ShareDesktop } from "./desktop";
 
 /** What Dexter sees: the 1280x720 capture it serves natively, the screen scaled to it. */
 export const VIEW = { w: 1280, h: 720 } as const;
@@ -609,9 +609,9 @@ export async function dropOnPage(tab: BrowserTab, target: string, release: [numb
 	return { on: value.on, under: String(value.under), x, y };
 }
 
-/** The call desktop at X display `display` as a Dexter screen: an ffmpeg x11grab MJPEG stream scaled to VIEW, XTest input. */
-export async function desktopDexterScreen(display: string): Promise<DexterScreen> {
-	const x11 = await X11Input.connect(display);
+/** The computer share's desktop as a Dexter screen: an ffmpeg MJPEG grab scaled to VIEW, and its input. */
+export async function desktopDexterScreen(desktop: ShareDesktop): Promise<DexterScreen> {
+	const screen = await desktop.connectInput();
 	let left = false;
 	let right = false;
 	let ffmpeg: ChildProcess | undefined;
@@ -619,7 +619,7 @@ export async function desktopDexterScreen(display: string): Promise<DexterScreen
 		watch() {
 			let newest: Uint8Array | undefined;
 			let pending = Buffer.alloc(0);
-			const args = ["-loglevel", "error", "-f", "x11grab", "-framerate", "30", "-video_size", `${x11.width}x${x11.height}`, "-i", display, "-vf", `scale=${VIEW.w}:${VIEW.h}`, "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "5", "-"];
+			const args = ["-loglevel", "error", ...desktop.grab(30), "-vf", `scale=${VIEW.w}:${VIEW.h}`, "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "5", "-"];
 			const child = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "ignore"] });
 			ffmpeg = child;
 			child.on("error", () => {});
@@ -637,18 +637,18 @@ export async function desktopDexterScreen(display: string): Promise<DexterScreen
 			};
 		},
 		async pointer(fx, fy, wantLeft, wantRight, ticks) {
-			x11.move(fx * x11.width, fy * x11.height);
-			if (left !== wantLeft) x11.button(1, (left = wantLeft));
-			if (right !== wantRight) x11.button(3, (right = wantRight));
+			screen.move(fx * screen.width, fy * screen.height);
+			if (left !== wantLeft) screen.button(1, (left = wantLeft));
+			if (right !== wantRight) screen.button(3, (right = wantRight));
 			// Buttons 4 and 5 scroll up and down, one notch a click.
 			for (let i = 0; i < Math.abs(ticks); i++) {
-				x11.button(ticks > 0 ? 4 : 5, true);
-				x11.button(ticks > 0 ? 4 : 5, false);
+				screen.button(ticks > 0 ? 4 : 5, true);
+				screen.button(ticks > 0 ? 4 : 5, false);
 			}
 		},
 		close() {
 			ffmpeg?.kill("SIGKILL");
-			x11.close();
+			screen.close();
 		},
 	};
 }

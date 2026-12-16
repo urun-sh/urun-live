@@ -2,7 +2,7 @@
  * The caller's own input on the bot's shared screen, while the caller has control (a captcha, a
  * login). The call page sends `input` frames with points as fractions of the shared video frame
  * (1920x1080, letterbox included); they land on the shown source at its real resolution: CDP Input
- * events on the browser's tab, or XTest input on the call desktop (x11-input.ts).
+ * events on the browser's tab, or the desktop's own input (screen-input.ts) on the computer share.
  *   input {kind:"pointer", action:"down"|"up"|"move", x, y, button: 0 left | 1 middle | 2 right}
  *   input {kind:"wheel", x, y, dx, dy}                      dx, dy in CSS pixels, as WheelEvent's
  *   input {kind:"key", action:"down"|"up", key, code, mods} KeyboardEvent's key and code; mods
@@ -10,7 +10,8 @@
  *   input {kind:"text", text}                               typed as is (a paste, a phone keyboard)
  */
 import { SCREEN_HEIGHT, SCREEN_WIDTH } from "./screen";
-import { keysymOf, X11Input } from "./x11-input";
+import type { ScreenInput } from "./screen-input";
+import { keysymOf } from "./x11-input";
 
 export const MAX_INPUT_TEXT = 2000;
 /** Two presses this close in time and place are a double click. */
@@ -171,45 +172,41 @@ export class BrowserInputMapper {
 	}
 }
 
-/** The caller's input on the call desktop at X display `display`, through XTest. */
+/** The caller's input on the computer share's desktop. */
 export class DesktopInput {
-	#x11: X11Input;
+	#screen: ScreenInput;
 	#wheel = { x: 0, y: 0 };
 
-	private constructor(x11: X11Input) {
-		this.#x11 = x11;
+	constructor(screen: ScreenInput) {
+		this.#screen = screen;
 	}
 
-	static async connect(display: string): Promise<DesktopInput> {
-		return new DesktopInput(await X11Input.connect(display));
-	}
-
-	/** The XTest connection, for ⚡ fast mode's acts (act.ts) on the same desktop. */
-	get x11(): X11Input {
-		return this.#x11;
+	/** The desktop's input, for ⚡ fast mode's acts (act.ts) on the same desktop. */
+	get screen(): ScreenInput {
+		return this.#screen;
 	}
 
 	async apply(input: HumanInput): Promise<void> {
-		const x11 = this.#x11;
+		const screen = this.#screen;
 		switch (input.kind) {
 			case "pointer": {
-				const point = framePoint(input.x, input.y, x11.width, x11.height);
-				x11.move(point.x, point.y);
+				const point = framePoint(input.x, input.y, screen.width, screen.height);
+				screen.move(point.x, point.y);
 				// X buttons: 1 left, 2 middle, 3 right.
-				if (input.action !== "move") x11.button(input.button + 1, input.action === "down");
+				if (input.action !== "move") screen.button(input.button + 1, input.action === "down");
 				return;
 			}
 			case "wheel": {
-				const point = framePoint(input.x, input.y, x11.width, x11.height);
-				x11.move(point.x, point.y);
+				const point = framePoint(input.x, input.y, screen.width, screen.height);
+				screen.move(point.x, point.y);
 				// Small trackpad deltas add up to whole notches: buttons 4/5 scroll up/down, 6/7 left/right.
 				this.#wheel = { x: this.#wheel.x + input.dx, y: this.#wheel.y + input.dy };
 				for (const [axis, back, forward] of [["y", 4, 5], ["x", 6, 7]] as const) {
 					const notches = Math.trunc(this.#wheel[axis] / WHEEL_NOTCH_PX);
 					this.#wheel[axis] -= notches * WHEEL_NOTCH_PX;
 					for (let i = 0; i < Math.abs(notches); i++) {
-						x11.button(notches < 0 ? back : forward, true);
-						x11.button(notches < 0 ? back : forward, false);
+						screen.button(notches < 0 ? back : forward, true);
+						screen.button(notches < 0 ? back : forward, false);
 					}
 				}
 				return;
@@ -218,19 +215,19 @@ export class DesktopInput {
 				// A character with no Ctrl, Alt or Meta types as itself, whatever Shift the caller's
 				// keyboard sent: a frame for "D" can come with no Shift down (a phone, an IME).
 				if ([...input.key].length === 1 && (input.mods & 7) === 0) {
-					if (input.action === "down") await x11.type(input.key);
+					if (input.action === "down") await screen.type(input.key);
 					return;
 				}
 				const keysym = keysymOf(input.key);
-				if (keysym !== undefined) await x11.key(keysym, input.action === "down");
+				if (keysym !== undefined) await screen.key(keysym, input.action === "down");
 				return;
 			}
 			case "text":
-				await x11.type(input.text);
+				await screen.type(input.text);
 		}
 	}
 
 	close(): void {
-		this.#x11.close();
+		this.#screen.close();
 	}
 }

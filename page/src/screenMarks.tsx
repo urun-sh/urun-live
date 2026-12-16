@@ -3,8 +3,8 @@ import type { CSSProperties } from "react";
 import type { ScreenOverlay } from "./callHost";
 
 /** Fast mode's marks are in pixels of the bot's screen frame. */
-const SCREEN_W = 1920;
-const SCREEN_H = 1080;
+export const SCREEN_W = 1920;
+export const SCREEN_H = 1080;
 /** An arrow's head, in screen-frame pixels. */
 const ARROW_HEAD = 28;
 /** The agent's pointer: an arrow whose tip is the box's top-left corner. */
@@ -46,7 +46,7 @@ export function ScreenMarks({ frame, pointer, marks }: { frame: { width: number;
 
 /** One fast-mode mark, in screen-frame pixels: circle centred on (x, y), arrow to (x + w, y + h),
  *  box from its top-left, text from its baseline's start. */
-function OverlayMark({ mark }: { mark: ScreenOverlay }) {
+export function OverlayMark({ mark }: { mark: ScreenOverlay }) {
   const style = mark.color || mark.size ? { color: mark.color, fontSize: mark.size } : undefined;
   switch (mark.shape) {
     case "circle":

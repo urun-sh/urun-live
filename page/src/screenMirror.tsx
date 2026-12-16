@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import { createPortal } from "react-dom";
 
 import type { ScreenOverlay } from "./callHost";
 import { MIRROR_WINDOW } from "./desktop";
+import { usePopup } from "./popup";
 import { ScreenMarks, type ScreenPointer } from "./screenMarks";
 
 /**
  * The desktop app's mirror of the shared screen: the bot's screen with the agent's pointer and ⚡
  * marks on it, in a small window the app keeps on top of other apps while the call window is not
- * in front (app/src/mirror.ts). The screen is the bot's browser or the call's own desktop, never
- * the caller's, so its marks land on what they point at only over its picture.
+ * in front (app/src/mirror.ts). The screen is the bot's browser or the call's Xvfb desktop, not
+ * the caller's, so its marks land on what they point at only over its picture. (The caller's own
+ * screen gets its marks on the screen itself: screenOverlay.tsx.)
  *
  * The page opens the window as a same-origin popup named MIRROR_WINDOW and renders into it, so the
  * stream plays there as it does on the stage. It closes with this component; `onClose` says the
@@ -23,34 +25,7 @@ export function ScreenMirror(props: {
   marks: ScreenOverlay[];
   onClose: () => void;
 }) {
-  const [body, setBody] = useState<HTMLElement | null>(null);
-  const onClose = useRef(props.onClose);
-  onClose.current = props.onClose;
-
-  useEffect(() => {
-    const mirror = window.open("", MIRROR_WINDOW, "popup");
-    if (!mirror) return;
-    const doc = mirror.document;
-    // The page's styles, by absolute address: the popup's own is about:blank.
-    for (const style of document.querySelectorAll('link[rel="stylesheet"], style')) {
-      const copy = style.cloneNode(true) as Element;
-      if (style instanceof HTMLLinkElement) copy.setAttribute("href", style.href);
-      doc.head.append(copy);
-    }
-    doc.body.className = "oc-room oc-mirror";
-    setBody(doc.body);
-    let closing = false;
-    const closed = () => {
-      if (!closing) onClose.current();
-    };
-    mirror.addEventListener("pagehide", closed);
-    return () => {
-      closing = true;
-      mirror.removeEventListener("pagehide", closed);
-      mirror.close();
-      setBody(null);
-    };
-  }, []);
+  const body = usePopup(MIRROR_WINDOW, "oc-room oc-mirror", props.onClose);
 
   useEffect(() => {
     if (body) body.ownerDocument.title = props.title;

@@ -33,6 +33,7 @@ import {
 import type { DesktopBridge, DesktopCommand } from "./desktop";
 import { ScreenMarks } from "./screenMarks";
 import { ScreenMirror } from "./screenMirror";
+import { ScreenOverlayWindow } from "./screenOverlay";
 
 type Phase = "connecting" | "live" | "ended";
 type Line = { who: "you" | "bot"; text: string };
@@ -130,7 +131,12 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const [voices, setVoices] = useState<{ list: CallVoice[]; speaking: string } | null>(null);
   const [pendingVoice, setPendingVoice] = useState<string | null>(null);
   const [voiceMenu, setVoiceMenu] = useState(false);
-  const [screen, setScreen] = useState<{ on: boolean; title?: string; source?: "browser" | "desktop" }>({ on: false });
+  const [screen, setScreen] = useState<{
+    on: boolean;
+    title?: string;
+    source?: "browser" | "desktop";
+    own?: { width: number; height: number; overlay: boolean };
+  }>({ on: false });
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const [share, setShare] = useState({ browser: false, computer: false });
   /** Null until the bot says it has fast mode. */
@@ -205,7 +211,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
           setPointer(null);
           setOverlays([]);
         }
-        return setScreen({ on: notice.on, title: notice.title, source: notice.source });
+        return setScreen({ on: notice.on, title: notice.title, source: notice.source, own: notice.own });
       case "share":
         return setShare({ browser: notice.browser, computer: notice.computer });
       case "control":
@@ -979,7 +985,10 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         />
       ) : null}
 
-      {desktop && presenting && screenStream && !mirrorClosed ? (
+      {/* The caller's own screen takes its marks on itself, where a see-through window can show; any
+          other screen, a mirror with them. */}
+      {desktop && presenting && screen.own?.overlay && screenMarks.length > 0 ? <ScreenOverlayWindow own={screen.own} marks={screenMarks} /> : null}
+      {desktop && presenting && screenStream && !screen.own && !mirrorClosed ? (
         <ScreenMirror
           title={`${botName}'s screen`}
           stream={screenStream}
