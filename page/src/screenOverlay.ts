@@ -21,8 +21,9 @@ export const CURSOR = "M1 1v18l5-5 3.5 8 3-1.3-3.5-7.7H16z";
 /** A freehand stroke keeps at most this many points. */
 export const MAX_POINTS = 512;
 
-export type MarkShape = "circle" | "arrow" | "box" | "text" | "freehand";
-export const MARK_SHAPES: readonly MarkShape[] = ["circle", "arrow", "box", "text", "freehand"];
+/** "checklist" is ⚡'s `mark list`: no shape, only its ☐/☑ lines (`text`) in a pill whose top left is (x, y). */
+export type MarkShape = "circle" | "arrow" | "box" | "text" | "freehand" | "checklist";
+export const MARK_SHAPES: readonly MarkShape[] = ["circle", "arrow", "box", "text", "freehand", "checklist"];
 
 /** A mark on the shared screen; points are pixels of its frame. */
 export type ScreenOverlay = {
@@ -64,8 +65,9 @@ const CAPTION_ROOM = 0.08;
  * top edge when the frame has too little room under it (an arrow's behind its tail, away from where it
  * points); a text mark's from its point. The page sets the pill off the edge by a few screen pixels.
  */
-export function captionAnchor(mark: ScreenOverlay, frameHeight: number): { x: number; y: number; place: "below" | "above" | "at" } {
+export function captionAnchor(mark: ScreenOverlay, frameHeight: number): { x: number; y: number; place: "below" | "above" | "at" | "list" } {
   if (mark.shape === "text") return { x: mark.x, y: mark.y, place: "at" };
+  if (mark.shape === "checklist") return { x: mark.x, y: mark.y, place: "list" };
   if (mark.shape === "arrow") return { x: mark.x, y: mark.y, place: (mark.h ?? 0) > 0 ? "above" : "below" };
   let x: number;
   let top: number;
