@@ -134,8 +134,11 @@ class FakePeer {
   async setLocalDescription() {
     this.localDescription = { sdp: "answer" };
   }
+  /** What the page put on the peer's audio sender (the mic), in order. */
+  micSent: unknown[] = [];
   getTransceivers() {
-    return [];
+    const sender = { replaceTrack: async (track: unknown) => void this.micSent.push(track) };
+    return [{ mid: "0", direction: "recvonly", receiver: { track: { kind: "audio" } }, sender }];
   }
   async getStats() {
     return new Map();
@@ -302,20 +305,48 @@ describe("callHost session room: voice", () => {
     expect(voiceFrames(socket)).toEqual([]);
   });
 
-  it("silences the room's copy of the mic while ⚡ fast mode is on or the mic is muted", async () => {
+  it("moves the mic from the room to the host's held peer while ⚡ fast mode is on", async () => {
     const socket = openCall();
+    socket.receive({ type: "rtc.offer", sdp: "offer", iceServers: [], camera: "2" });
     socket.receive({ type: "room", ...grant, expiresAt: 1 });
     await micStream;
+    await rooms[0].attachResult;
+    rooms[0].tracks.get("audio")?.(voiceTrack);
+    expect(voiceFrames(socket)).toEqual([{ type: "voice-direct", room: "voice-1", on: true }]);
+    expect(FakePeer.all).toEqual([]);
+
     socket.receive({ type: "fast", on: true });
+    await settle();
+    // Rooms first held the peer; ⚡ answers it so the mic reaches the bot at all.
     expect(roomMicTrack.enabled).toBe(false);
+    expect(FakePeer.all).toHaveLength(1);
+    expect(socket.sent.filter((frame) => frame.type === "rtc.answer")).toEqual([{ type: "rtc.answer", sdp: "answer" }]);
+    expect(FakePeer.all[0].micSent.at(-1)).toBe(micTrack);
+
     socket.receive({ type: "fast", on: false });
     expect(roomMicTrack.enabled).toBe(true);
+    expect(FakePeer.all[0].micSent.at(-1)).toBe(null);
+  });
+
+  it("silences the room's copy of the mic while it is muted or ⚡ has it on the peer", async () => {
+    const socket = openCall();
+    socket.receive({ type: "rtc.offer", sdp: "offer", iceServers: [], camera: "2" });
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await micStream;
     call.mute(true);
     expect(roomMicTrack.enabled).toBe(false);
     socket.receive({ type: "fast", on: true });
     call.mute(false);
     expect(roomMicTrack.enabled).toBe(false);
     socket.receive({ type: "fast", on: false });
+    expect(roomMicTrack.enabled).toBe(true);
+  });
+
+  it("keeps the mic in the room under ⚡ on a host that offers no peer", async () => {
+    const socket = openCall();
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await micStream;
+    socket.receive({ type: "fast", on: true });
     expect(roomMicTrack.enabled).toBe(true);
   });
 });
