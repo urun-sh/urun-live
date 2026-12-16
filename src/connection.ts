@@ -19,6 +19,7 @@ export interface ConnectOptions {
 	config: SessionConfig;
 	/** Progress while waiting for a voice slot (`session.queued`). */
 	onQueued?: (position: number | null, depth: number | null) => void;
+	/** Abandons the dial before `session.started`: the socket closes and `connect` rejects. */
 }
 
 export class LiveConnection {
