@@ -259,7 +259,7 @@ export class Executor {
 	#fail(run: Run, step: string, why: string): void {
 		if (run.stopped) return;
 		run.stopped = true;
-		run.log?.fail(step);
+		run.log?.fail(step, why);
 		this.#o.log?.(`[fast loop] step ${step}: ${why}`);
 		this.#o.wake(`[fast loop] step "${step}" did not work: ${why}. Steps that worked: ${run.steps.join(", ") || "none"}. Answer with a new program for the rest of the task.`);
 	}

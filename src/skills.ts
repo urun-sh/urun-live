@@ -17,7 +17,8 @@
  */
 import { parseStatement, type Statement, type StepAction } from "./program";
 import { AFTER_MS, type ArmContext, escapeLiteral, type Module, type ModuleDef, type ModuleParam, type ParamType, type ParamValue } from "./module";
-import { NAME_RE, parseModuleDef, RESERVED_NAMES, type SkillStore, signature } from "./skill-store";
+import { type EscalationRequest, Escalator, LEARNING_SAY } from "./skill-escalation";
+import { NAME_RE, parseModuleDef, RESERVED_NAMES, type SkillStore, signature, skillFolder } from "./skill-store";
 
 export { escapeLiteral, signature };
 
@@ -261,6 +262,8 @@ const SAMPLE: Record<ParamType, ParamValue> = { string: "x", number: 1, boolean:
 export interface SkillLibraryOptions {
 	/** Modules that live in code (the front door's instant commands), called, ranked and armed with the stored ones; a stored skill of the same name is ignored. Throws when one is not a valid module. */
 	builtins?: ModuleDef[];
+	/** Asked to get the local agent to write a skill (see skill-escalation.ts); without it nothing escalates and `learn` says so. */
+	onEscalate?: (request: EscalationRequest) => void;
 	now?: () => number;
 	log?: (line: string) => void;
 }
@@ -272,6 +275,12 @@ export class SkillLibrary {
 	/** Modules and skills that finished a program, newest first. */
 	#recent: { name: string; atMs: number }[] = [];
 	#builtins: ModuleDef[];
+	#checked = new WeakSet<string[]>();
+	#reported = new WeakSet<string[]>();
+	#taskListeners = new Set<(task: TaskRecord) => void>();
+	#onEscalate: ((request: EscalationRequest) => void) | undefined;
+	/** Decides when the local agent is asked for a skill. */
+	readonly escalator: Escalator;
 
 	constructor(
 		readonly store: SkillStore,
@@ -284,11 +293,13 @@ export class SkillLibrary {
 		});
 		this.#now = o.now ?? Date.now;
 		this.#log = o.log ?? (() => {});
+		this.#onEscalate = o.onEscalate;
+		this.escalator = new Escalator(this.#now);
 	}
 
 	/** The statements a call runs, or why it cannot: no such skill, a bad argument, a cycle, too deep. */
 	expand(name: string, args: Record<string, ParamValue>): Expansion {
-		const skills = new Map(this.skills().map(skill => [skill.name, skill]));
+		const skills = this.#byName();
 		const statements: ExpandedStatement[] = [];
 		const used: string[] = [];
 		const error = this.#expand(skills, name, args, [], statements, used);
@@ -328,7 +339,7 @@ export class SkillLibrary {
 	check(def: ModuleDef): string | undefined {
 		const values: Record<string, ParamValue> = {};
 		for (const param of def.params) values[param.name] = param.default ?? SAMPLE[param.type];
-		const skills = new Map(this.skills().map(skill => [skill.name, skill]));
+		const skills = this.#byName();
 		skills.set(def.name, { ...def, successes: 0, failures: 0, lastUsedMs: 0 });
 		const out: ExpandedStatement[] = [];
 		const problem = this.#expand(skills, def.name, values, [], out, []);
@@ -409,7 +420,76 @@ export class SkillLibrary {
 
 	/** @internal */
 	skills(): Module[] {
-		return [...this.#builtins.map(def => ({ ...def, ...this.store.statsOf(def.name) })), ...this.store.list().filter(skill => !this.#builtins.some(def => def.name === skill.name))];
+		return [...this.#builtins.map(def => ({ ...def, ...this.store.statsOf(def.name) })), ...this.#stored().filter(skill => this.#usable(skill))];
+	}
+
+	/** Every skill by name, usable or not: a call to a broken one says what is wrong with it. */
+	#byName(): Map<string, Module> {
+		return new Map([...this.#builtins.map(def => ({ ...def, ...this.store.statsOf(def.name) })), ...this.#stored()].map(skill => [skill.name, skill]));
+	}
+
+	/** Stored skills, saved by this library or written by someone else, without the built-ins' names. */
+	#stored(): Module[] {
+		return this.store.list().filter(skill => !this.#builtins.some(def => def.name === skill.name));
+	}
+
+	/** A skill omp or a person wrote is used only once its program checks out; the reason is reported once. */
+	#usable(skill: Module): boolean {
+		if (skill.origin === "recorded" || this.#checked.has(skill.body)) return true;
+		const problem = this.check(skill);
+		if (problem === undefined) {
+			this.#checked.add(skill.body);
+			return true;
+		}
+		if (!this.#reported.has(skill.body)) {
+			this.#reported.add(skill.body);
+			this.#log(`[skills] ${skill.name} not used: ${problem}`);
+		}
+		return false;
+	}
+
+	/** What a writer of a skill folder needs to know: it is ready to call (its signature), or everything wrong with it. */
+	inspect(name: string): string {
+		const folder = this.store.problems()[skillFolder(name)];
+		if (folder) return `${skillFolder(name)}: ${folder}`;
+		const skill = this.store.get(name);
+		if (!skill) return `no skill folder ${skillFolder(name)} in ${this.store.dir}`;
+		return this.check(skill) ?? `ok: ${signature(skill)}`;
+	}
+
+	/** The saved skills' programs by name, to see later which were written or changed. */
+	snapshot(): Map<string, string> {
+		return new Map(this.#stored().map(skill => [skill.name, JSON.stringify([skill.params, skill.body])]));
+	}
+
+	/** Signatures of the skills that are new or changed since `before`. */
+	changedSince(before: Map<string, string>): string[] {
+		const now = this.snapshot();
+		return this.skills().filter(skill => now.has(skill.name) && before.get(skill.name) !== now.get(skill.name)).map(skill => signature(skill));
+	}
+
+	/** Calls `listener` whenever a program ends. */
+	onTask(listener: (task: TaskRecord) => void): () => void {
+		this.#taskListeners.add(listener);
+		return () => this.#taskListeners.delete(listener);
+	}
+
+	/** @internal A program ended: counted, told to listeners. */
+	ended(task: TaskRecord): void {
+		this.metrics.add(task);
+		for (const listener of this.#taskListeners) listener(task);
+	}
+
+	/** @internal Asks the local agent for a skill, unless one is already being written or nothing is listening. */
+	escalate(request: EscalationRequest | undefined): boolean {
+		if (!request) return false;
+		if (!this.#onEscalate) {
+			this.escalator.finish();
+			return false;
+		}
+		this.#log(`[skills] asking the local agent: ${request.kind}: ${request.task}`);
+		this.#onEscalate(request);
+		return true;
 	}
 }
 
@@ -428,6 +508,9 @@ export interface TaskRecord {
 	baselineMs?: number;
 	/** Writing the call statements. */
 	callMs?: number;
+	/** The step that stopped the program, and why. */
+	failedStep?: string;
+	why?: string;
 	/** baselineMs - callMs. */
 	savedMs?: number;
 }
@@ -446,6 +529,8 @@ export class ProgramLog {
 	/** Step name -> the skill whose body wrote it. */
 	#owners = new Map<string, string>();
 	#ended = false;
+	/** The planner asked for a skill: this program is not one to save. */
+	#escalated = false;
 
 	/** @internal Made by {@link SkillLibrary.begin}. */
 	constructor(
@@ -462,8 +547,15 @@ export class ProgramLog {
 		this.#statements.push({ src, tMs: this.now() });
 	}
 
-	/** A call's statements, remembering which skill wrote each step. */
+	/** A call's statements, remembering which skill wrote each step. `learn(task=)` asks the local agent for a skill and says so. */
 	expand(name: string, args: Record<string, ParamValue>): Expansion {
+		if (name === "learn") {
+			const task = args.task;
+			if (typeof task !== "string" || !task.trim()) return { error: 'learn needs a task: learn(task="what the caller wants")' };
+			this.#escalated = true;
+			const asked = this.lib.escalate(this.lib.escalator.cannot(task.trim(), this.#statements.map(item => item.src), this.ctx));
+			return { statements: [{ src: `answer("${escapeLiteral(asked ? LEARNING_SAY : "I can't learn that here.", '"')}")`, skill: "learn" }], used: [] };
+		}
 		const expansion = this.lib.expand(name, args);
 		if ("error" in expansion) return expansion;
 		for (const skill of expansion.used) if (!this.#used.includes(skill)) this.#used.push(skill);
@@ -476,14 +568,16 @@ export class ProgramLog {
 	}
 
 	/** A step stopped the program. The skill that wrote it counts one failure; fresh steps blame no one. */
-	fail(step: string): TaskRecord | undefined {
+	fail(step: string, why = ""): TaskRecord | undefined {
 		if (this.#ended) return undefined;
 		this.#ended = true;
 		const owner = this.#owners.get(step);
 		if (owner) this.lib.store.record(owner, false, this.now());
-		const task = this.#task(false);
-		this.lib.metrics.add(task);
-		this.lib.store.appendMetric({ ...task, failedStep: step, blamed: owner });
+		const task = { ...this.#task(false), failedStep: step, ...(why ? { why } : {}) };
+		this.lib.ended(task);
+		this.lib.store.appendMetric({ ...task, blamed: owner });
+		// The same step failing twice asks the local agent for a skill.
+		if (!this.#escalated) this.lib.escalate(this.lib.escalator.failed(step, why, this.#statements.map(item => item.src), this.ctx, owner));
 		return task;
 	}
 
@@ -496,9 +590,9 @@ export class ProgramLog {
 		const now = this.now();
 		for (const skill of this.#used) this.lib.store.record(skill, true, now);
 		const task = this.#task(true);
-		const saved = this.#save();
+		const saved = this.#escalated || this.#statements.some(item => /^\s*learn\s*\(/.test(item.src)) ? undefined : this.#save();
 		this.lib.ranLately([...this.#used, ...(saved ? [saved] : [])]);
-		this.lib.metrics.add(task);
+		this.lib.ended(task);
 		this.lib.store.appendMetric({ ...task, saved });
 		return { ...(saved ? { saved } : {}), task };
 	}
@@ -526,7 +620,7 @@ export class ProgramLog {
 		let before = this.#startMs;
 		for (const { src, tMs } of this.#statements) {
 			const call = parseSkillCall(src);
-			if (call && typeof call !== "string") calls.push({ name: call.name, args: call.args, writeMs: tMs - before });
+			if (call && typeof call !== "string" && call.name !== "learn") calls.push({ name: call.name, args: call.args, writeMs: tMs - before });
 			before = tMs;
 		}
 		return calls;

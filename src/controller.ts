@@ -50,7 +50,9 @@ import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOO
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
 import { ScreenRoom } from "./screen-room";
 import { SkillStore } from "./skill-store";
+import { type EscalationRequest, skillReadyMessage, skillRequestPrompt } from "./skill-escalation";
 import { type SkillContext, SkillLibrary, shownContext } from "./skills";
+import { callSource, type ParamValue } from "./module";
 import {
 	chunkText,
 	contextAppend,
@@ -230,6 +232,8 @@ export class LiveController {
 	#skillContext: SkillContext = {};
 	/** The skills section the planner's prompt carries now. */
 	#skillsPrompted = "";
+	/** The local agent is writing a skill: what the library held when it was asked, and whether a try already ran the task. */
+	#escalation: { before: Map<string, string>; ran: boolean } | undefined;
 	/** ⚡ fast mode's Dexter session, held while fast mode is on: plays the planner's dexter() steps. */
 	#dexter: HeldDexter | undefined;
 	/** dexter() drags the page saw released on their drop target: the page confirms them, not Sense. */
@@ -670,6 +674,14 @@ export class LiveController {
 	/** The coding agent finished: speak its final message and close the oldest open delegation. */
 	onAgentFinished(text: string): void {
 		this.#armShareIdle();
+		const escalation = this.#escalation;
+		if (escalation && this.#skills) {
+			// The local agent was writing a skill, not answering the caller: the planner continues.
+			this.#escalation = undefined;
+			this.#skills.escalator.finish();
+			this.#connection?.send(userTextItem(skillReadyMessage(this.#skills.changedSince(escalation.before), escalation.ran, text)));
+			return;
+		}
 		const id = this.#open.shift();
 		const resumed = !id && this.#resumedTurns > 0;
 		if (resumed) this.#resumedTurns -= 1;
@@ -1289,7 +1301,7 @@ export class LiveController {
 		if (problem) this.#notify(`uRun Live fast mode: the session cannot see the screen: ${problem}`, "warning");
 		this.#startScreenRoom();
 		this.#holdDexter();
-		this.#skills ??= this.#skillsDir ? new SkillLibrary(new SkillStore(this.#skillsDir, line => this.#notify(`uRun Live skills: ${line}`, "warning")), { log: line => this.#notify(line, "info") }) : undefined;
+		this.#skills ??= this.#skillsDir ? new SkillLibrary(new SkillStore(this.#skillsDir, line => this.#notify(`uRun Live skills: ${line}`, "warning")), { log: line => this.#notify(line, "info"), onEscalate: request => this.#askOmp(request) }) : undefined;
 		void this.#refreshSkillContext();
 		this.#executor ??= new Executor({
 			surface: () => this.#surface(),
@@ -1299,6 +1311,41 @@ export class LiveController {
 			log: line => this.#notify(line, "info"),
 			skills: () => this.#skills?.begin(this.#skillContext),
 		});
+	}
+
+	/** The planner cannot, or a step keeps failing: asks the local omp agent to write a skill, as a user message like a voice request. The planner hears when it finishes (onAgentFinished). */
+	#askOmp(request: EscalationRequest): void {
+		const library = this.#skills;
+		const ctx = this.#ctx;
+		if (!library || !ctx || !this.#skillsDir || this.#open.length > 0) {
+			library?.escalator.finish();
+			this.#connection?.send(userTextItem("[fast loop] the local agent is busy and cannot write a skill now. Tell the caller in one short answer(...) line."));
+			return;
+		}
+		this.#escalation = { before: library.snapshot(), ran: false };
+		this.#pi.sendUserMessage(skillRequestPrompt(request, this.#skillsDir, library.skills().map(skill => skill.name)), ctx.isIdle() ? undefined : { deliverAs: "steer" });
+	}
+
+	/** The `urun_live_skill` tool, for the local agent writing a skill: `check` a folder, or `try` the skill on the shared screen (it feeds the call to the executor and answers when the program ends). */
+	async skillTool(action: "check" | "try", name: string, args: Record<string, ParamValue> = {}): Promise<string> {
+		const library = this.#skills;
+		if (!library) return "Fast mode is off: there is no skill library to check against.";
+		const problem = library.inspect(name);
+		if (action === "check" || !problem.startsWith("ok")) return problem;
+		const executor = this.#executor;
+		if (!executor) return "Fast mode is off: the skill cannot run on the screen.";
+		const ended = Promise.withResolvers<string>();
+		const stop = library.onTask(task => ended.resolve(task.ok ? "worked: the program ended with its end state confirmed" : `did not work: step "${task.failedStep}" ${task.why ?? "failed"}`));
+		const timer = setTimeout(() => ended.resolve("timed out after 90 s: the program is still running"), 90_000);
+		executor.feed(callSource(name, args));
+		try {
+			const result = await ended.promise;
+			if (this.#escalation && result.startsWith("worked")) this.#escalation.ran = true;
+			return result;
+		} finally {
+			clearTimeout(timer);
+			stop();
+		}
 	}
 
 	/** The shared tab's URL, for ranking skills: read in the background, so a turn's skills use the screen as of the turn before. */

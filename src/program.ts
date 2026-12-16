@@ -30,6 +30,7 @@ export const PLANNER_INSTRUCTIONS = [
 	"- cancel(): first line only: stop the running program and its repeat and when watchers before this one runs.",
 	'- done(skill=None, about=None, ask=None): the task is finished. Name every task program, so it is saved for next time: done(skill="send_email", about="Send an email in Gmail"). skill is lower_snake_case; about is one line. Add ask, a yes/no question about what the caller says, to let it run without you next time: done(skill="archive_email", about="Archive the open email", ask="Is the caller asking to archive this email?"). Only for a task that needs no new values.',
 	'- A skill listed under "Saved skills" is called by its own name exactly as listed, with keyword arguments only. It runs as ordinary steps: write more steps after it, or cancel() it. When one is exactly the task, call it instead of writing the steps.',
+	'- learn(task): you cannot do this with the actions here, and no saved skill fits: asks the local agent to write a skill for `task` (what the caller wants, in a line). The caller hears "I\'ll learn how to do that." Write done() right after it and stop; you are told when the skill is ready, then call it.',
 	"",
 	"Actions (inside do=lambda: ...):",
 	"- dom.click(role, name): click the control with that accessible role and name (button, link, checkbox, option, textbox).",
