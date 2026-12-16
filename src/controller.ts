@@ -74,17 +74,20 @@ const BARGE_IN_MS = 1_000;
 /** A share the coding agent has not used for this long, while it is idle, turns off. */
 const SHARE_IDLE_MS = 60_000;
 /** An escalation waits this long for the voice agent's module. */
-const ASK_TIMEOUT_MS = 20_000;
-/** ⚡ on waits this long for Sense's first wave; then ⚡ is on regardless and arms when it does. */
+const ASK_TIMEOUT_MS = 8_000;
+/** An escalation is asked this many times (the same words replayed) before it fails. */
+const ASK_ATTEMPTS = 2;
+/** Sent before each escalation's audio: the contract in one line, nearest to the words. */
+const ASK_REMINDER = "FAST MODE: the next thing the caller says is a request for a module. Reply with ONE JSON object only (name, when, code). Never delegate, never speak.";
+/** ⚡ on waits this long for Sense's first wave (the hub may queue its dial); then ⚡ is on regardless and arms when Sense answers. */
 const SENSE_LIVE_MS = 30_000;
-/** What a delegation made during an escalation is answered with: the contract again, once. */
-const ASK_NUDGE = `Do not delegate and do not speak. Reply now with ONE JSON object only, for what I just asked: {"name":"snake_case","when":"yes/no question","code":"async JavaScript body"}.`;
 
 /** An escalation in flight: the voice agent's reply so far. */
 interface Asking {
 	text: string;
 	startedAt: number;
-	nudged: boolean;
+	audio: Uint8Array[];
+	attempt: number;
 	timer: ReturnType<typeof setTimeout>;
 }
 
@@ -713,7 +716,7 @@ export class LiveController {
 			case "session.delegation.created":
 				// Fast mode never hands a request to the coding agent: a delegation is the voice agent failing to write a module.
 				if (this.#fast) {
-					this.#onAskDelegation(event.id);
+					this.#onAskDelegation();
 					break;
 				}
 				this.#open.push(event.id);
@@ -1261,16 +1264,19 @@ export class LiveController {
 	}
 
 	/** The caller's task no armed module covers: the voice agent hears it (voice in) and answers with a module (text out). */
-	#ask(audio: Uint8Array[]): void {
+	#ask(audio: Uint8Array[], attempt = 1): void {
 		if (!this.#fast || this.#asking || !this.#connection?.open) return;
 		const asking: Asking = {
 			text: "",
 			startedAt: Date.now(),
-			nudged: false,
+			audio,
+			attempt,
 			timer: setTimeout(() => this.#guard(() => this.#askFailed(asking, `the voice agent wrote no module within ${ASK_TIMEOUT_MS / 1000} s`)), ASK_TIMEOUT_MS),
 		};
 		this.#asking = asking;
-		this.#notify("[fast] escalate: asking the voice agent for a module", "info");
+		this.#notify(attempt === 1 ? "[fast] escalate: asking the voice agent for a module" : `[fast] escalate: asking the voice agent again (attempt ${attempt})`, "info");
+		// The contract again, last before the words it applies to.
+		this.#connection.send(contextAppend("instructions", ASK_REMINDER, null));
 		for (const pcm of audio) this.#connection.send(inputAudioAppend(pcm));
 	}
 
@@ -1282,14 +1288,10 @@ export class LiveController {
 		if (firstJsonObject(asking.text)) this.#finishAsk(asking);
 	}
 
-	/** The voice agent delegated instead of writing: it is told once to write the module; the delegation is never run. */
-	#onAskDelegation(id: string): void {
+	/** The voice agent delegated instead of writing a module: this hearing failed at once (the delegation is never run) and the words are replayed. */
+	#onAskDelegation(): void {
 		const asking = this.#asking;
-		if (!asking || asking.nudged) return;
-		asking.nudged = true;
-		this.#notify("[fast] the voice agent delegated; asking it again for the module", "warning");
-		this.#connection?.send(contextAppend("thinking", ASK_NUDGE, id));
-		this.#connection?.send(userTextItem(ASK_NUDGE));
+		if (asking) this.#askFailed(asking, "the voice agent delegated");
 	}
 
 	#finishAsk(asking: Asking): void {
@@ -1315,6 +1317,8 @@ export class LiveController {
 		if (this.#asking !== asking) return;
 		this.#endAsk();
 		this.#notify(`[fast] escalation failed: ${reason}${asking.text.trim() ? `; the voice agent said: ${asking.text.trim().slice(0, 200)}` : ""}`, "warning");
+		// The voice agent's first turn on a request often delegates anyway; a second hearing of the same words usually writes the module.
+		if (asking.attempt < ASK_ATTEMPTS) this.#ask(asking.audio, asking.attempt + 1);
 	}
 
 	/** The escalation is over: the live mic stops going to the voice agent. */

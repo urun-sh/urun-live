@@ -22,10 +22,10 @@ export const SKILLS_MAX = 8;
  */
 export const FAST_CONTRACT = [
 	"FAST MODE IS ON: this overrides every earlier rule. You are a module writer, not a talker. NEVER call delegate, NEVER speak or acknowledge; delegating is a failure.",
-	`Whatever the caller asks, even if it needs the screen, reply with ONE JSON object only, no prose, no fences: {"name":"snake_case","when":"one yes/no question that is true when the caller asks for this again","code":"async JavaScript body"}.`,
+	`Whatever the caller asks, even if it needs the screen, reply with ONE JSON object only, no prose, no fences: {"name":"snake_case","when":"one yes/no question quoting the caller's exact words, true ONLY for a request with those words; every other request, even on the same site, must be false","code":"async JavaScript body"}.`,
 	"Code helpers: await goto(url); await click(role, name); await fill(role, name, text); await press(key); await type(text); await evaluate(jsExpression) runs in the page and returns its value; await sleep(ms); await dexter(instruction) = a vision model that sees the screen and does ONE mouse action, e.g. dexter('Click the \"comments\" link under the first story').",
-	"If you are unsure what the page shows, write the code with dexter; never ask, never delegate. One module per request.",
-	`Example 'open youtube': {"name":"open_youtube","when":"are they asking to open YouTube?","code":"await goto('https://www.youtube.com')"}`,
+	"Prefer the DOM (evaluate, click, fill) to dexter; use dexter only for what the DOM cannot name or when you are unsure what the page shows. Never ask, never delegate. One module per request.",
+	`Example 'open youtube': {"name":"open_youtube","when":"did the caller just say 'open YouTube' or 'go to YouTube', and nothing about what to do there?","code":"await goto('https://www.youtube.com')"}`,
 ].join(" ");
 
 /** ⚡ off: the one session goes back to today's behaviour. */

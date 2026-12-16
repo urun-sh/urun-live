@@ -317,13 +317,11 @@ describe("fast mode", () => {
 		call.page().onAudio(new Uint8Array(960));
 		expect(call.heard()).toBe(11);
 
-		// A delegation is the voice agent failing: it is told once to write the module, and the coding agent never gets the request.
+		// A delegation is the voice agent failing: that hearing ends, the same words are heard once more, and the coding agent never gets the request.
 		call.event({ type: "session.delegation.created", delegation: { id: "d1", target: "agent" } });
-		call.event({ type: "session.delegation.created", delegation: { id: "d2", target: "agent" } });
-		const nudges = call.appends("thinking");
-		expect(nudges).toHaveLength(1);
-		expect(nudges[0]?.delegation_id).toBe("d1");
-		expect(call.current().sent.filter(frame => frame.type === "conversation.item.create")).toHaveLength(1);
+		await until(() => call.heard() === 21, "the utterance replayed once more");
+		expect(call.notices.some(n => n.includes("asking the voice agent again (attempt 2)"))).toBe(true);
+		expect(call.appends("thinking")).toHaveLength(0);
 
 		call.event({ type: "session.output_transcript.delta", delta: "Sure. " });
 		call.event({ type: "session.output_transcript.delta", delta: WRITTEN.slice(6) });
@@ -333,7 +331,7 @@ describe("fast mode", () => {
 		expect(call.notices.some(n => n.includes("module press_enter written in"))).toBe(true);
 		expect(call.toPage.some(e => e.type === "transcript" && e.who === "bot")).toBe(false);
 		call.page().onAudio(new Uint8Array(960));
-		expect(call.heard()).toBe(11);
+		expect(call.heard()).toBe(21);
 
 		// The written module is armed now: its condition fires it with no voice agent in between.
 		(senses[0] as FakeSense).wave(800, { user_speaking: 0.1 });

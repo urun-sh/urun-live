@@ -38,7 +38,7 @@ export function questionKey(name: string): string {
 
 /** The question Sense answers for a module's condition. */
 export function questionText(module: Module): string {
-	return `Right now, in the words the user is saying: ${module.when.replace(/\s+/g, " ").trim()} While the user is silent, answer false.`;
+	return `Right now, in the words the user is saying: ${module.when.replace(/\s+/g, " ").trim()} Answer true only for exactly this request, false for any other request and while the user is silent.`;
 }
 
 /** The first balanced `{...}` object in `text` (the voice agent may put a line of words before it), or undefined. */

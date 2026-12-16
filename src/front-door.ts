@@ -16,8 +16,10 @@ export const SENSE_MODEL = "sense-latest:bf16";
 
 /** Above this P(true) a condition holds. */
 export const FIRE_P = 0.5;
-/** A condition fires once it holds on this many consecutive waves. */
+/** A condition fires once it holds on this many waves in a row (about 160 ms). */
 export const FIRE_WAVES = 2;
+/** A fired condition re-arms only once its answer falls below this: Sense's answer hovers around FIRE_P for seconds after a request. */
+export const RELEASE_P = 0.3;
 /** The caller counts as done after this many consecutive waves of silence (about 480 ms). */
 export const QUIET_WAVES = 6;
 /** Mic audio kept for the escalation's replay: 30 s. */
@@ -179,23 +181,33 @@ export class FrontDoor {
 			const key = questionKey(module.name);
 			// A wave asked before the questions last changed has no answer for a module added since.
 			if (!this.#asked.has(key) || !wave.has(key)) continue;
-			if (wave.result(key).p <= FIRE_P) {
+			const p = wave.result(key).p;
+			if (module.origin === "escalation") {
+				// Level, not edge: any wave of the utterance that holds it marks the utterance as a task.
+				if (p > FIRE_P && this.#utterance) this.#utterance.task = true;
+				continue;
+			}
+			if (p < RELEASE_P) {
 				this.#up.delete(key);
 				this.#hits.delete(key);
 				continue;
 			}
-			if (this.#up.has(key)) continue;
+			if (p <= FIRE_P || this.#up.has(key)) {
+				this.#hits.delete(key);
+				continue;
+			}
+			// Sense keeps answering true for seconds after a request: a condition that rises with nobody speaking is the last request's, not a new one.
+			if (!this.#utterance) {
+				this.#up.add(key);
+				continue;
+			}
 			// A condition must hold on FIRE_WAVES waves in a row: a first word alone can look like another request.
 			const hits = (this.#hits.get(key) ?? 0) + 1;
 			this.#hits.set(key, hits);
 			if (hits < FIRE_WAVES) continue;
 			this.#hits.delete(key);
 			this.#up.add(key);
-			if (module.origin === "escalation") {
-				if (this.#utterance) this.#utterance.task = true;
-				continue;
-			}
-			if (this.#utterance) this.#utterance.covered = true;
+			this.#utterance.covered = true;
 			this.#o.log?.(`[front door] ${module.name} at ${wave.tMs} ms`);
 			this.#o.fire(module);
 		}
