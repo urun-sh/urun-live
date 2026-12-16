@@ -571,17 +571,18 @@ export function startCall(options: CallHostOptions): HostCall {
   }
 
   /** The mic goes on the peer's audio sender, whichever of the two is ready second, unless it runs
-   *  through the session room (with ⚡ on it never does). */
+   *  through the session room (with ⚡ on it never does: ⚡ answers the peer for it). */
   function attachMic() {
     const track = voiceDirect && !fastOn ? null : stream?.getAudioTracks()[0];
     const audio = peer?.getTransceivers().find((t) => t.receiver.track.kind === "audio");
     if (track !== undefined && audio) void audio.sender.replaceTrack(track).catch(() => undefined);
   }
 
-  /** The room's copy of the mic, made once the mic is up, and on only while ⚡ is off and the mic is not muted. */
+  /** The room's copy of the mic, made once the mic is up, and on unless the mic is muted or ⚡ moved
+   *  the mic to the peer (a host that offers no peer keeps it in the room, the only way to the bot). */
   function roomMicTrack(): MediaStreamTrack | null {
     roomMic ??= stream?.getAudioTracks()[0]?.clone() ?? null;
-    if (roomMic) roomMic.enabled = !fastOn && !micMuted;
+    if (roomMic) roomMic.enabled = !(fastOn && offered) && !micMuted;
     return roomMic;
   }
 
@@ -791,6 +792,7 @@ export function startCall(options: CallHostOptions): HostCall {
         // Held for the fallback; answered at once when the page already needs it.
         offered = true;
         heldOffer = { sdp: frame.sdp, iceServers: iceServersOf(frame.iceServers) };
+        roomMicTrack();
         return answerHeldOffer();
       case "rtc.candidate":
         if (peer && frame.candidate && typeof frame.candidate === "object") {
@@ -930,6 +932,9 @@ export function startCall(options: CallHostOptions): HostCall {
       case "fast":
         if (typeof frame.on !== "boolean") return;
         fastOn = frame.on;
+        // Rooms first never answers the peer on its own: with ⚡ on the mic rides it to the bot (for
+        // the session and Sense's front door), so answer it now or the mic reaches no one.
+        if (fastOn) usePeer("fast");
         attachMic();
         roomMicTrack();
         return onNotice({ type: "fast", on: frame.on });
