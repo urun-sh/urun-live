@@ -16,6 +16,8 @@ export const SENSE_MODEL = "sense-latest:bf16";
 
 /** Above this P(true) a condition holds. */
 export const FIRE_P = 0.5;
+/** A condition fires once it holds on this many consecutive waves. */
+export const FIRE_WAVES = 2;
 /** The caller counts as done after this many consecutive waves of silence (about 480 ms). */
 export const QUIET_WAVES = 6;
 /** Mic audio kept for the escalation's replay: 30 s. */
@@ -85,6 +87,8 @@ export class FrontDoor {
 	#asked = new Set<string>();
 	/** Modules whose condition held on the last wave: they fire again only after a wave when it did not. */
 	#up = new Set<string>();
+	/** Consecutive waves each condition has held, until it fires. */
+	#hits = new Map<string, number>();
 	/** The utterance in progress: where it began, whether the escalation's condition held in it, whether a module covered it. */
 	#utterance: { startMs: number; task: boolean; covered: boolean } | undefined;
 	#quiet = 0;
@@ -129,6 +133,12 @@ export class FrontDoor {
 		this.#wake?.();
 	}
 
+	/** A module written for the utterance in progress runs at once: its condition holding on the same speech must not run it again. */
+	suppress(module: Module): void {
+		this.#up.add(questionKey(module.name));
+		if (this.#utterance) this.#utterance.covered = true;
+	}
+
 	close(): Promise<void> {
 		this.#closed = true;
 		this.#wake?.();
@@ -171,9 +181,15 @@ export class FrontDoor {
 			if (!this.#asked.has(key) || !wave.has(key)) continue;
 			if (wave.result(key).p <= FIRE_P) {
 				this.#up.delete(key);
+				this.#hits.delete(key);
 				continue;
 			}
 			if (this.#up.has(key)) continue;
+			// A condition must hold on FIRE_WAVES waves in a row: a first word alone can look like another request.
+			const hits = (this.#hits.get(key) ?? 0) + 1;
+			this.#hits.set(key, hits);
+			if (hits < FIRE_WAVES) continue;
+			this.#hits.delete(key);
 			this.#up.add(key);
 			if (module.origin === "escalation") {
 				if (this.#utterance) this.#utterance.task = true;

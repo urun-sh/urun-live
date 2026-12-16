@@ -37,8 +37,8 @@ class StubSense implements SenseLane {
 	async close(): Promise<void> {}
 
 	/** One wave at `tMs` of media time, then a turn of the event loop for the front door to read it. */
-	async wave(tMs: number, answers: Answers): Promise<void> {
-		this.#waves.push({ tMs, has: () => true, result: id => ({ p: answers[id] ?? 0 }) });
+	async wave(tMs: number, answers: Answers, times = 2): Promise<void> {
+		for (let i = 0; i < times; i++) this.#waves.push({ tMs, has: () => true, result: id => ({ p: answers[id] ?? 0 }) });
 		this.#wake?.();
 		await Bun.sleep(0);
 	}
@@ -87,6 +87,16 @@ describe("Sense's front door", () => {
 		play(0, 400);
 		await Bun.sleep(0);
 		expect(sense.audio).toHaveLength(10);
+	});
+
+	it("needs a condition to hold on FIRE_WAVES waves in a row: one wave above FIRE_P does not fire", async () => {
+		const { sense, fired } = setup();
+		await sense.wave(0, { [SPEAKING]: 0.9, [SCROLL]: 0.9 }, 1);
+		await sense.wave(80, { [SPEAKING]: 0.9 }, 1);
+		await sense.wave(160, { [SPEAKING]: 0.9, [SCROLL]: 0.9 }, 1);
+		expect(fired).toHaveLength(0);
+		await sense.wave(240, { [SPEAKING]: 0.9, [SCROLL]: 0.9 }, 1);
+		expect(fired.map(module => module.name)).toEqual(["scroll_down"]);
 	});
 
 	it("fires a module once on its rising edge, and again only after its condition dropped", async () => {

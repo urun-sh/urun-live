@@ -103,7 +103,7 @@ beforeAll(() => {
 				fake.questionSets.push(questions.map(question => question.name));
 			},
 			wave(tMs: number, answers: Record<string, number>) {
-				waves.push({ tMs, has: () => true, result: id => ({ p: answers[id] ?? 0 }) });
+				for (let i = 0; i < 2; i++) waves.push({ tMs, has: () => true, result: id => ({ p: answers[id] ?? 0 }) });
 				wake?.();
 			},
 			onEvent: () => ({ cancel() {} }),
@@ -323,6 +323,7 @@ describe("fast mode", () => {
 		const nudges = call.appends("thinking");
 		expect(nudges).toHaveLength(1);
 		expect(nudges[0]?.delegation_id).toBe("d1");
+		expect(call.current().sent.filter(frame => frame.type === "conversation.item.create")).toHaveLength(1);
 
 		call.event({ type: "session.output_transcript.delta", delta: "Sure. " });
 		call.event({ type: "session.output_transcript.delta", delta: WRITTEN.slice(6) });
@@ -335,6 +336,7 @@ describe("fast mode", () => {
 		expect(call.heard()).toBe(11);
 
 		// The written module is armed now: its condition fires it with no voice agent in between.
+		(senses[0] as FakeSense).wave(800, { user_speaking: 0.1 });
 		(senses[0] as FakeSense).wave(900, { user_speaking: 0.9, m_press_enter: 0.9 });
 		await until(() => acts.length === 2, "the armed written module ran");
 		expect(call.sessions).toHaveLength(1);

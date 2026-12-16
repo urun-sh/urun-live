@@ -78,7 +78,7 @@ const ASK_TIMEOUT_MS = 20_000;
 /** ⚡ on waits this long for Sense's first wave; then ⚡ is on regardless and arms when it does. */
 const SENSE_LIVE_MS = 30_000;
 /** What a delegation made during an escalation is answered with: the contract again, once. */
-const ASK_NUDGE = "Do not delegate. Reply now with the module JSON only, as the fast-mode contract says.";
+const ASK_NUDGE = `Do not delegate and do not speak. Reply now with ONE JSON object only, for what I just asked: {"name":"snake_case","when":"yes/no question","code":"async JavaScript body"}.`;
 
 /** An escalation in flight: the voice agent's reply so far. */
 interface Asking {
@@ -215,6 +215,8 @@ export class LiveController {
 	#screenRoom: ScreenRoom | undefined;
 	/** Fired modules run one at a time, in the order fired. */
 	#runQueue: Promise<void> = Promise.resolve();
+	/** Modules waiting or running: a module is queued once at a time. */
+	#queued = new Set<string>();
 	/** Stops the running act: the caller took the screen, or fast mode or the call ended. */
 	#acting: AbortController | undefined;
 	/** Stops the running module's code. */
@@ -1287,6 +1289,7 @@ export class LiveController {
 		asking.nudged = true;
 		this.#notify("[fast] the voice agent delegated; asking it again for the module", "warning");
 		this.#connection?.send(contextAppend("thinking", ASK_NUDGE, id));
+		this.#connection?.send(userTextItem(ASK_NUDGE));
 	}
 
 	#finishAsk(asking: Asking): void {
@@ -1304,13 +1307,14 @@ export class LiveController {
 			return;
 		}
 		this.#notify(`[fast] module ${module.name} written in ${Date.now() - asking.startedAt} ms; when: ${module.when}`, "info");
+		this.#frontDoor?.suppress(module);
 		this.#fire(module);
 	}
 
 	#askFailed(asking: Asking, reason: string): void {
 		if (this.#asking !== asking) return;
 		this.#endAsk();
-		this.#notify(`[fast] escalation failed: ${reason}`, "warning");
+		this.#notify(`[fast] escalation failed: ${reason}${asking.text.trim() ? `; the voice agent said: ${asking.text.trim().slice(0, 200)}` : ""}`, "warning");
 	}
 
 	/** The escalation is over: the live mic stops going to the voice agent. */
@@ -1321,9 +1325,13 @@ export class LiveController {
 
 	/** Runs a fired module's code on the shown screen, one module at a time. */
 	#fire(module: Module): void {
-		if (!this.#fast || module.origin === "escalation") return;
+		if (!this.#fast || module.origin === "escalation" || this.#queued.has(module.name)) return;
+		this.#queued.add(module.name);
 		this.#runQueue = this.#runQueue.then(async () => {
-			if (!this.#fast) return;
+			if (!this.#fast) {
+				this.#queued.delete(module.name);
+				return;
+			}
 			const control = new AbortController();
 			this.#moduleRun = control;
 			const started = Date.now();
@@ -1335,6 +1343,7 @@ export class LiveController {
 				this.#notify(`[fast] ${module.name} failed after ${Date.now() - started} ms: ${error instanceof Error ? error.message : String(error)}`, "warning");
 			} finally {
 				if (this.#moduleRun === control) this.#moduleRun = undefined;
+				this.#queued.delete(module.name);
 			}
 		});
 	}
