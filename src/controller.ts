@@ -228,6 +228,8 @@ export class LiveController {
 	#skills: SkillLibrary | undefined;
 	#skillsDir: string | undefined;
 	#skillContext: SkillContext = {};
+	/** The skills section the planner's prompt carries now. */
+	#skillsPrompted = "";
 	/** ⚡ fast mode's Dexter session, held while fast mode is on: plays the planner's dexter() steps. */
 	#dexter: HeldDexter | undefined;
 	/** dexter() drags the page saw released on their drop target: the page confirms them, not Sense. */
@@ -1233,6 +1235,7 @@ export class LiveController {
 			this.#connection?.send(fastUpdate(false, liveInstructions(Boolean(this.#bridge))));
 			return true;
 		}
+		this.#skillsPrompted = "";
 		const sense = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
 		// Each turn the front door hands the planner opens with the wall clock, for "set it to the current time".
 		let lastAudio = 0;
@@ -1241,8 +1244,12 @@ export class LiveController {
 			planner: pcm => {
 				if (Date.now() - lastAudio > PLANNER_TURN_GAP_MS) {
 					this.#connection?.send(userTextItem(timeNow(new Date())));
-					const skills = this.#skills?.promptSection(this.#skillContext);
-					if (skills) this.#connection?.send(userTextItem(skills));
+					const skills = this.#skills?.promptSection(this.#skillContext) ?? "";
+					// In the prompt, not a user message: measured on the voice agent, a skill list sent as a message is not called (0 of 6), one in the instructions is (4 of 4).
+					if (skills !== this.#skillsPrompted) {
+						this.#skillsPrompted = skills;
+						this.#connection?.send(fastUpdate(true, skills ? `${PLANNER_INSTRUCTIONS}\n\n${skills}` : PLANNER_INSTRUCTIONS));
+					}
 					void this.#refreshSkillContext();
 				}
 				lastAudio = Date.now();

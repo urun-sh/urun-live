@@ -157,6 +157,14 @@ describe("recording", () => {
 		expect(lib.store.list()[0].successes).toBe(2);
 	});
 
+	it("keeps a value that is part of another whole in a step's question, so two runs are one skill", () => {
+		const lib = library();
+		run(lib, EMAIL("alex@example.com", "Lunch at noon", "Lunch at noon.")).finish();
+		expect(lib.store.get(lib.store.list()[0].name)?.body[3]).toBe(`step("body", until="Does the message body say '{{message_body}}'?", do=lambda: dom.fill("textbox", "Message Body", "{{message_body}}"))`);
+		expect(run(lib, EMAIL("cy@example.com", "Running late", "I am late.")).finish()?.saved).toBeUndefined();
+		expect(lib.store.list()).toHaveLength(1);
+	});
+
 	it("does not save what was not confirmed, only labels the screen, or only calls a skill", () => {
 		const lib = library();
 		const stopped = run(lib, EMAIL("a@b.c", "x", "y").slice(0, 2));
@@ -248,7 +256,7 @@ describe("expansion", () => {
 });
 
 describe("ranking and the prompt", () => {
-	it("offers the top skills for the screen and the words, as names and signatures only", () => {
+	it("offers the top skills for the screen and the words, as signatures with their one line", () => {
 		const lib = library();
 		const mail = (name: string, description: string, app?: string): ModuleDef => ({
 			name,
@@ -271,7 +279,7 @@ describe("ranking and the prompt", () => {
 		expect(lib.rank({ app: "airline.example" }).map(skill => skill.name)).toEqual(["book_flight", "find_file"]);
 		expect(lib.rank({}).map(skill => skill.name)).toEqual(["find_file"]);
 		expect(lib.promptSection(ctx)).toBe(
-			["Saved skills for this screen. Call one as a top-level statement with keyword arguments instead of writing its steps; it runs as ordinary steps, so you can write more steps after it or cancel() it. Use one only when it is exactly the task:", "- send_email(to: str)", "- find_file(to: str)"].join("\n"),
+			["Saved skills for this screen. When one does what the caller asked, your whole program is its call and done(), with no steps written out: it runs as ordinary steps, so you may add steps after it or cancel() it. Write the steps yourself only when none of them does the task:", "- send_email(to: str) — Send an email", "- find_file(to: str) — Find a file by name"].join("\n"),
 		);
 		expect(lib.promptSection({ app: "nowhere.example" })).toContain("find_file");
 		expect(new SkillLibrary(new SkillStore(path.join(dir, "empty"))).promptSection(ctx)).toBe("");

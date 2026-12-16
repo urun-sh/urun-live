@@ -11,7 +11,7 @@
  * steps is saved as a new skill whose body calls the old one, which is how skills grow. Nested calls are
  * depth-limited and cycle-checked.
  *
- * The planner is shown only names and signatures ({@link SkillLibrary.promptSection}), the top few for
+ * The planner is shown signatures with their one line ({@link SkillLibrary.promptSection}), the top few for
  * the screen it is on and the words the caller used; Sense picks by description (candidates).
  * {@link SkillMetrics} counts the tasks a skill served and the authoring time they saved.
  */
@@ -387,13 +387,13 @@ export class SkillLibrary {
 		this.#recent = [...names.map(name => ({ name, atMs })), ...this.#recent].slice(0, 16);
 	}
 
-	/** What the planner is told of the skills it can call; empty when there are none. Names and signatures only. */
+	/** What the planner is told of the skills it can call; empty when there are none. Signatures with their one line. */
 	promptSection(ctx: SkillContext, k = PROMPT_SKILLS): string {
 		const skills = this.rank(ctx, k);
 		if (skills.length === 0) return "";
 		return [
-			"Saved skills for this screen. Call one as a top-level statement with keyword arguments instead of writing its steps; it runs as ordinary steps, so you can write more steps after it or cancel() it. Use one only when it is exactly the task:",
-			...skills.map(skill => `- ${signature(skill)}`),
+			"Saved skills for this screen. When one does what the caller asked, your whole program is its call and done(), with no steps written out: it runs as ordinary steps, so you may add steps after it or cancel() it. Write the steps yourself only when none of them does the task:",
+			...skills.map(skill => `- ${signature(skill)}${skill.description ? ` — ${skill.description}` : ""}`),
 		].join("\n");
 	}
 
@@ -704,14 +704,23 @@ function templatize(lines: ParsedLine[]): { body: string[]; params: ModuleParam[
 					src = src.replaceAll(exact, `${quote}{{${param.name}}}${quote}`);
 					candidates.get(`string:${value}`)!.uses += 1;
 				}
-				if (until && value.length >= 3) {
-					const asked = `${quote}${escapeLiteral(until, quote)}${quote}`;
-					const at = src.indexOf(asked);
-					if (at >= 0 && asked.includes(escapeLiteral(value, quote))) {
-						src = src.slice(0, at) + asked.replaceAll(escapeLiteral(value, quote), `{{${param.name}}}`) + src.slice(at + asked.length);
-						candidates.get(`string:${value}`)!.uses += 1;
-					}
-				}
+			}
+		}
+		if (until) {
+			// One pass over the question with the longest values first, so a value that is part of another ("Lunch at noon" in "Lunch at noon.") does not split it.
+			for (const quote of ['"', "'"]) {
+				const asked = `${quote}${escapeLiteral(until, quote)}${quote}`;
+				const at = src.indexOf(asked);
+				const inside = new Map<string, Candidate>();
+				for (const candidate of candidates.values()) if (typeof candidate.value === "string" && candidate.value.length >= 3) inside.set(escapeLiteral(candidate.value, quote), candidate);
+				if (at < 0 || inside.size === 0) continue;
+				const pattern = new RegExp([...inside.keys()].sort((a, b) => b.length - a.length).map(key => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+				const templated = asked.replace(pattern, hit => {
+					const candidate = inside.get(hit)!;
+					candidate.uses += 1;
+					return `{{${candidate.param.name}}}`;
+				});
+				src = src.slice(0, at) + templated + src.slice(at + asked.length);
 			}
 		}
 		return src;
