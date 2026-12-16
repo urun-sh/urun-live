@@ -26,6 +26,7 @@
  */
 
 import { ProgramStream, parseStatement, type Statement, type Step, type StepAction } from "./program";
+import type { ProgramLog } from "./skills";
 
 /** The voice session's model while fast mode is on: the planner. */
 export const PLANNER_MODEL = "s2s-fastmode";
@@ -52,6 +53,8 @@ export interface ExecutorOptions {
 	wake(text: string): void;
 	onDone(): void;
 	log?(line: string): void;
+	/** Saved skills (skills.ts): the log of one program, which expands its skill calls and saves it once it is done. Absent: calls fail and nothing is saved. */
+	skills?(): ProgramLog | undefined;
 }
 
 /** One program's run: its Sense answers still out, and whether it stopped. */
@@ -63,6 +66,8 @@ interface Run {
 	stopped: boolean;
 	/** Reached done(); its `when` watchers keep watching. */
 	finished: boolean;
+	/** The program's record for the skill library. */
+	log: ProgramLog | undefined;
 }
 
 /** Runs the planner's programs as they stream: statements in order, each acting the moment it parses. */
@@ -84,10 +89,11 @@ export class Executor {
 			if (event.kind === "start") {
 				// A new program runs after the ones before it: the caller's next clause.
 				this.#runs = this.#runs.filter(run => !run.stopped);
-				this.#runs.push({ confirms: [], steps: [], lastUntil: undefined, stopped: false, finished: false });
+				this.#runs.push({ confirms: [], steps: [], lastUntil: undefined, stopped: false, finished: false, log: this.#o.skills?.() });
 			} else if (event.kind === "statement") {
 				const run = this.#runs.at(-1);
 				if (!run) continue;
+				run.log?.statement(event.src);
 				const statement = parseStatement(event.src);
 				// cancel() takes effect as it parses, not behind the statements it stops.
 				if (typeof statement !== "string" && statement.kind === "cancel") {
@@ -113,6 +119,8 @@ export class Executor {
 		switch (statement.kind) {
 			case "done":
 				return this.#done(run);
+			case "call":
+				return this.#call(run, statement.name, statement.args);
 			case "act": {
 				const error = await this.#act(statement.actions);
 				if (error) this.#fail(run, statement.actions[0].kind, error);
@@ -125,6 +133,17 @@ export class Executor {
 				return this.#repeat(run, statement.step, statement.everyMs);
 			case "step":
 				return this.#step(run, statement.step);
+		}
+	}
+
+	/** A skill call runs the skill's statements inline, as ordinary blocks of this program: a later program appends behind them and cancel() stops what is left. */
+	async #call(run: Run, name: string, args: Record<string, string | number | boolean>): Promise<void> {
+		if (!run.log) return this.#fail(run, name, "there are no saved skills");
+		const expansion = run.log.expand(name, args);
+		if ("error" in expansion) return this.#fail(run, name, expansion.error);
+		for (const { src } of expansion.statements) {
+			if (run.stopped) return;
+			await this.#do(run, parseStatement(src));
 		}
 	}
 
@@ -233,12 +252,14 @@ export class Executor {
 		if (run.lastUntil !== undefined && !(await this.#o.sense(run.lastUntil).catch(() => false))) return this.#fail(run, "done", `the screen does not show: ${run.lastUntil}`);
 		if (run.stopped) return;
 		run.finished = true;
+		run.log?.finish();
 		this.#o.onDone();
 	}
 
 	#fail(run: Run, step: string, why: string): void {
 		if (run.stopped) return;
 		run.stopped = true;
+		run.log?.fail(step);
 		this.#o.log?.(`[fast loop] step ${step}: ${why}`);
 		this.#o.wake(`[fast loop] step "${step}" did not work: ${why}. Steps that worked: ${run.steps.join(", ") || "none"}. Answer with a new program for the rest of the task.`);
 	}

@@ -25,6 +25,7 @@ import {
 import { CLIP_FRAMES, DEFAULT_AVATAR_LOOK } from "./avatar";
 import { LiveController, lastAssistantText, messageText } from "./controller";
 import { parseEditOp } from "./create/workspace";
+import { homeSkillsDir } from "./skill-store";
 import { composeLtxPrompt } from "./ltxDirector";
 import { wireHome } from "./home/index";
 import { type PageHost, servePage } from "./page-host";
@@ -72,6 +73,7 @@ export default function urunLive(pi: ExtensionAPI): void {
 	const controller = new LiveController(pi);
 	const agentDir = hostAgentDir(pi);
 	const home = wireHome(pi, { hostAgentDir: agentDir, callLabel: () => (controller.active ? "uRun Live call" : null) });
+	controller.setSkillsDir(homeSkillsDir(agentDir));
 	try {
 		const look = readKeyFile(keyFilePath(agentDir)).avatarLook;
 		if (look) controller.setAvatarLook(look);
