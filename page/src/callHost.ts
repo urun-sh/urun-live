@@ -276,8 +276,9 @@ export function startCall(options: CallHostOptions): HostCall {
   let ended = false;
   let opened = false;
   let stream: MediaStream | null = null;
-  /** The mic's copy for the session room: silent while ⚡ fast mode is on (the bot's Sense front door
-   *  hears the mic over the peer then, and the planner only what Sense routes to it) or the mic is muted. */
+  /** The mic's copy for the session room: out of the room while ⚡ fast mode is on (the bot's Sense
+   *  front door hears the mic over the peer then, and the hub takes the bot's audio only while no
+   *  browser publishes), silent while the mic is muted. */
   let roomMic: MediaStreamTrack | null = null;
   let micMuted = false;
   /** ⚡ fast mode is on (the bot's `fast` frames). */
@@ -468,7 +469,7 @@ export function startCall(options: CallHostOptions): HostCall {
       onAudioBlocked: () => onNotice({ type: "audio-blocked" }),
     });
     sessionRoom = room;
-    room.setMic(roomMicTrack());
+    syncRoomMic();
     awaitDirect("voice", DIRECT_JOIN_MS);
     if (screenOn && !screenDirect) awaitDirect("screen", DIRECT_JOIN_MS);
     watchLevels();
@@ -578,12 +579,20 @@ export function startCall(options: CallHostOptions): HostCall {
     if (track !== undefined && audio) void audio.sender.replaceTrack(track).catch(() => undefined);
   }
 
-  /** The room's copy of the mic, made once the mic is up, and on unless the mic is muted or ⚡ moved
-   *  the mic to the peer (a host that offers no peer keeps it in the room, the only way to the bot). */
-  function roomMicTrack(): MediaStreamTrack | null {
+  /** The room carries a copy of the mic, made once the mic is up and on unless the mic is muted, but
+   *  for ⚡ with a peer: the mic rides the peer then, and the copy leaves the room, since the hub hears
+   *  nothing the bot sends while a browser publishes audio (a host that offers no peer keeps it in
+   *  the room, the only way to the bot). */
+  function syncRoomMic() {
+    if (fastOn && offered) {
+      sessionRoom?.setMic(null);
+      roomMic?.stop();
+      roomMic = null;
+      return;
+    }
     roomMic ??= stream?.getAudioTracks()[0]?.clone() ?? null;
-    if (roomMic) roomMic.enabled = !(fastOn && offered) && !micMuted;
-    return roomMic;
+    if (roomMic) roomMic.enabled = !micMuted;
+    sessionRoom?.setMic(roomMic);
   }
 
   /** The camera (or nothing, when it is off) goes on the peer's camera sender once it is negotiated. */
@@ -719,7 +728,7 @@ export function startCall(options: CallHostOptions): HostCall {
     });
     if (ended) return end("Call ended.");
     attachMic();
-    sessionRoom?.setMic(roomMicTrack());
+    syncRoomMic();
   }
 
   async function startCamera(): Promise<MediaStream> {
@@ -792,7 +801,7 @@ export function startCall(options: CallHostOptions): HostCall {
         // Held for the fallback; answered at once when the page already needs it.
         offered = true;
         heldOffer = { sdp: frame.sdp, iceServers: iceServersOf(frame.iceServers) };
-        roomMicTrack();
+        syncRoomMic();
         return answerHeldOffer();
       case "rtc.candidate":
         if (peer && frame.candidate && typeof frame.candidate === "object") {
@@ -936,7 +945,7 @@ export function startCall(options: CallHostOptions): HostCall {
         // the session and Sense's front door), so answer it now or the mic reaches no one.
         if (fastOn) usePeer("fast");
         attachMic();
-        roomMicTrack();
+        syncRoomMic();
         return onNotice({ type: "fast", on: frame.on });
       case "overlay":
         return onOverlay(frame);
@@ -954,7 +963,7 @@ export function startCall(options: CallHostOptions): HostCall {
       // A disabled track sends silence.
       stream?.getAudioTracks().forEach((track) => (track.enabled = !next));
       micMuted = next;
-      roomMicTrack();
+      syncRoomMic();
       send({ type: "mute", muted: next });
     },
     async setCamera(on: boolean) {
