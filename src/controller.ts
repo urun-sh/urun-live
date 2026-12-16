@@ -39,7 +39,7 @@ import { slugify } from "./create/workspace";
 import type { HumanInput } from "./human-input";
 import { liveWebSocketUrl, normalizeBaseUrl, type UrunCredentials } from "./config";
 import { LiveConnection } from "./connection";
-import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
+import { type ShareDesktop, startDesktop, useDisplay } from "./desktop";
 import { browserDexterScreen, desktopDexterScreen, dropOnPage, dropTarget, HeldDexter } from "./dexter-held";
 import { checkOnPage, runDomStep } from "./dom";
 import { Executor, PLANNER_MODEL, type Surface } from "./executor";
@@ -188,8 +188,8 @@ export class LiveController {
 	#carried = new Set<string>();
 	/** The call's shared screen and its stream to the page; bridge calls only, while a share is on. */
 	#screen: ScreenShare | undefined;
-	/** The call's Xvfb desktop, while computer use is on: the share, Chromium and omp's computer helpers use it. */
-	#desktop: CallDesktop | undefined;
+	/** The computer share's desktop (the call's Xvfb, or the user's own screen), while computer use is on: the share, Chromium and omp's computer helpers use it. */
+	#desktop: ShareDesktop | undefined;
 	/** What the call shares now (`share {browser, computer}` on the bridge); both off until asked for. */
 	#share: ShareState = { browser: false, computer: false };
 	/** Share changes run one at a time per target, in order. */
@@ -1016,24 +1016,21 @@ export class LiveController {
 		const bridge = this.#liveBridge();
 		if (on === this.#share.computer) return this.#shareResult();
 		if (!on) {
-			this.#screen?.setDisplay(undefined);
+			this.#screen?.setDesktop(undefined);
 			this.#stopDesktop();
 			this.#setShared(bridge, { computer: false });
 			return this.#shareResult();
 		}
-		const problem = desktopProblem();
-		if (problem) throw new Error(problem);
-		const desktop = await CallDesktop.start();
-		if (!desktop) throw new Error("no Xvfb for the call desktop");
+		const desktop = await startDesktop();
 		if (this.#bridge !== bridge) {
 			desktop.stop();
 			throw new Error("the call ended");
 		}
 		this.#desktop = desktop;
-		// omp's computer helpers find the display through DISPLAY.
+		// omp's computer helpers find an X display through DISPLAY.
 		await useDisplay(desktop.display);
 		if (this.#bridge !== bridge || this.#desktop !== desktop) throw new Error("the call ended");
-		this.#ensureScreen(bridge).setDisplay(desktop.display);
+		this.#ensureScreen(bridge).setDesktop(desktop);
 		this.#setShared(bridge, { computer: true });
 		return this.#shareResult();
 	}
@@ -1087,7 +1084,7 @@ export class LiveController {
 							share.stopBrowser();
 							this.#setShared(bridge, { browser: false });
 						} else {
-							share.setDisplay(undefined);
+							share.setDesktop(undefined);
 							this.#stopDesktop();
 							this.#setShared(bridge, { computer: false });
 						}
@@ -1386,9 +1383,9 @@ export class LiveController {
 			const dexter = this.#dexter;
 			if (!dexter) throw new Error("fast mode holds no Dexter session");
 			const tab = await screen.browserTab();
-			const display = screen.shown === "desktop" ? this.#desktop?.display : undefined;
-			if (!tab && !display) throw new Error("no screen is shared");
-			const result = await dexter.play(action.instruction, tab ? await browserDexterScreen(tab) : await desktopDexterScreen(display as string), signal);
+			const desktop = screen.shown === "desktop" ? this.#desktop : undefined;
+			if (!tab && !desktop) throw new Error("no screen is shared");
+			const result = await dexter.play(action.instruction, tab ? await browserDexterScreen(tab) : await desktopDexterScreen(desktop as ShareDesktop), signal);
 			this.#notify(`uRun Live dexter: ${result.how} in ${result.ms} ms (first move ${result.firstMoveMs ?? "-"} ms, ${result.moves} moves).`, "info");
 			const target = dropTarget(action.instruction);
 			const drop = tab && target && result.release ? await dropOnPage(tab, target, result.release) : undefined;

@@ -1,17 +1,28 @@
 /**
- * The caller's input on the call desktop: a minimal X11 client (core protocol plus XTEST
- * FakeInput) on the display's unix socket, so a click or a key from the call page lands as real
- * pointer and keyboard input, the same XTest path omp's computer helpers use. No xdotool, no libX11:
- * the call desktop's Xvfb is the only dependency.
+ * Input on an X display: a minimal X11 client (core protocol plus XTEST FakeInput) on the
+ * display's unix socket, so a click or a key from the call page or fast mode lands as real
+ * pointer and keyboard input, the same XTest path omp's computer helpers use. No xdotool, no
+ * libX11. The call desktop's Xvfb takes local clients as they come; a desktop session's X server
+ * wants the session's MIT-MAGIC-COOKIE-1 from its Xauthority file.
  */
+import * as fs from "node:fs";
 import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { ScreenInput } from "./screen-input";
 
 const SOCKET_DIR = "/tmp/.X11-unix";
+const COOKIE = "MIT-MAGIC-COOKIE-1";
+/** Xauthority entry families: one host's local displays, and any host's. */
+const FAMILY_LOCAL = 256;
+const FAMILY_WILD = 65535;
 const OPCODE_CHANGE_KEYBOARD_MAPPING = 100;
 const OPCODE_GET_KEYBOARD_MAPPING = 101;
 const OPCODE_QUERY_EXTENSION = 98;
 const OPCODE_GET_INPUT_FOCUS = 43;
+const OPCODE_INTERN_ATOM = 16;
+const OPCODE_GET_SELECTION_OWNER = 23;
 const XTEST_FAKE_INPUT = 2;
 const KEY_PRESS = 2;
 const KEY_RELEASE = 3;
@@ -64,7 +75,37 @@ export function keysymOf(key: string): number | undefined {
 
 type Reply = { resolve: (reply: Buffer) => void; reject: (error: Error) => void };
 
-export class X11Input {
+/**
+ * The MIT-MAGIC-COOKIE-1 an Xauthority file (`file`, its bytes) holds for local display `number`
+ * on `host`, as libXau picks it: the first entry local to `host` or for any host, of that display
+ * or of every display.
+ */
+export function xauthCookie(file: Buffer, host: string, number: string): Buffer | undefined {
+	let at = 0;
+	const field = (): Buffer => {
+		const length = file.readUInt16BE(at);
+		const value = file.subarray(at + 2, at + 2 + length);
+		at += 2 + length;
+		return value;
+	};
+	try {
+		while (at < file.length) {
+			const family = file.readUInt16BE(at);
+			at += 2;
+			const address = field().toString("latin1");
+			const display = field().toString("latin1");
+			const name = field().toString("latin1");
+			const data = field();
+			if (name !== COOKIE || (display !== "" && display !== number)) continue;
+			if (family === FAMILY_WILD || (family === FAMILY_LOCAL && address === host)) return data;
+		}
+	} catch {
+		// A truncated entry ends the file.
+	}
+	return undefined;
+}
+
+export class X11Input implements ScreenInput {
 	#socket: net.Socket;
 	#seq = 0;
 	#replies = new Map<number, Reply>();
@@ -107,15 +148,29 @@ export class X11Input {
 			const total = 8 + data.readUInt16LE(6) * 4;
 			if (data.length < total) return;
 			socket.off("data", onData);
-			if (data[0] !== 1) ready.reject(new Error(`the X server refused the connection: ${data.subarray(8, 8 + data[1]).toString()}`));
+			if (data[0] !== 1) ready.reject(new Error(`the X server refused the connection: ${data.subarray(8, 8 + data[1]).toString().trim()}`));
 			else ready.resolve(data.subarray(0, total));
 		};
 		socket.on("data", onData);
 		socket.once("error", ready.reject);
-		// Little-endian, protocol 11.0, no authorization: the call desktop's Xvfb takes local clients.
-		const hello = Buffer.alloc(12);
+		// Little-endian, protocol 11.0, with the display's cookie when the Xauthority file has one.
+		const xauthority = process.env.XAUTHORITY || path.join(os.homedir(), ".Xauthority");
+		let cookie: Buffer | undefined;
+		try {
+			cookie = xauthCookie(fs.readFileSync(xauthority), os.hostname(), number);
+		} catch {
+			// No Xauthority file: the server takes clients without one, or refuses below.
+		}
+		const name = Buffer.from(cookie ? COOKIE : "", "latin1");
+		const auth = cookie ?? Buffer.alloc(0);
+		const padded = (length: number): number => Math.ceil(length / 4) * 4;
+		const hello = Buffer.alloc(12 + padded(name.length) + padded(auth.length));
 		hello.write("l", 0);
 		hello.writeUInt16LE(11, 2);
+		hello.writeUInt16LE(name.length, 6);
+		hello.writeUInt16LE(auth.length, 8);
+		name.copy(hello, 12);
+		auth.copy(hello, 12 + padded(name.length));
 		socket.write(hello);
 		const setup = await ready.promise;
 		const input = new X11Input(socket, setup);
@@ -161,6 +216,25 @@ export class X11Input {
 			this.#fake(KEY_RELEASE, found.keycode);
 			if (shift) this.#fake(KEY_RELEASE, shift.keycode);
 		}
+	}
+
+	/** Whether a compositing manager runs on the screen (it owns `_NET_WM_CM_S0`, per the EWMH):
+	 *  only then can a window be see-through rather than black. */
+	async composited(): Promise<boolean> {
+		const name = "_NET_WM_CM_S0";
+		const intern = Buffer.alloc(8 + Math.ceil(name.length / 4) * 4);
+		intern.writeUInt8(OPCODE_INTERN_ATOM, 0);
+		intern.writeUInt8(1, 1); // only if it exists: no compositor ever named it, none runs
+		intern.writeUInt16LE(intern.length / 4, 2);
+		intern.writeUInt16LE(name.length, 4);
+		intern.write(name, 8, "latin1");
+		const atom = (await this.#request(intern)).readUInt32LE(8);
+		if (atom === 0) return false;
+		const owner = Buffer.alloc(8);
+		owner.writeUInt8(OPCODE_GET_SELECTION_OWNER, 0);
+		owner.writeUInt16LE(2, 2);
+		owner.writeUInt32LE(atom, 4);
+		return (await this.#request(owner)).readUInt32LE(8) !== 0;
 	}
 
 	close(): void {

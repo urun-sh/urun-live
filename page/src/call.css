@@ -939,6 +939,16 @@ body {
 .oc-room.oc-mirror {
   background: #000;
 }
+/* The desktop app's overlay on the caller's own screen (screenOverlay.tsx): marks on a see-through window. */
+html:has(> body.oc-overlay),
+.oc-room.oc-overlay {
+  background: transparent;
+  overflow: hidden;
+}
+.oc-overlay .oc-overlays {
+  position: fixed;
+  inset: 0;
+}
 /* The stage's top bar: what is shown on the left (cut short first), its buttons on the right. */
 .oc-stage-bar {
   position: absolute;

@@ -4,8 +4,8 @@
  *   browser  a headless Chromium the call owns, which omp's own browser tool drives through its
  *            stock CDP attach (`app: "<cdpUrl>"`). Capture is CDP `Page.startScreencast` (on a CDP
  *            connection of our own) of the tab the agent last opened or navigated, else the start page.
- *   desktop  the call desktop (desktop.ts, an Xvfb display) omp's `computer` helpers drive, grabbed
- *            whole with ffmpeg x11grab.
+ *   desktop  the computer share's desktop (desktop.ts: the call's Xvfb display, or the user's own
+ *            screen) omp's `computer` helpers drive, grabbed whole with ffmpeg.
  * One ffmpeg encodes the shown source at a steady 15 fps into 1920x1080 H.264 access units for the
  * call's WebRTC leg: a fixed size (text stays legible, nothing scales down under load) at a 4 Mbps
  * target. Turning one source off never restarts the other. While the caller has control, their
@@ -18,6 +18,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type Act, type BrowserTab, runBrowserAct, runDesktopAct } from "./act";
 import { ACTIVITY_DRAIN, ACTIVITY_SCRIPT, ACTIVITY_WORLD, type BrowserActivity, parseDrain } from "./browser-activity";
+import type { ShareDesktop } from "./desktop";
 import { BrowserInputMapper, DesktopInput, type HumanInput } from "./human-input";
 
 export const SCREEN_WIDTH = 1920;
@@ -45,6 +46,9 @@ export interface ScreenState {
 	on: boolean;
 	title: string;
 	source: "browser" | "desktop";
+	/** The desktop shown is the user's own screen, this size: marks belong on it, not on a picture of
+	 *  it, where a see-through window can show (`overlay`). */
+	own?: { width: number; height: number; overlay: boolean };
 }
 
 /** One tab of the shared browser, as the call's tab strip shows it. */
@@ -224,12 +228,10 @@ export class AccessUnitSplitter {
 	}
 }
 
-/** ffmpeg arguments: MJPEG frames in at 15 fps (or X display `display` grabbed), H.264 access units out on stdout. */
-export function encoderArgs(display?: string): string[] {
+/** ffmpeg arguments: MJPEG frames in at 15 fps (or a desktop grabbed with input options `grab`), H.264 access units out on stdout. */
+export function encoderArgs(grab?: string[]): string[] {
 	// No probing: the input is known, and probing would hold the first frames for seconds.
-	const source = display
-		? ["-f", "x11grab", "-draw_mouse", "1", "-framerate", String(SCREEN_FPS), "-video_size", `${SCREEN_WIDTH}x${SCREEN_HEIGHT}`, "-i", display]
-		: ["-f", "image2pipe", "-c:v", "mjpeg", "-framerate", String(SCREEN_FPS), "-i", "-"];
+	const source = grab ?? ["-f", "image2pipe", "-c:v", "mjpeg", "-framerate", String(SCREEN_FPS), "-i", "-"];
 	return [
 		"-loglevel", "error", "-probesize", "32", "-analyzeduration", "0", "-fflags", "nobuffer", ...source,
 		"-vf", `scale=${SCREEN_WIDTH}:${SCREEN_HEIGHT}:force_original_aspect_ratio=decrease,pad=${SCREEN_WIDTH}:${SCREEN_HEIGHT}:(ow-iw)/2:(oh-ih)/2,format=yuv420p`,
@@ -252,7 +254,7 @@ export function pickActive(targets: ReadonlyMap<string, TargetInfo>, order: read
 	return fallback;
 }
 
-/** Where the stage's picture comes from: the call's Chromium, or the call desktop's X display. */
+/** Where the stage's picture comes from: the call's Chromium, or the computer share's desktop. */
 export type ScreenSource = "browser" | "desktop";
 
 export class ScreenShare {
@@ -270,13 +272,13 @@ export class ScreenShare {
 	#attaching: string | undefined;
 	/** Settles when the latest attach (to `#attaching`) is done. */
 	#attached: Promise<void> = Promise.resolve();
-	/** The call desktop's X display, while the desktop source is on. */
-	#display: string | undefined;
+	/** The computer share's desktop, while the desktop source is on. */
+	#desktop: ShareDesktop | undefined;
 	#shown: ScreenSource | undefined;
 	#state: ScreenState = { on: false, title: "", source: "browser" };
 	#encoder: ChildProcess | undefined;
-	/** What the running encoder reads: "browser", or the display it grabs. */
-	#encoderInput: string | undefined;
+	/** What the running encoder reads: "browser", or the desktop it grabs. */
+	#encoderInput: ShareDesktop | "browser" | undefined;
 	#latest: Buffer | undefined;
 	#latestSession: string | undefined;
 	#tick: ReturnType<typeof setInterval> | undefined;
@@ -287,8 +289,8 @@ export class ScreenShare {
 	/** The shown tab's viewport in CSS pixels, from its screencast frames: where the caller's points land. */
 	#viewport = { width: SCREEN_WIDTH, height: SCREEN_HEIGHT };
 	#browserInput = new BrowserInputMapper();
-	/** The caller's input on the call desktop, connected on its first use, for display `display`. */
-	#desktopInput: { display: string; input: Promise<DesktopInput> } | undefined;
+	/** The caller's input on the desktop, connected on its first use, for desktop `desktop`. */
+	#desktopInput: { desktop: ShareDesktop; input: Promise<DesktopInput> } | undefined;
 	/** The caller's input lands in the order sent, whatever each step awaits. */
 	#inputQueue: Promise<void> = Promise.resolve();
 	/** The last `tabs` sent, to send only changes. */
@@ -375,24 +377,24 @@ export class ScreenShare {
 		this.#latest = undefined;
 		this.#latestSession = undefined;
 		if (this.#shown === "browser") {
-			this.#shown = this.#display ? "desktop" : undefined;
+			this.#shown = this.#desktop ? "desktop" : undefined;
 			this.#present();
 		} else this.#sendTabs(undefined);
 	}
 
-	/** The desktop source on, at X display `display`, and shown at once; or off (undefined), and the
-	 *  browser, when on, takes the stage. */
-	setDisplay(display: string | undefined): void {
-		this.#display = display;
-		if (display !== this.#desktopInput?.display) this.#closeDesktopInput();
-		if (display) this.#shown = "desktop";
+	/** The desktop source on, showing `desktop` at once; or off (undefined), and the browser, when
+	 *  on, takes the stage. */
+	setDesktop(desktop: ShareDesktop | undefined): void {
+		this.#desktop = desktop;
+		if (desktop !== this.#desktopInput?.desktop) this.#closeDesktopInput();
+		if (desktop) this.#shown = "desktop";
 		else if (this.#shown === "desktop") this.#shown = this.#cdp ? "browser" : undefined;
 		this.#present();
 	}
 
 	/** Puts `source` on the stage, when it is on (the agent just used it). */
 	show(source: ScreenSource): void {
-		if (source === this.#shown || (source === "desktop" ? !this.#display : !this.#cdp)) return;
+		if (source === this.#shown || (source === "desktop" ? !this.#desktop : !this.#cdp)) return;
 		this.#shown = source;
 		this.#present();
 	}
@@ -407,13 +409,8 @@ export class ScreenShare {
 				for (const { method, params } of this.#browserInput.commands(input, this.#viewport.width, this.#viewport.height)) {
 					await cdp.send(method, params, sessionId);
 				}
-			} else if (this.#shown === "desktop" && this.#display) {
-				const display = this.#display;
-				if (this.#desktopInput?.display !== display) {
-					this.#closeDesktopInput();
-					this.#desktopInput = { display, input: DesktopInput.connect(display) };
-				}
-				const desktop = await this.#desktopInput.input;
+			} else if (this.#shown === "desktop" && this.#desktop) {
+				const desktop = await this.#connectDesktop(this.#desktop);
 				await desktop.apply(input);
 			}
 		};
@@ -441,13 +438,8 @@ export class ScreenShare {
 			await runBrowserAct(tab, act, signal);
 			return;
 		}
-		if (this.#shown !== "desktop" || !this.#display) throw new Error("no screen is shared");
-		const display = this.#display;
-		if (this.#desktopInput?.display !== display) {
-			this.#closeDesktopInput();
-			this.#desktopInput = { display, input: DesktopInput.connect(display) };
-		}
-		await runDesktopAct((await this.#desktopInput.input).x11, act, signal);
+		if (this.#shown !== "desktop" || !this.#desktop) throw new Error("no screen is shared");
+		await runDesktopAct((await this.#connectDesktop(this.#desktop)).screen, act, signal);
 	}
 
 	/** A still of the shown source as JPEG (base64), for the agent to see what the caller did. */
@@ -459,8 +451,8 @@ export class ScreenShare {
 			const { data } = (await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 80 }, sessionId)) as { data: string };
 			return data;
 		}
-		if (this.#shown !== "desktop" || !this.#display) return undefined;
-		const args = ["-loglevel", "error", "-f", "x11grab", "-video_size", `${SCREEN_WIDTH}x${SCREEN_HEIGHT}`, "-i", this.#display, "-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "-"];
+		if (this.#shown !== "desktop" || !this.#desktop) return undefined;
+		const args = ["-loglevel", "error", ...this.#desktop.grab(SCREEN_FPS), "-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "-"];
 		const child = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "ignore"] });
 		const chunks: Buffer[] = [];
 		child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -468,6 +460,15 @@ export class ScreenShare {
 		child.on("exit", done.resolve);
 		child.on("error", () => done.resolve(null));
 		return (await done.promise) === 0 && chunks.length ? Buffer.concat(chunks).toString("base64") : undefined;
+	}
+
+	/** The caller's and fast mode's input on `desktop`, connected on first use. */
+	#connectDesktop(desktop: ShareDesktop): Promise<DesktopInput> {
+		if (this.#desktopInput?.desktop !== desktop) {
+			this.#closeDesktopInput();
+			this.#desktopInput = { desktop, input: desktop.connectInput().then(screen => new DesktopInput(screen)) };
+		}
+		return this.#desktopInput.input;
 	}
 
 	#closeDesktopInput(): void {
@@ -478,7 +479,7 @@ export class ScreenShare {
 	stop(): void {
 		if (this.#stopped) return;
 		this.stopBrowser();
-		this.#display = undefined;
+		this.#desktop = undefined;
 		this.#closeDesktopInput();
 		this.#shown = undefined;
 		this.#stopEncoder();
@@ -579,8 +580,10 @@ export class ScreenShare {
 		}
 		const title = shown === "desktop" ? "Desktop" : !target || target.url === START_PAGE ? "Browser" : target.title || target.url;
 		const source = shown;
-		if (!this.#state.on || title !== this.#state.title || source !== this.#state.source) this.#setState({ on: true, title, source });
-		const input = shown === "desktop" ? this.#display : "browser";
+		const own = shown === "desktop" ? this.#desktop?.own : undefined;
+		const state: ScreenState = { on: true, title, source, ...(own ? { own } : {}) };
+		if (!this.#state.on || title !== this.#state.title || source !== this.#state.source || own !== this.#state.own) this.#setState(state);
+		const input = shown === "desktop" ? this.#desktop : "browser";
 		if (!this.#encoder || input !== this.#encoderInput) this.#startEncoder();
 	}
 
@@ -696,11 +699,11 @@ export class ScreenShare {
 
 	#startEncoder(): void {
 		this.#stopEncoder();
-		const display = this.#shown === "desktop" ? this.#display : undefined;
-		const source: ScreenSource = display ? "desktop" : "browser";
-		const child = spawn("ffmpeg", encoderArgs(display), { stdio: [display ? "ignore" : "pipe", "pipe", "pipe"] });
+		const desktop = this.#shown === "desktop" ? this.#desktop : undefined;
+		const source: ScreenSource = desktop ? "desktop" : "browser";
+		const child = spawn("ffmpeg", encoderArgs(desktop?.grab(SCREEN_FPS)), { stdio: [desktop ? "ignore" : "pipe", "pipe", "pipe"] });
 		this.#encoder = child;
-		this.#encoderInput = display ?? "browser";
+		this.#encoderInput = desktop ?? "browser";
 		const h264 = new AccessUnitSplitter();
 		child.stdout?.on("data", (chunk: Buffer) => {
 			const units = h264.push(chunk);
@@ -725,8 +728,8 @@ export class ScreenShare {
 		child.stdin?.on("drain", () => {
 			busy = false;
 		});
-		// A steady rate whatever the page paints: a still page repeats its last frame (x11grab paces itself).
-		if (display) return;
+		// A steady rate whatever the page paints: a still page repeats its last frame (a desktop grab paces itself).
+		if (desktop) return;
 		this.#tick = setInterval(() => {
 			if (!this.#latest || busy || child !== this.#encoder) return;
 			busy = child.stdin?.write(this.#latest) === false;

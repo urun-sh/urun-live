@@ -11,7 +11,8 @@
  * the page as a `say` command (preload.ts), and from the page into the call as their chat. Others
  * mute the mic, turn ⚡ on or off, stop the agent's turn and show or hide the window; a held key
  * (talk.ts) unmutes the mic while held: push to talk. While the bot shares a screen and the window
- * is not in front, a small mirror of that screen stays on top of other apps (mirror.ts).
+ * is not in front, a small mirror of that screen stays on top of other apps (mirror.ts); when the
+ * shared screen is this machine's own, ⚡ marks go on it instead, in a click-through overlay (overlay.ts).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -21,6 +22,7 @@ import type { DesktopCommand } from "../../page/src/desktop";
 import { type Bar, createBar } from "./bar";
 import { COMMAND_CHANNEL } from "./ipc";
 import { attachMirror, isMirror, mirrorOptions } from "./mirror";
+import { attachOverlay, isOverlay, overlayOptions } from "./overlay";
 import { attachablePage, defaultAgentDir, findOmp, loginShellPath, type OmpServer, startOmp } from "./omp";
 import { startTalkKey } from "./talk";
 
@@ -200,11 +202,13 @@ function createWindow(): BrowserWindow {
 	});
 	win.webContents.setWindowOpenHandler(({ url, frameName }) => {
 		if (isMirror(url, frameName)) return { action: "allow", overrideBrowserWindowOptions: mirrorOptions(win) };
+		if (isOverlay(url, frameName)) return { action: "allow", overrideBrowserWindowOptions: overlayOptions() };
 		openExternal(url);
 		return { action: "deny" };
 	});
 	win.webContents.on("did-create-window", (child, { url, frameName }) => {
 		if (isMirror(url, frameName)) attachMirror(win, child);
+		else if (isOverlay(url, frameName)) attachOverlay(child);
 	});
 	win.webContents.on("will-navigate", (event, url) => {
 		if (sameOrigin(url)) return;

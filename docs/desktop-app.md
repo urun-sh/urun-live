@@ -42,13 +42,21 @@ Three more shortcuts work from any app, and each has an item in the Call menu:
 
 Stop does not use Esc, as Skydive's double Esc does. A global Esc would stop every other app from getting Esc. If the page comes from an omp you started yourself, or from `URUN_LIVE_PAGE_URL`, the app cannot reach that agent. Stop then tells you to stop it where it runs.
 
-## Screen mirror
+## Screen mirror and your own screen
 
-While the bot shares a screen (its browser or the call's own desktop) and the call window is hidden, minimized or behind another app, a small mirror of that screen stays on top of your other apps. It is on every desktop, full-screen apps included. It shows the agent's pointer on the browser and, in ⚡ fast mode, the agent's marks (box, circle, arrow, text). The marks land on what they point at because they are drawn on the screen's own picture.
+While the bot shares a screen it runs itself (its browser, or a call desktop on an Xvfb display) and the call window is hidden, minimized or behind another app, a small mirror of that screen stays on top of your other apps. It is on every desktop, full-screen apps included. It shows the agent's pointer on the browser and, in ⚡ fast mode, the agent's marks (box, circle, arrow, text). The marks land on what they point at because they are drawn on the screen's own picture. The mirror hides when the call window comes to the front, where the stage shows the same screen. You can move it and resize it. Once you close it, it stays closed until the next share.
 
-The agent's screen is never your display, so the app never draws marks over your apps. The mirror hides when the call window comes to the front, where the stage shows the same screen. You can move it and resize it. Once you close it, it stays closed until the next share.
+When the app starts omp itself, the computer share is your own screen: omp gets `URUN_LIVE_OWN_SCREEN=1`, and the agent sees and drives the machine you sit at.
 
-The page renders the mirror into a same-origin popup (`page/src/screenMirror.tsx`), so the stream plays there just as it does on the stage. The app lets that one popup through by its name (`MIRROR_WINDOW`), then places it and shows or hides it (`app/src/mirror.ts`).
+| OS | What is shared | Input | Needs |
+| --- | --- | --- | --- |
+| Linux | the X display in `DISPLAY` (every monitor) | XTest, with the `~/.Xauthority` cookie | an X11 session (not Wayland) |
+| macOS | the main display (ffmpeg avfoundation) | CoreGraphics events (an `osascript` helper) | Accessibility and Screen Recording for the app |
+| Windows | every monitor (ffmpeg gdigrab) | `SendInput` (a PowerShell helper) | nothing more |
+
+All three need `ffmpeg` on `PATH`. No mirror opens for your own screen. In ⚡ fast mode its marks go on the screen itself instead, in a transparent window over the shared area that takes no clicks. That window is open only while there are marks, and closes when the share stops. macOS and Windows keep it out of the capture, so the agent does not see its own marks; on Linux the capture shows them too. On Linux it needs a compositing manager (GNOME, KDE and Xfce run one; a bare window manager such as i3 may not): without one a transparent window is black, so there are no marks at all. An omp you started yourself and the app attaches to keeps the call desktop and the mirror.
+
+The page renders both windows into same-origin popups (`page/src/screenMirror.tsx`, `page/src/screenOverlay.tsx`). The app lets those two popups through by their names (`MIRROR_WINDOW`, `OVERLAY_WINDOW`), then places them (`app/src/mirror.ts`, `app/src/overlay.ts`). The share's side is `src/desktop.ts` (`OwnScreen`) and `src/native-input.ts`.
 
 ## Shortcut settings
 

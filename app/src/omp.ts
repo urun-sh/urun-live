@@ -131,7 +131,8 @@ const PAGE_TIMEOUT_MS = 60_000;
 export function startOmp(options: OmpOptions): OmpServer {
 	const linkDir = fs.mkdtempSync(path.join(os.tmpdir(), "urun-live-app-"));
 	const linkFile = path.join(linkDir, "page.json");
-	const env: NodeJS.ProcessEnv = { ...options.env, URUN_LIVE_PAGE_FILE: linkFile };
+	// The omp this app starts runs on the caller's machine: its computer share is this screen (src/desktop.ts).
+	const env: NodeJS.ProcessEnv = { ...options.env, URUN_LIVE_PAGE_FILE: linkFile, URUN_LIVE_OWN_SCREEN: "1" };
 	if (options.agentHome) env.PI_CODING_AGENT_DIR = options.agentHome;
 	// Only this app's copy of urun-live: an installed plugin would register the same command twice.
 	const child = spawn(options.omp, [...(options.ompArgs ?? []), "--mode", "rpc", "--no-extensions", "-e", options.extension, "--cwd", options.cwd], {
