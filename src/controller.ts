@@ -1269,7 +1269,10 @@ export class LiveController {
 		this.#executor ??= new Executor({
 			surface: () => this.#surface(),
 			sense: until => this.#sense(until),
-			wake: text => this.#connection?.send(userTextItem(text)),
+			// Session-wide thinking is the planner's typed-turn path: it answers it. A user text item it does not.
+			wake: text => {
+				for (const chunk of chunkText(text)) this.#connection?.send(contextAppend("thinking", chunk, null));
+			},
 			onDone: () => this.#notify("uRun Live fast mode: the task is done.", "info"),
 			log: line => this.#notify(line, "info"),
 		});
