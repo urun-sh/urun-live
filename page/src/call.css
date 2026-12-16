@@ -22,13 +22,28 @@
   --oc-accent-ring: oklch(63.6% 0.1945 264.29);
   --oc-accent-text: oklch(78.95% 0.106 263.43);
   --oc-accent-soft: oklch(59.13% 0.2219 268.05 / 24%);
-  /* States: red-600 (hang up), red-300 text on its red-alpha-24 tint; green-500 live; yellow-500 waiting. */
+  /* States: red-600 (hang up), red-300 text on its red-alpha-24 tint. Live and waiting are the HUD's
+     pale cyan and a soft violet, as glows: the call has no green or yellow. */
   --oc-danger: oklch(61.39% 0.2142 22.34);
   --oc-danger-hover: oklch(55.6% 0.2038 23.58);
   --oc-danger-soft: oklch(64.71% 0.2288 22.47 / 24%);
   --oc-danger-text: oklch(78.69% 0.125 14.78);
-  --oc-live: oklch(71.39% 0.1762 153.08);
-  --oc-waiting: oklch(81.24% 0.1619 81.39);
+  --oc-live: var(--oc-hud);
+  --oc-waiting: var(--oc-hud-violet);
+  /* The share HUD (the marks, trail and chrome over a shared screen): dark glass, hairlines, and one
+     cool accent, pale cyan shading to soft violet, used only as a thin line or a glow, never a fill. */
+  --oc-hud: oklch(88% 0.075 215);
+  --oc-hud-violet: oklch(80% 0.085 290);
+  --oc-hud-glow: oklch(86% 0.09 225 / 45%);
+  --oc-hud-glass: oklch(12% 0.006 260 / 74%);
+  --oc-hud-glass-hover: oklch(22% 0.008 260 / 72%);
+  --oc-hud-line: oklch(100% 0 0 / 14%);
+  --oc-hud-line-strong: oklch(100% 0 0 / 22%);
+  --oc-hud-text: oklch(100% 0 0 / 90%);
+  --oc-hud-r: 8px;
+  --oc-hud-blur: blur(14px) saturate(140%);
+  --oc-hud-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --oc-hud-in: 180ms;
   /* Radii (radius-10, radius-20), elevation (shadow-regular-md's shape, darker for a dark page). */
   --oc-r-sm: 10px;
   --oc-r-lg: 20px;
@@ -132,12 +147,12 @@ body {
   height: 6px;
   border-radius: 50%;
   background: var(--oc-waiting);
-  box-shadow: 0 0 0 3px oklch(81.24% 0.1619 81.39 / 24%);
+  box-shadow: 0 0 6px var(--oc-waiting);
   animation: oc-pulse 1.6s var(--oc-ease) infinite;
 }
 .oc-conn[data-phase="live"] i {
   background: var(--oc-live);
-  box-shadow: 0 0 0 3px oklch(71.39% 0.1762 153.08 / 24%);
+  box-shadow: 0 0 6px var(--oc-hud-glow);
   animation: none;
 }
 .oc-conn[data-phase="ended"] i {
@@ -857,10 +872,12 @@ body {
   .oc-stop-share,
   .oc-take-control,
   .oc-keyboard,
+  .oc-mark-style,
   .oc-fullscreen {
     min-height: 40px;
   }
   .oc-keyboard,
+  .oc-mark-style,
   .oc-fullscreen {
     min-width: 40px;
   }
@@ -945,25 +962,40 @@ body {
   align-items: center;
   gap: 8px;
 }
+/* The stage's chrome is HUD glass: translucent near-black, a hairline, small radii, one type size. */
 .oc-presenting {
   /* Its padding counts in its width, so it stops short of the buttons. */
   box-sizing: border-box;
   min-width: 0;
   margin: 0;
-  padding: 7px 14px;
-  border-radius: 999px;
-  background: var(--oc-glass-strong);
-  box-shadow: inset 0 0 0 1px var(--oc-stroke);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  font-size: 13px;
-  line-height: 18px;
+  padding: 6px 12px 6px 10px;
+  border-radius: var(--oc-hud-r);
+  background: var(--oc-hud-glass);
+  box-shadow: inset 0 0 0 1px var(--oc-hud-line);
+  backdrop-filter: var(--oc-hud-blur);
+  -webkit-backdrop-filter: var(--oc-hud-blur);
+  color: var(--oc-hud-text);
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: 0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A still point of the accent: the screen is live. */
+.oc-presenting::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 8px;
+  vertical-align: 2px;
+  border-radius: 50%;
+  background: var(--oc-hud);
+  box-shadow: 0 0 6px var(--oc-hud-glow);
+}
 .oc-presenting b {
-  font-weight: 600;
+  font-weight: 500;
 }
 .oc-presenting span {
   margin-left: 6px;
@@ -975,82 +1007,101 @@ body {
 .oc-stage-actions {
   flex: none;
   display: flex;
-  gap: 8px;
+  gap: 6px;
   margin-left: auto;
 }
+/* Quiet ghost buttons: glass and a hairline; hover brightens the hairline, nothing fills. */
 .oc-stop-share,
 .oc-take-control,
 .oc-keyboard,
-.oc-fullscreen {
-  padding: 7px 14px;
-  border: 0;
-  border-radius: 999px;
-  font: inherit;
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.oc-stop-share {
-  background: var(--oc-glass-strong);
-  box-shadow: inset 0 0 0 1px oklch(64.71% 0.2288 22.47 / 40%);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  color: var(--oc-danger-text);
-}
-.oc-stop-share:hover {
-  background: var(--oc-danger);
-  box-shadow: none;
-  color: #fff;
-}
-.oc-take-control {
-  background: var(--oc-accent);
-  color: #fff;
-}
-.oc-take-control:hover {
-  background: var(--oc-accent-hover);
-}
-.oc-take-control[data-driving="true"] {
-  background: oklch(94.01% 0 0);
-  color: oklch(20.46% 0 0);
-}
-.oc-take-control[data-driving="true"]:hover {
-  background: oklch(86.07% 0 0);
-}
-.oc-keyboard,
+.oc-mark-style,
 .oc-fullscreen {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 7px;
-  background: var(--oc-glass-strong);
-  box-shadow: inset 0 0 0 1px var(--oc-stroke);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  color: var(--oc-text);
-}
-.oc-keyboard svg,
-.oc-fullscreen svg {
-  width: 20px;
-  height: 20px;
-}
-.oc-fullscreen {
   gap: 6px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--oc-hud-r);
+  background: var(--oc-hud-glass);
+  box-shadow: inset 0 0 0 1px var(--oc-hud-line);
+  backdrop-filter: var(--oc-hud-blur);
+  -webkit-backdrop-filter: var(--oc-hud-blur);
+  color: var(--oc-hud-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  cursor: pointer;
 }
+.oc-stop-share:hover,
+.oc-take-control:hover,
+.oc-keyboard:hover,
+.oc-mark-style:hover,
 .oc-fullscreen:hover {
-  background: var(--oc-raised-hover);
+  background: var(--oc-hud-glass-hover);
+  box-shadow: inset 0 0 0 1px var(--oc-hud-line-strong);
+}
+.oc-stop-share svg,
+.oc-take-control svg,
+.oc-keyboard svg,
+.oc-mark-style svg,
+.oc-fullscreen svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+.oc-keyboard,
+.oc-mark-style,
+.oc-fullscreen {
+  padding: 6px;
+}
+/* Red only as the icon's tint. */
+.oc-stop-share svg {
+  width: 12px;
+  height: 12px;
+  color: var(--oc-danger-text);
+}
+/* Driving: the button holds the accent as a hairline and a faint glow. */
+.oc-take-control[data-driving="true"] {
+  box-shadow:
+    inset 0 0 0 1px oklch(88% 0.075 215 / 55%),
+    0 0 12px oklch(86% 0.09 225 / 22%);
 }
 /* Full screen, the way back is a labelled button, not only an icon. A phone has no room for the
    label beside Take control and Stop sharing: there the icon stays where the caller tapped it. */
 .oc-fullscreen[data-on="true"] {
-  padding: 7px 14px 7px 10px;
+  padding: 6px 12px 6px 8px;
 }
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) {
   .oc-fullscreen[data-on="true"] {
-    padding: 7px;
+    padding: 6px;
   }
   .oc-fullscreen span {
     display: none;
+  }
+  /* No room for the label beside the buttons: the badge is its point of light alone, the words kept
+     for screen readers. */
+  .oc-presenting {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+  }
+  .oc-presenting::before {
+    margin: 0;
+  }
+  .oc-presenting b,
+  .oc-presenting span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 }
 /* A mouse and keyboard drive the screen as they are; only a touch screen needs the Keyboard button. */
@@ -1059,15 +1110,17 @@ body {
     display: none;
   }
 }
-/* Driving: an accent frame round the screen, as Meet marks a remote-controlled tab. */
+/* Driving: a hairline of the accent round the screen with a faint inner glow, as Meet marks a
+   remote-controlled tab. */
 .oc-screenstage[data-driving="true"]::after {
   content: "";
   position: absolute;
   inset: 0;
-  border: 2px solid var(--oc-accent-ring);
+  border: 1px solid oklch(88% 0.075 215 / 50%);
   border-radius: inherit;
-  box-shadow: inset 0 0 24px var(--oc-accent-soft);
+  box-shadow: inset 0 0 32px oklch(86% 0.09 225 / 12%);
   pointer-events: none;
+  animation: oc-fade var(--oc-hud-in) var(--oc-hud-ease);
 }
 /* The field the phone's keyboard types into: on the page so it can take focus, never seen. Its 16px
    font keeps iOS from zooming the page when it does. */
@@ -1094,15 +1147,18 @@ body {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 4px 4px 14px;
-  border-radius: 999px;
-  background: var(--oc-glass-strong);
-  box-shadow: inset 0 0 0 1px var(--oc-stroke);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  font-size: 13px;
+  padding: 4px 4px 4px 10px;
+  border-radius: var(--oc-hud-r);
+  background: var(--oc-hud-glass);
+  box-shadow: inset 0 0 0 1px var(--oc-hud-line);
+  backdrop-filter: var(--oc-hud-blur);
+  -webkit-backdrop-filter: var(--oc-hud-blur);
+  color: var(--oc-hud-text);
+  font-size: 12px;
+  line-height: 16px;
   font-weight: 500;
-  animation: oc-fade var(--oc-fast) var(--oc-ease);
+  letter-spacing: 0.01em;
+  animation: oc-fade var(--oc-hud-in) var(--oc-hud-ease);
 }
 .oc-screenstage .oc-agent {
   top: 60px;
@@ -1110,41 +1166,41 @@ body {
 .oc-agent span {
   margin-right: 4px;
 }
+/* Its state is a still point of light: pale cyan working, soft violet paused. Nothing pulses. */
 .oc-agent span::before {
   content: "";
   display: inline-block;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   margin-right: 8px;
   vertical-align: 2px;
   border-radius: 50%;
   background: var(--oc-live);
-  box-shadow: 0 0 0 3px oklch(71.39% 0.1762 153.08 / 24%);
-  animation: oc-pulse 1.6s var(--oc-ease) infinite;
+  box-shadow: 0 0 6px var(--oc-hud-glow);
 }
 .oc-agent[data-state="paused"] span::before {
   background: var(--oc-waiting);
-  box-shadow: 0 0 0 3px oklch(81.24% 0.1619 81.39 / 24%);
-  animation: none;
+  box-shadow: 0 0 6px oklch(80% 0.085 290 / 45%);
 }
 .oc-agent button {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
-  background: var(--oc-glass-hover);
-  color: var(--oc-text);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--oc-hud-text);
   cursor: pointer;
+  transition: background var(--oc-hud-in) var(--oc-hud-ease);
 }
 .oc-agent button:hover {
-  background: oklch(100% 0 0 / 24%);
+  background: oklch(100% 0 0 / 10%);
 }
 .oc-agent svg {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
 }
 
 /* The action log: the agent's last few steps and inputs, top left, under the presenting label. */
@@ -1163,27 +1219,33 @@ body {
   list-style: none;
   pointer-events: none;
 }
+/* Over a shared screen it sits at the bottom left, newest line lowest, ⚡'s "Next" line among them:
+   nothing of it covers the page's top, where titles and toolbars live. */
 .oc-screenstage .oc-log {
-  top: 60px;
+  top: auto;
+  bottom: 12px;
+  left: 12px;
 }
 .oc-log li {
-  padding: 5px 10px;
-  border-radius: var(--oc-r-sm);
-  background: var(--oc-glass-strong);
-  box-shadow: inset 0 0 0 1px var(--oc-stroke);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--oc-hud-glass);
+  box-shadow: inset 0 0 0 1px var(--oc-hud-line);
+  backdrop-filter: var(--oc-hud-blur);
+  -webkit-backdrop-filter: var(--oc-hud-blur);
+  color: var(--oc-hud-text);
   font-size: 12px;
   line-height: 16px;
-  letter-spacing: 0;
-  animation: oc-fade var(--oc-fast) var(--oc-ease);
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  animation: oc-fade var(--oc-hud-in) var(--oc-hud-ease);
 }
 .oc-log li[data-kind="action"] {
   color: var(--oc-text-sub);
 }
 
 /* The agent hands the caller a step: in the presenting label's place until they press Done or give
-   back control. */
+   back control. Glass, held by a hairline and glow of the accent. */
 .oc-handoff {
   position: absolute;
   z-index: 1;
@@ -1194,16 +1256,19 @@ body {
   gap: 12px;
   box-sizing: border-box;
   max-width: calc(100% - 20px);
-  padding: 6px 6px 6px 16px;
-  border-radius: 22px;
-  background: var(--oc-accent);
+  padding: 4px 4px 4px 12px;
+  border-radius: var(--oc-hud-r);
+  background: var(--oc-hud-glass);
   box-shadow:
-    0 0 0 4px var(--oc-accent-soft),
-    var(--oc-shadow);
-  color: #fff;
-  font-size: 13px;
-  line-height: 18px;
-  animation: oc-menu 200ms var(--oc-ease);
+    inset 0 0 0 1px oklch(88% 0.075 215 / 55%),
+    0 0 16px oklch(86% 0.09 225 / 22%);
+  backdrop-filter: var(--oc-hud-blur);
+  -webkit-backdrop-filter: var(--oc-hud-blur);
+  color: var(--oc-hud-text);
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: 0.01em;
+  animation: oc-menu var(--oc-hud-in) var(--oc-hud-ease);
 }
 .oc-stage-bar .oc-handoff {
   position: static;
@@ -1218,32 +1283,34 @@ body {
   -webkit-line-clamp: 2;
 }
 .oc-handoff b {
-  font-weight: 600;
+  font-weight: 500;
 }
 .oc-handoff button {
   flex: none;
-  min-height: 32px;
-  padding: 6px 16px;
+  min-height: 28px;
+  padding: 6px 12px;
   border: 0;
-  border-radius: 999px;
-  background: #fff;
-  color: oklch(47.07% 0.2134 266.52);
+  border-radius: 6px;
+  background: oklch(100% 0 0 / 6%);
+  box-shadow: inset 0 0 0 1px var(--oc-hud-line-strong);
+  color: var(--oc-hud-text);
   font: inherit;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
 }
 .oc-handoff button:hover {
-  background: oklch(91.2% 0.0421 266.32);
+  background: oklch(100% 0 0 / 12%);
 }
 .oc-handoff button:focus-visible {
-  outline-color: #fff;
+  outline-color: var(--oc-hud);
 }
 .oc-handoff ~ .oc-log {
   top: 128px;
 }
 
-/* The agent's pointer on the shared browser, over the screen's letterboxed box (its frame's shape,
-   `--oc-sar`, follows the call's); it never takes a tap. */
+/* What the page draws over the shared screen: the screen's letterboxed box (its frame's shape,
+   `--oc-sar`, follows the call's), so it scales and moves with the video. It never takes a tap:
+   clicks reach the stage under it. */
 .oc-screenmap {
   position: absolute;
   inset: 0;
@@ -1251,7 +1318,13 @@ body {
   height: min(100cqh, 100cqw / var(--oc-sar, 16 / 9));
   margin: auto;
   pointer-events: none;
+  /* A trail's flight is in fractions of this box. */
+  container-type: size;
 }
+.oc-screenmap * {
+  pointer-events: none;
+}
+/* The browser's own pointer, where the bot last moved it (the browser draws none of its own). */
 .oc-cursor {
   position: absolute;
   transition:
@@ -1262,52 +1335,319 @@ body {
   position: absolute;
   top: -1px;
   left: -1px;
-  width: 22px;
-  height: 22px;
-  fill: var(--oc-accent);
-  stroke: #fff;
-  stroke-width: 1.5px;
+  width: 18px;
+  height: 18px;
+  fill: oklch(20% 0 0 / 85%);
+  stroke: oklch(100% 0 0 / 85%);
+  stroke-width: 1.25px;
   stroke-linejoin: round;
-  filter: drop-shadow(0 2px 4px oklch(0% 0 0 / 40%));
 }
 .oc-cursor i {
   position: absolute;
-  top: -18px;
-  left: -18px;
-  width: 36px;
-  height: 36px;
-  border: 2px solid var(--oc-accent-ring);
+  top: -14px;
+  left: -14px;
+  width: 28px;
+  height: 28px;
+  border: 1.5px solid oklch(100% 0 0 / 60%);
   border-radius: 50%;
   box-sizing: border-box;
   opacity: 0;
-  animation: oc-ripple 600ms ease-out;
+  animation: oc-ripple 500ms ease-out;
 }
 @keyframes oc-ripple {
   from {
-    scale: 0.2;
-    opacity: 1;
+    scale: 0.3;
+    opacity: 0.8;
   }
 }
 
-/* ⚡ fast mode's marks over the shared screen, in its frame's pixels; amber unless the bot picks a colour. */
-.oc-overlays {
+/* A trail, where the agent is about to click: a small point of light glides in along a hairline, then
+   a thin ring closes on the spot; each move eases out in under 200 ms, and all of it is gone within
+   about 700 ms (the page drops it after TRAIL_MS). */
+.oc-trail {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   overflow: visible;
-  color: var(--oc-waiting);
+}
+.oc-trail line {
+  stroke: var(--oc-mark, var(--oc-hud));
+  stroke-width: 1px;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  opacity: 0.5;
+  animation:
+    oc-trail-draw 200ms var(--oc-hud-ease) forwards,
+    oc-fade-out 160ms 220ms ease-out forwards;
+}
+@keyframes oc-trail-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes oc-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+.oc-trail-dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: var(--oc-mark, var(--oc-hud));
+  box-shadow: 0 0 8px 1px var(--oc-hud-glow);
+  animation:
+    oc-fly 200ms var(--oc-hud-ease),
+    oc-fade-out 160ms 520ms ease-out forwards;
+}
+/* The dot glides in from where the pointer was, in fractions of the frame's box. */
+@keyframes oc-fly {
+  from {
+    translate: calc(var(--oc-dx) * 100cqw) calc(var(--oc-dy) * 100cqh);
+  }
+}
+.oc-aim {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  border: 1px solid var(--oc-mark, var(--oc-hud));
+  border-radius: 50%;
+  box-sizing: border-box;
+  box-shadow:
+    0 0 8px var(--oc-hud-glow),
+    inset 0 0 6px oklch(86% 0.09 225 / 25%);
+  opacity: 0;
+  animation: oc-aim 480ms 160ms var(--oc-hud-ease) forwards;
+}
+@keyframes oc-aim {
+  from {
+    scale: 1.6;
+    opacity: 0;
+  }
+  40% {
+    scale: 1;
+    opacity: 0.9;
+  }
+  to {
+    scale: 1;
+    opacity: 0;
+  }
+}
+
+/* The agent's marks over the shared screen, in its frame's pixels but stroked thin in screen pixels
+   with a soft glow of their own colour: the HUD's pale cyan unless the agent or the caller picks one. */
+.oc-overlays {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  color: var(--oc-hud);
   fill: none;
   stroke: currentColor;
-  stroke-width: 6px;
+  stroke-width: 1.5px;
   stroke-linecap: round;
   stroke-linejoin: round;
-  filter: drop-shadow(0 2px 6px oklch(0% 0 0 / 60%));
 }
-.oc-overlays text {
-  fill: currentColor;
-  stroke: oklch(0% 0 0 / 70%);
-  stroke-width: 8px;
-  paint-order: stroke;
-  font: 600 44px system-ui, sans-serif;
+.oc-overlays * {
+  vector-effect: non-scaling-stroke;
+}
+/* A hairline of dark under the glow keeps a pale mark crisp on a white page as on a dark one. */
+.oc-mark {
+  opacity: 0.95;
+  filter: drop-shadow(0 0 1px oklch(0% 0 0 / 55%)) drop-shadow(0 0 5px color-mix(in oklch, currentColor 60%, transparent));
+  animation: oc-mark-in var(--oc-hud-in) var(--oc-hud-ease);
+}
+@keyframes oc-mark-in {
+  from {
+    opacity: 0;
+  }
+}
+/* ⚡'s own target: a hairline ring inside four corner brackets that close on it, then fade; only the
+   caption stays for the step. */
+.oc-mark[data-fleeting="true"] {
+  animation: oc-fleeting 600ms var(--oc-hud-ease) forwards;
+}
+.oc-mark[data-fleeting="true"] circle {
+  stroke-width: 1px;
+  opacity: 0.7;
+}
+.oc-mark[data-fleeting="true"] .oc-brackets {
+  stroke-width: 2px;
+}
+.oc-brackets {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: oc-lock var(--oc-hud-in) var(--oc-hud-ease);
+}
+@keyframes oc-lock {
+  from {
+    scale: 1.4;
+  }
+}
+/* In and closed on the target within 180 ms, held, then gone by 600 ms. */
+@keyframes oc-fleeting {
+  from {
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+    animation-timing-function: ease-in;
+  }
+  to {
+    opacity: 0;
+  }
+}
+/* A mark's text: one short line of light type in a small frosted pill beside its shape, a point of
+   the mark's colour first. */
+.oc-pill {
+  position: absolute;
+  max-width: min(60cqw, 320px);
+  overflow: hidden;
+  padding: 0.3em 0.75em 0.3em 0.6em;
+  border-radius: 6px;
+  background: var(--oc-hud-glass);
+  box-shadow: inset 0 0 0 1px var(--oc-hud-line);
+  backdrop-filter: var(--oc-hud-blur);
+  -webkit-backdrop-filter: var(--oc-hud-blur);
+  color: var(--oc-hud-text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  animation: oc-mark-in var(--oc-hud-in) var(--oc-hud-ease);
+}
+.oc-pill::before {
+  content: "";
+  display: inline-block;
+  width: 0.42em;
+  height: 0.42em;
+  margin-right: 0.55em;
+  border-radius: 50%;
+  background: var(--oc-mark, var(--oc-hud));
+  box-shadow: 0 0 6px var(--oc-hud-glow);
+  vertical-align: 0.12em;
+}
+.oc-pill[data-place="below"] {
+  translate: -50% 8px;
+}
+.oc-pill[data-place="above"] {
+  translate: -50% calc(-100% - 8px);
+}
+.oc-pill[data-place="at"] {
+  translate: 0 -100%;
+}
+/* Reduced motion: no glide or closing in. The trail shows still, its dot and ring at rest, until the
+   page drops it; ⚡'s marks show only their caption. */
+@media (prefers-reduced-motion: reduce) {
+  .oc-trail line {
+    display: none;
+  }
+  .oc-aim {
+    opacity: 0.6;
+  }
+  .oc-mark[data-fleeting="true"] {
+    opacity: 0;
+  }
+}
+
+/* The caller's mark style: a colour over the agent's and a text size, from the stage's palette button. */
+.oc-markwrap {
+  position: relative;
+}
+.oc-markmenu {
+  position: absolute;
+  top: calc(100% + 6px);
+  /* The palette leads the stage's buttons, so the menu opens rightward, over them: on a phone a
+     right-aligned menu would run off the screen's left edge. */
+  left: 0;
+  z-index: 5;
+  width: 216px;
+  padding: 12px;
+  border-radius: 10px;
+  background: oklch(13% 0.006 260 / 78%);
+  box-shadow:
+    inset 0 0 0 1px var(--oc-hud-line),
+    var(--oc-shadow);
+  backdrop-filter: var(--oc-hud-blur);
+  -webkit-backdrop-filter: var(--oc-hud-blur);
+  color: var(--oc-hud-text);
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: 0.01em;
+  animation: oc-menu var(--oc-hud-in) var(--oc-hud-ease);
+}
+.oc-markmenu p {
+  margin: 0 0 8px;
+  color: var(--oc-text-sub);
+}
+.oc-markmenu p + div {
+  margin-bottom: 12px;
+}
+.oc-markmenu div:last-child {
+  margin-bottom: 0;
+}
+.oc-swatches,
+.oc-textsizes {
+  display: flex;
+  gap: 6px;
+}
+.oc-swatch {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--oc-swatch);
+  box-shadow: inset 0 0 0 1px oklch(100% 0 0 / 18%);
+  cursor: pointer;
+  transition: box-shadow var(--oc-hud-in) var(--oc-hud-ease);
+}
+/* "Agent's colours": the HUD's own pale cyan into soft violet, for "whatever the agent picks". */
+.oc-swatch[data-auto="true"] {
+  background: linear-gradient(135deg, var(--oc-hud), var(--oc-hud-violet));
+}
+.oc-swatch[aria-pressed="true"] {
+  box-shadow:
+    0 0 0 2px oklch(13% 0.006 260),
+    0 0 0 3px var(--oc-hud-text),
+    0 0 10px var(--oc-hud-glow);
+}
+.oc-textsizes button {
+  flex: 1;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--oc-hud-line);
+  color: var(--oc-text-sub);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    box-shadow var(--oc-hud-in) var(--oc-hud-ease),
+    color var(--oc-hud-in) var(--oc-hud-ease);
+}
+.oc-textsizes button:hover {
+  color: var(--oc-hud-text);
+}
+.oc-textsizes button[aria-pressed="true"] {
+  background: oklch(100% 0 0 / 8%);
+  box-shadow:
+    inset 0 0 0 1px oklch(88% 0.075 215 / 60%),
+    0 0 10px oklch(86% 0.09 225 / 20%);
+  color: var(--oc-hud-text);
 }
 
 /* The shared browser's tabs, and a toolbar with its address bar, above the screen. */
