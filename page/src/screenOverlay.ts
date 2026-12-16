@@ -92,12 +92,13 @@ export function freehandPath(points: readonly (readonly [number, number])[]): st
 /** The caller's own look for marks: a colour over the agent's, and a text scale. Kept per caller. */
 export type MarkStyle = { color: string | null; textScale: number };
 export const DEFAULT_MARK_STYLE: MarkStyle = { color: null, textScale: 1 };
+/** Pale, cool tints (Tailwind cyan-200, violet-300, rose-300, slate-300) that glow on dark glass: no
+ *  saturated primaries. */
 export const MARK_COLORS = [
-  { label: "Amber", value: "#f5a524" },
-  { label: "Red", value: "#ff4d4f" },
-  { label: "Green", value: "#22c55e" },
-  { label: "Blue", value: "#38bdf8" },
-  { label: "Pink", value: "#e879f9" },
+  { label: "Ice", value: "#a5f3fc" },
+  { label: "Lilac", value: "#c4b5fd" },
+  { label: "Rose", value: "#fda4af" },
+  { label: "Silver", value: "#cbd5e1" },
   { label: "White", value: "#ffffff" },
 ] as const;
 export const TEXT_SCALES = [

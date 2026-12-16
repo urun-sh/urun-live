@@ -178,9 +178,9 @@ describe("CallRoom fast mode", () => {
     const mark = () => container.querySelector<SVGGElement>(".oc-mark");
     expect(mark()?.style.color).toBe("#00f");
     await act(async () => container.querySelector<HTMLButtonElement>(".oc-mark-style")?.click());
-    await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='Red']")?.click());
+    await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='Rose']")?.click());
     await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='Text size L']")?.click());
-    expect(mark()?.style.color).toBe("#ff4d4f");
+    expect(mark()?.style.color).toBe("#fda4af");
     expect(container.querySelector<HTMLElement>(".oc-pill")?.style.fontSize).toBe("18px");
 
     act(() => root?.unmount());
@@ -188,7 +188,7 @@ describe("CallRoom fast mode", () => {
     started.length = 0;
     onNotice = await liveCall();
     await show();
-    expect(mark()?.style.color).toBe("#ff4d4f");
+    expect(mark()?.style.color).toBe("#fda4af");
     expect(container.querySelector<HTMLElement>(".oc-pill")?.style.fontSize).toBe("18px");
   });
 });

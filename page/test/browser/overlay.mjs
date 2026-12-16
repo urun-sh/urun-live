@@ -268,9 +268,34 @@ describe("the agent's marks on the call page", () => {
 
   test("the caller's mark style menu", async () => {
     await page.click(".oc-mark-style");
-    await page.click("[aria-label='Red']");
+    await page.click("[aria-label='Rose']");
     await page.click("[aria-label='Text size L']");
-    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".oc-mark")).color), "rgb(255, 77, 79)");
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".oc-mark")).color), "rgb(253, 164, 175)");
     await page.screenshot({ path: path.join(shots, "mark-style-menu.png") });
+  });
+
+  test("the share chrome: presenting with the agent working, then the caller driving", async () => {
+    await page.click("[aria-label='Agent\\'s colours']");
+    await page.click("[aria-label='Text size M']");
+    await page.click(".oc-mark-style");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await share("desktop", 1920, 1080, 1440, 810);
+    await page.evaluate(() => {
+      window.notice({ type: "agent", state: "working" });
+      window.notice({ type: "activity", kind: "step", text: "Opening the compose window" });
+      window.notice({ type: "overlay", id: "fast-next", overlay: { id: "fast-next", shape: "text", x: 48, y: 1032, text: "Next: Compose" } });
+    });
+    await page.waitForSelector(".oc-agent");
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(shots, "chrome-presenting-working.png") });
+    await page.evaluate(() => {
+      window.notice({ type: "overlay", id: "fast-next", overlay: null });
+      window.notice({ type: "agent", state: "idle" });
+      window.notice({ type: "control", human: true, source: "desktop" });
+    });
+    await page.waitForSelector(".oc-take-control[data-driving='true']");
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(shots, "chrome-driving.png") });
+    await page.evaluate(() => window.notice({ type: "control", human: false, source: "desktop" }));
   });
 });

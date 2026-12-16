@@ -941,6 +941,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
                           if (share.computer) call.current?.setShare("computer", false);
                         }}
                       >
+                        <Icon path={STOP} />
                         Stop sharing
                       </button>
                     </>
@@ -1406,19 +1407,28 @@ const PILL_MIN_PX = 11;
 const PILL_MAX_PX = 22;
 
 /** One mark's shape, in screen-frame pixels: circle centred on (x, y), arrow to (x + w, y + h), box from
- *  its top-left, freehand through its points; a text mark has no shape, only its caption. Thin and
- *  translucent; ⚡'s own marks (not the agent's) fade their shape within 600 ms. The caller's colour,
- *  when they picked one, wins over the agent's. */
+ *  its top-left, freehand through its points; a text mark has no shape, only its caption. Thin, with a
+ *  soft glow; ⚡'s own marks (not the agent's) fade their shape within 600 ms, and its circle is a target:
+ *  a hairline ring inside corner brackets that close on it. The caller's colour, when they picked one,
+ *  wins over the agent's. */
 function OverlayMark({ mark, style }: { mark: ScreenOverlay; style: MarkStyle }) {
+  const fleeting = mark.by !== "agent";
   const look: CSSProperties = {
     color: style.color ?? mark.color,
     strokeWidth: mark.width ? Math.min(mark.width, MARK_STROKE_MAX) : undefined,
   };
   let shape: ReactNode = null;
   switch (mark.shape) {
-    case "circle":
-      shape = <circle cx={mark.x} cy={mark.y} r={(mark.w ?? CIRCLE_D) / 2} />;
+    case "circle": {
+      const r = (mark.w ?? CIRCLE_D) / 2;
+      shape = (
+        <>
+          <circle cx={mark.x} cy={mark.y} r={r} />
+          {fleeting ? <path className="oc-brackets" d={bracketsPath(mark.x, mark.y, r)} /> : null}
+        </>
+      );
       break;
+    }
     case "box":
       shape = <rect x={mark.x} y={mark.y} width={mark.w ?? BOX_W} height={mark.h ?? BOX_H} rx={8} />;
       break;
@@ -1437,10 +1447,29 @@ function OverlayMark({ mark, style }: { mark: ScreenOverlay; style: MarkStyle })
     }
   }
   return (
-    <g className="oc-mark" data-shape={mark.shape} data-fleeting={mark.by === "agent" ? undefined : "true"} style={look}>
+    <g className="oc-mark" data-shape={mark.shape} data-fleeting={fleeting ? "true" : undefined} style={look}>
       {shape}
     </g>
   );
+}
+
+/** Four corner brackets round a circle of radius r at (x, y): the corners of the square it fits in, so
+ *  they reach no lower than the circle and its caption keeps clear; each arm 40% of r long. */
+function bracketsPath(x: number, y: number, r: number): string {
+  const s = r;
+  const a = r * 0.4;
+  return [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+  ]
+    .map(([dx, dy]) => {
+      const cx = x + dx * s;
+      const cy = y + dy * s;
+      return `M${cx} ${cy - dy * a}L${cx} ${cy}L${cx - dx * a} ${cy}`;
+    })
+    .join("");
 }
 
 /** A mark's text: one short line in a small translucent pill beside its shape (never over it), or a
