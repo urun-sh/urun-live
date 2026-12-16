@@ -261,6 +261,8 @@ export class LiveController {
 	#frontDoor: FrontDoor | undefined;
 	/** ⚡ fast mode's Dexter session, held while fast mode is on: plays the planner's dexter() steps. */
 	#dexter: HeldDexter | undefined;
+	/** Resolves once the last released Dexter session is terminated. */
+	#dexterClosed: Promise<void> = Promise.resolve();
 	/** The modules the voice agent wrote this call; they join every front door ⚡ opens. */
 	#modules: Module[] = [];
 	/** The voice agent is writing a module: its reply text so far, hidden from the caller. */
@@ -382,7 +384,7 @@ export class LiveController {
 			this.#status(undefined);
 			this.#connection?.close();
 			this.#connection = undefined;
-			this.#endBridge(`uRun Live failed to start: ${error instanceof Error ? error.message : String(error)}`);
+			void this.#endBridge(`uRun Live failed to start: ${error instanceof Error ? error.message : String(error)}`);
 			throw error;
 		} finally {
 			this.#starting = false;
@@ -637,17 +639,16 @@ export class LiveController {
 		else void create.export(frame.aspect);
 	}
 
-	stop(): void {
+	/** Ends the call; resolves once its Dexter session is terminated (dexter-held.ts). */
+	stop(): Promise<void> {
 		const connection = this.#connection;
 		this.#connection = undefined;
-		this.#mic.stop();
-		this.#speaker.stop();
-		this.#stopVideo();
-		this.#endBridge("stopped");
+		const released = this.#endBridge("stopped");
 		connection?.close();
 		this.#open = [];
 		this.#status(undefined);
 		this.#ctx?.ui.setWidget(STATUS_KEY, undefined);
+		return released;
 	}
 
 	/** Injects typed user speech (no microphone), e.g. `/urun-live say …`. */
@@ -913,8 +914,25 @@ export class LiveController {
 		});
 	}
 
-	/** Sends `ended` to the browser and closes the bridge, if there is one. */
-	#endBridge(reason: string): void {
+	/**
+	 * Ends the call's media, sends `ended` to the browser and closes the bridge, if there is one: every end of a call
+	 * (stop, the session's close, a failed start) comes here. The held Dexter session is released last, whatever
+	 * threw before it; resolves once it is terminated.
+	 */
+	#endBridge(reason: string): Promise<void> {
+		let released = Promise.resolve();
+		try {
+			this.#mic.stop();
+			this.#speaker.stop();
+			this.#stopVideo();
+			this.#endMedia(reason);
+		} finally {
+			released = this.#releaseDexter();
+		}
+		return released;
+	}
+
+	#endMedia(reason: string): void {
 		const bridge = this.#bridge;
 		this.#bridge = undefined;
 		this.#bridgeReady = false;
@@ -1265,7 +1283,7 @@ export class LiveController {
 	 * ⚡ on shows the caller "⚡ unavailable"; the page hears the state now in force.
 	 */
 	setFast(on: boolean): void {
-		this.#requireConnection();
+		const connection = this.#requireConnection();
 		if (on === this.#fast || this.#switching) {
 			this.#sendFast();
 			return;
@@ -1289,7 +1307,8 @@ export class LiveController {
 			.finally(() =>
 				this.#guard(() => {
 					this.#switching = false;
-					if (this.#fast) this.#startFast();
+					// A call that ended meanwhile released Dexter: nothing reopens it.
+					if (this.#fast && this.#connection === connection) this.#startFast();
 					else this.#releaseDexter();
 					this.#armShareIdle();
 					this.#status(unavailable ? "⚡ unavailable" : this.#idleStatus());
@@ -1518,14 +1537,15 @@ export class LiveController {
 	#holdDexter(): void {
 		const credentials = this.#credentials;
 		if (this.#dexter || !credentials) return;
-		this.#dexter = new HeldDexter({ apiKey: credentials.apiKey, log: line => this.#notify(line, "info") });
+		this.#dexter = new HeldDexter({ apiKey: credentials.apiKey, log: line => this.#notify(line, "info"), attached: () => this.active });
 	}
 
-	/** Terminates the held Dexter session. */
-	#releaseDexter(): void {
+	/** Terminates the held Dexter session; resolves once it is. */
+	#releaseDexter(): Promise<void> {
 		const dexter = this.#dexter;
 		this.#dexter = undefined;
-		void dexter?.close();
+		if (dexter) this.#dexterClosed = dexter.close();
+		return this.#dexterClosed;
 	}
 
 	#sendFast(): void {
@@ -1850,10 +1870,7 @@ export class LiveController {
 	#onClosed(code: number, reason: string): void {
 		if (!this.#connection) return;
 		this.#connection = undefined;
-		this.#mic.stop();
-		this.#speaker.stop();
-		this.#stopVideo();
-		this.#endBridge(`uRun Live ended (${code} ${reason || "closed"})`);
+		void this.#endBridge(`uRun Live ended (${code} ${reason || "closed"})`);
 		this.#status(undefined);
 		this.#notify(`uRun Live ended (${code} ${reason || "closed"}).`, code === 1000 ? "info" : "warning");
 	}

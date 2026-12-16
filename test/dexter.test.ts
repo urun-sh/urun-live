@@ -24,10 +24,16 @@ afterEach(() => {
 	for (const server of servers.splice(0)) server.stop(true);
 });
 
-/** A hub that queues the session for `queued` polls, then runs it with an SFU grant on its own port, or fails it. */
-function stubHub(queued: number, then: "running" | "failed" = "running") {
+/**
+ * A hub that queues the session for `queued` polls, then runs it with an SFU grant on its own port, or fails it.
+ * A `stuck` stream's upgrade never answers: it neither opens nor fails.
+ */
+function stubHub(queued: number, then: "running" | "failed" = "running", stuck?: string) {
 	const calls: { method: string; path: string; auth: string | null; body: unknown }[] = [];
 	const streams: Record<string, ServerWebSocket<Stream>> = {};
+	/** The streams dialed, and those the client closed. */
+	const dialed: string[] = [];
+	const closed: string[] = [];
 	const up: Uint8Array[] = [];
 	let polls = 0;
 	let opened = () => {};
@@ -40,6 +46,8 @@ function stubHub(queued: number, then: "running" | "failed" = "running") {
 			const url = new URL(request.url);
 			const stream = url.pathname.match(/^\/stream\/hub-1\/(thin_up|thin_down)$/);
 			if (stream) {
+				dialed.push(stream[1]);
+				if (stream[1] === stuck) return new Promise<Response>(() => {});
 				const protocol = request.headers.get("sec-websocket-protocol");
 				const data: Stream = { name: stream[1], query: url.searchParams, protocol };
 				return srv.upgrade(request, { data }) ? undefined : new Response("no", { status: 400 });
@@ -66,6 +74,9 @@ function stubHub(queued: number, then: "running" | "failed" = "running") {
 			message(ws, data) {
 				if (ws.data.name === "thin_up" && typeof data !== "string") up.push(new Uint8Array(data));
 			},
+			close(ws) {
+				closed.push(ws.data.name);
+			},
 		},
 	});
 	servers.push(server);
@@ -78,7 +89,7 @@ function stubHub(queued: number, then: "running" | "failed" = "running") {
 		frame.set(payload, 2);
 		streams.thin_down.send(frame);
 	};
-	return { hubUrl, calls, streams, up, bothOpen, down };
+	return { hubUrl, calls, streams, dialed, closed, up, bothOpen, down };
 }
 
 /** Waits for `predicate` over a few event-loop turns. */
@@ -174,6 +185,17 @@ describe("DexterSession", () => {
 		const hub = stubHub(0, "failed");
 		await expect(DexterSession.open({ apiKey: "key-1", hubUrl: hub.hubUrl })).rejects.toThrow("dexter session hub-1 failed: no gpu");
 		expect(hub.calls.map(c => c.path)).toContain("/v1/sessions/hub-1:terminate");
+	});
+
+	it("terminates the session and closes its streams when stopped while a stream is still opening", async () => {
+		const hub = stubHub(0, "running", "thin_down");
+		const stop = new AbortController();
+		const opening = DexterSession.open({ apiKey: "key-1", hubUrl: hub.hubUrl, signal: stop.signal });
+		await until(() => hub.dialed.includes("thin_down"));
+		stop.abort();
+		await expect(opening).rejects.toThrow("dexter stream thin_down did not open: stopped");
+		expect(hub.calls.filter(c => c.path === "/v1/sessions/hub-1:terminate")).toHaveLength(1);
+		await until(() => hub.closed.includes("thin_up"));
 	});
 });
 

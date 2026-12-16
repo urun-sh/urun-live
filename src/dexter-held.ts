@@ -10,7 +10,9 @@
  * idle or not. So the hold renews it: RENEW_MS after a session runs, the next one opens beside it and
  * takes over once ready and no step plays on the old one, which is then terminated. A dropped
  * connection opens a new session, and a failed open retries with backoff. close() (fast mode off,
- * the call over) terminates every session of the hold, and nothing reopens after it.
+ * the call over) terminates every session of the hold, and nothing reopens after it. A hold with no
+ * call attached (`attached`) for IDLE_MS closes itself: whatever the call's end missed, a hold nobody
+ * is on does not renew forever.
  *
  * A step is upstream's pointer play (vla_client 959f53a `Play` and `StepPlayer`, EndRule.RELEASE).
  * First `session_begin` and the instruction go up. Then at control_hz the newest still and the
@@ -35,6 +37,8 @@ import { X11Input } from "./x11-input";
 export const VIEW = { w: 1280, h: 720 } as const;
 const VIEW_RECT: Rect = { x: 0, y: 0, w: VIEW.w, h: VIEW.h };
 export const KEEPALIVE_MS = 20_000;
+/** A hold with no call attached this long closes, checked each keepalive. */
+export const IDLE_MS = 60_000;
 /** A session's age, from running, at which the hold opens its replacement: well before Dexter stops answering. */
 export const RENEW_MS = 90_000;
 const RETRY_MS = 2_000;
@@ -85,10 +89,13 @@ export interface HeldDexterOptions {
 	/** The hub that runs the `dexter` app; DexterSession's default when unset. */
 	hubUrl?: string;
 	log: (line: string) => void;
+	/** A call is attached to the hold: false for {@link idleMs} closes it. */
+	attached: () => boolean;
 	/** Opens one connection; {@link DexterSession.open} unless a test stands in. */
 	open?: (options: DexterOptions) => Promise<DexterLink>;
 	keepaliveMs?: number;
 	renewMs?: number;
+	idleMs?: number;
 }
 
 /** One ready connection: replies routed to whoever waits for them, `actions` to the playing step. */
@@ -155,6 +162,8 @@ export class HeldDexter {
 	#playingOn: Link | undefined;
 	#keepalive: ReturnType<typeof setInterval>;
 	#loop: Promise<void>;
+	/** When a call was last attached. */
+	#attachedAt = Date.now();
 
 	constructor(options: HeldDexterOptions) {
 		this.#options = options;
@@ -256,8 +265,14 @@ export class HeldDexter {
 		if (capture.x !== 0 || capture.y !== 0 || capture.w !== VIEW.w || capture.h !== VIEW.h) throw new Error(`Dexter captures ${capture.w}x${capture.h}, not the whole ${VIEW.w}x${VIEW.h} view`);
 	}
 
-	/** Traffic both ways on an idle connection: a keepalive up, and a view whose view_set comes back down. */
+	/** Traffic both ways on an idle connection: a keepalive up, and a view whose view_set comes back down. Closes the hold once no call was attached for idleMs. */
 	#beat(): void {
+		if (this.#options.attached()) this.#attachedAt = Date.now();
+		else if (Date.now() - this.#attachedAt >= (this.#options.idleMs ?? IDLE_MS)) {
+			this.#options.log(`uRun Live: no call attached to the held Dexter session for ${Math.round((Date.now() - this.#attachedAt) / 1000)} s; terminating it.`);
+			void this.close();
+			return;
+		}
 		const link = this.#link;
 		if (!link || this.#playing || link.closed) return;
 		try {
