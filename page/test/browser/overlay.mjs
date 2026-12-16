@@ -274,7 +274,7 @@ describe("the agent's marks on the call page", () => {
     await page.screenshot({ path: path.join(shots, "mark-style-menu.png") });
   });
 
-  test("the share chrome: presenting with the agent working, then the caller driving", async () => {
+  test("the share chrome: presenting with the agent working and its log at the bottom left, then the caller driving", async () => {
     await page.click("[aria-label='Agent\\'s colours']");
     await page.click("[aria-label='Text size M']");
     await page.click(".oc-mark-style");
@@ -283,13 +283,16 @@ describe("the agent's marks on the call page", () => {
     await page.evaluate(() => {
       window.notice({ type: "agent", state: "working" });
       window.notice({ type: "activity", kind: "step", text: "Opening the compose window" });
-      window.notice({ type: "overlay", id: "fast-next", overlay: { id: "fast-next", shape: "text", x: 48, y: 1032, text: "Next: Compose" } });
+      window.notice({ type: "activity", kind: "step", text: "Next: Compose" });
     });
     await page.waitForSelector(".oc-agent");
     await page.waitForTimeout(300);
+    // The log, ⚡'s Next line last, keeps off the top of the shared page.
+    const log = await rectOf(".oc-log");
+    const stage = await rectOf(".oc-screenstage");
+    assert.ok(log.top > stage.top + stage.height / 2, `the log (top ${log.top.toFixed(1)}) sits in the stage's lower half`);
     await page.screenshot({ path: path.join(shots, "chrome-presenting-working.png") });
     await page.evaluate(() => {
-      window.notice({ type: "overlay", id: "fast-next", overlay: null });
       window.notice({ type: "agent", state: "idle" });
       window.notice({ type: "control", human: true, source: "desktop" });
     });

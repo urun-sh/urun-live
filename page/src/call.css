@@ -1219,8 +1219,12 @@ body {
   list-style: none;
   pointer-events: none;
 }
+/* Over a shared screen it sits at the bottom left, newest line lowest, ⚡'s "Next" line among them:
+   nothing of it covers the page's top, where titles and toolbars live. */
 .oc-screenstage .oc-log {
-  top: 60px;
+  top: auto;
+  bottom: 12px;
+  left: 12px;
 }
 .oc-log li {
   padding: 4px 10px;
