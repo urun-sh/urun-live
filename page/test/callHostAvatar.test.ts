@@ -6,7 +6,10 @@ import type { CallNotice } from "../src/callHost";
 type TrackHandler = (track: unknown) => void;
 type FakeRoom = {
   grant: Record<string, unknown>;
+  options: Record<string, unknown>;
   tracks: Map<string, TrackHandler>;
+  /** Streams whose track is the SDK's QUIC bridge: the SDK plays their audio itself (`directOut`). */
+  directOut: Set<string>;
   negotiated: unknown[];
   refreshed: unknown[];
   disconnected: boolean;
@@ -14,8 +17,8 @@ type FakeRoom = {
 
 const { rooms } = vi.hoisted(() => ({ rooms: [] as FakeRoom[] }));
 vi.mock("@urun-sh/openai/realtime-video", () => ({
-  joinRealtimeVideo: (grant: Record<string, unknown>) => {
-    const room: FakeRoom = { grant, tracks: new Map(), negotiated: [], refreshed: [], disconnected: false };
+  joinRealtimeVideo: (grant: Record<string, unknown>, options: Record<string, unknown> = {}) => {
+    const room: FakeRoom = { grant, options, tracks: new Map(), directOut: new Set(), negotiated: [], refreshed: [], disconnected: false };
     rooms.push(room);
     return {
       session: {
@@ -24,6 +27,9 @@ vi.mock("@urun-sh/openai/realtime-video", () => ({
         onPhase: () => () => {},
       },
       stream: (name: string) => ({
+        get directOut() {
+          return room.directOut.has(name);
+        },
         on: (_event: string, handler: TrackHandler) => {
           room.tracks.set(name, handler);
           return () => room.tracks.delete(name);
@@ -68,6 +74,48 @@ class FakeMediaStream {
   }
   getAudioTracks() {
     return [];
+  }
+}
+
+/** The page's audio elements: the avatar's voice is one of them. */
+class FakeAudio {
+  static all: FakeAudio[] = [];
+  muted = false;
+  srcObject: unknown = null;
+  constructor() {
+    FakeAudio.all.push(this);
+  }
+  play() {
+    return Promise.resolve();
+  }
+}
+
+/** An AudioContext as far as the page's voice uses it: its gain stages, analysers and the destination. */
+class FakeAudioContext {
+  static all: FakeAudioContext[] = [];
+  readonly gains: { gain: { value: number }; connected: unknown[] }[] = [];
+  destination: unknown = { speakers: true };
+  closed = false;
+  constructor(readonly options?: { sampleRate?: number }) {
+    FakeAudioContext.all.push(this);
+  }
+  createGain() {
+    const node = { gain: { value: 1 }, connected: [] as unknown[], connect: (to: unknown) => node.connected.push(to) };
+    this.gains.push(node);
+    return node;
+  }
+  createAnalyser() {
+    return { fftSize: 32, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0.5) };
+  }
+  createMediaStreamSource() {
+    return { connect: () => undefined };
+  }
+  resume() {
+    return Promise.resolve();
+  }
+  close() {
+    this.closed = true;
+    return Promise.resolve();
   }
 }
 
@@ -180,5 +228,75 @@ describe("callHost avatar direct", () => {
     socket.receive({ type: "avatar", url: "https://sfu.lax.example", token: "", gen: 4, room: "ltx-member" });
 
     expect(rooms).toEqual([]);
+  });
+});
+
+describe("callHost avatar voice", () => {
+  const audioTrack = { kind: "audio" };
+  const voiceElement = () => FakeAudio.all.find((audio) => (audio.srcObject as FakeMediaStream | null)?.tracks[0] === audioTrack);
+
+  beforeEach(() => {
+    FakeAudio.all = [];
+    FakeAudioContext.all = [];
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+  });
+
+  /** The context the page handed the avatar's QUIC audio lane, and the gate in front of its speakers. */
+  const playout = () => {
+    const context = rooms[0].options.audioPlayout as { audioContext: FakeAudioContext } | undefined;
+    const gate = context?.audioContext.gains[0];
+    return { context: context?.audioContext, gate };
+  };
+
+  it("plays a QUIC avatar's voice once: the SDK plays it into the page's context and the element stays muted", () => {
+    const socket = openCall();
+    socket.receive({ type: "avatar", ...grant, expiresAt: 1 });
+    const { context, gate } = playout();
+    expect(context?.options).toEqual({ sampleRate: 48_000 });
+    // The lane plays into the context's destination: the gate, which feeds the speakers.
+    expect(context?.destination).toBe(gate);
+    expect(gate?.connected).toEqual([{ speakers: true }]);
+
+    rooms[0].directOut.add("audio");
+    rooms[0].tracks.get("audio")?.(audioTrack);
+
+    expect(voiceElement()?.muted).toBe(true);
+    expect(gate?.gain.value).toBe(1);
+  });
+
+  it("mutes a QUIC avatar's voice at its context on the bot's avatar-voice off, and plays it again on", () => {
+    const socket = openCall();
+    socket.receive({ type: "avatar", ...grant, expiresAt: 1 });
+    rooms[0].directOut.add("audio");
+    rooms[0].tracks.get("audio")?.(audioTrack);
+    const { gate } = playout();
+
+    socket.receive({ type: "avatar-voice", on: false });
+    expect(gate?.gain.value).toBe(0);
+    expect(voiceElement()?.muted).toBe(true);
+
+    socket.receive({ type: "avatar-voice", on: true });
+    expect(gate?.gain.value).toBe(1);
+    expect(voiceElement()?.muted).toBe(true);
+  });
+
+  it("plays a WebRTC avatar's voice in its element, muted by the bot's avatar-voice off", () => {
+    const socket = openCall();
+    socket.receive({ type: "avatar", ...grant, expiresAt: 1 });
+    rooms[0].tracks.get("audio")?.(audioTrack);
+    expect(voiceElement()?.muted).toBe(false);
+
+    socket.receive({ type: "avatar-voice", on: false });
+    expect(voiceElement()?.muted).toBe(true);
+  });
+
+  it("closes the avatar's context when its room is left", () => {
+    const socket = openCall();
+    socket.receive({ type: "avatar", ...grant, expiresAt: 1 });
+
+    socket.receive({ type: "state", mic: "on", camera: "off", botVideo: "off" });
+
+    expect(playout().context?.closed).toBe(true);
   });
 });
