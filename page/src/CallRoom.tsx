@@ -12,7 +12,7 @@ import {
 } from "react";
 
 import { chatText } from "./callChatText";
-import { useControlKeyboard, useControlPointer } from "./callScreenControl";
+import { useControlKeyboard, useControlPointer, useKeyTakesControl } from "./callScreenControl";
 import { CreateStrip } from "./create/CreateStrip";
 import type { CreateTimeline } from "./create/createTimeline";
 import { type MonitorSource, ProgramMonitor } from "./create/ProgramMonitor";
@@ -90,9 +90,12 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * Full screen (the stage's button, the Fullscreen API) puts the shared screen, its browser bar and
  * its stage buttons on the caller's whole display; Exit full screen or Esc brings the call back.
  *
- * Take control hands the caller the bot's shared screen (a captcha, a login) until Give back: the
- * bot's `control` notice says who drives, and while the caller does, their clicks, drags, wheel,
- * keys and pastes on the stage go to the bot instead of zooming it. On a phone a tap clicks, one
+ * Take control hands the caller the bot's shared screen (a captcha, a login) until Give back; so
+ * does the caller's own mouse press on the screen, or a key outside the page's controls, which then
+ * lands (a bare mouse move never does). The bot's `control` notice says who drives, and the stage
+ * names it; while the caller does, their clicks, drags, wheel, keys and pastes on the stage go to
+ * the bot instead of zooming it. The bot takes the screen back itself when the caller, idle, talks
+ * to it. On a phone a tap clicks, one
  * finger drags, two scroll, and the Keyboard button brings up the phone's keyboard.
  * While the bot's coding agent works, the stage shows it working with Pause and Stop, and an action
  * log of its steps; on its shared browser, its pointer and clicks, and the browser's tabs and URL,
@@ -136,6 +139,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const [fast, setFast] = useState<boolean | null>(null);
   const [overlays, setOverlays] = useState<ScreenOverlay[]>([]);
   const [control, setControl] = useState<{ human: boolean; source?: "browser" | "desktop" }>({ human: false });
+  /** The caller's own click or key took the bot's screen; it drives until the bot's `control` answer says who does. */
+  const [claimed, setClaimed] = useState(false);
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [chatOpen, setChatOpen] = useState(false);
   /** How many messages the caller has seen: all of them at the panel's last close. */
@@ -206,6 +211,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
       case "share":
         return setShare({ browser: notice.browser, computer: notice.computer });
       case "control":
+        setClaimed(false);
         return setControl({ human: notice.human, source: notice.source });
       case "chat":
         return setChat((current) => {
@@ -282,6 +288,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         setBotStream(null);
         setScreen({ on: false });
         setControl({ human: false });
+        setClaimed(false);
         setScreenStream(null);
         setSpeaking(false);
         setAgent("idle");
@@ -443,10 +450,18 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const monitoring = createOn && create && monitor ? { timeline: create, ...monitor } : null;
   // The monitor plays on the stage: a shared screen steps aside until Live.
   const presenting = screen.on && screenStream !== null && !monitoring;
-  const driving = presenting && control.human;
+  const driving = presenting && (control.human || claimed);
   const sendInput = useCallback((input: HostInput) => call.current?.sendInput(input), []);
   const typing = useCallback(() => typingField.current, []);
   useControlKeyboard(driving, sendInput, typing);
+  // The caller's own click or key on the bot's screen takes it, as the toolbar does: control first, then the press.
+  const takeWith = useCallback((input: HostInput) => {
+    setClaimed(true);
+    call.current?.setControl(true);
+    call.current?.sendInput(input);
+  }, []);
+  const take = phase === "live" && presenting && !driving ? takeWith : null;
+  useKeyTakesControl(take, sendInput);
   // The browser's toolbar is input like any other: using it takes control first.
   const browse = (input: HostInput) => {
     if (!driving) call.current?.setControl(true);
@@ -664,6 +679,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
             <ZoomStage
               label={`${botName} is presenting`}
               control={driving ? sendInput : null}
+              take={take}
               screen={
                 <>
                   <video
@@ -720,7 +736,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
                     <b>
                       {driving
                         ? `You're controlling ${botName}'s ${control.source === "desktop" ? "computer" : "browser"}`
-                        : `${botName} is presenting`}
+                        : `${botName} has control`}
                     </b>
                     {screen.title && !driving ? <span>{screen.title}</span> : null}
                   </p>
@@ -1094,17 +1110,21 @@ function ZoomStage({
   label,
   screen,
   control,
+  take,
   children,
 }: {
   label: string;
   screen: ReactNode;
   control: ((input: HostInput) => void) | null;
+  /** While the bot drives: a mouse press on its frame takes the screen with that press. */
+  take: ((input: HostInput) => void) | null;
   children: ReactNode;
 }) {
   const [view, setView] = useState<View>({ scale: 1, x: 0, y: 0 });
   const pointers = useRef(new Map<number, Point>());
   const lastTap = useRef(0);
-  const drive = useControlPointer(control);
+  // Driving, input goes as itself; else only a press goes, and takes the screen (moves never do).
+  const drive = useControlPointer(control ?? take);
 
   function local(event: ReactPointerEvent<HTMLElement>, stage: DOMRect): Point {
     return { x: event.clientX - stage.left - stage.width / 2, y: event.clientY - stage.top - stage.height / 2 };
@@ -1113,7 +1133,7 @@ function ZoomStage({
   function onPointerDown(event: ReactPointerEvent<HTMLElement>) {
     // The stage's buttons: capturing their press would send their click to the stage.
     if (event.target instanceof Element && event.target.closest("button")) return;
-    if (control) return drive.onPointerDown(event);
+    if (control || (take && event.pointerType !== "touch")) return drive.onPointerDown(event);
     event.currentTarget.setPointerCapture(event.pointerId);
     const stage = event.currentTarget.getBoundingClientRect();
     const at = local(event, stage);

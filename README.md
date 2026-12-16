@@ -9,7 +9,7 @@ Talk to your [omp](https://github.com/can1357/oh-my-pi) or [Pi](https://github.c
 - **Voice.** Speak to your coding agent and hear it answer. Spoken requests become normal agent turns in your session, and the result is read back to you.
 - **Avatar video.** On a web call, your agent can appear as a talking avatar, and you choose its look and scene.
 - **Screen share.** On a web call, watch the agent work in its browser or on a full desktop, in the call or full screen (Esc brings the call back).
-- **Take control.** Take over the shared screen with your own mouse and keyboard, then hand it back.
+- **Take control.** Take over the shared screen with your own mouse and keyboard (press Take control, or just click or type on it), then hand it back, or talk to the agent after a few idle seconds and it takes the screen back.
 - **Transcripts.** Both sides of the conversation are transcribed live in your session.
 - **Voices.** On a web call, pick one of several voices, or have the agent speak in your own voice.
 - **Create mode.** On a web call, direct short video shots live, cut them into a program, add titles, and export mp4s for 9:16, 1:1 or 16:9. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#create-mode).

@@ -2,7 +2,7 @@
 // `act` and `overlay` calls against the call's real headless Chromium (needs a Chromium: Playwright's,
 // or URUN_LIVE_CHROMIUM, and ffmpeg for the share's encoder), with a stub call page on the bridge and
 // a stub Sense: its HTTP check answers yes, and the test speaks for its realtime front door.
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, setSystemTime } from "bun:test";
 import type { Server, ServerWebSocket } from "bun";
 
 import { browserChordCommands, parseAct, stepsBetween } from "../src/act";
@@ -301,6 +301,33 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		expect(await call("act", { kind: "click", x: 200, y: 150 })).toMatchObject({ ok: false, error: "the user has control of the screen" });
 		pageSocket?.send(JSON.stringify({ type: "control", human: false }));
 		await page.next(frame => frame.type === "control" && frame.human === false, page.frames.length - 1);
+	}, 30_000);
+
+	it("a caller's click takes the screen mid act, a bare move never does, and talking after 3 s idle gives it back", async () => {
+		const path = Array.from({ length: 200 }, (_, i) => [i % 2 ? 1800 : 100, 100 + (i % 10) * 90]);
+		const from = page.frames.length;
+		const answer = call("act", { kind: "drag", path });
+		await page.next(frame => frame.type === "pointer" && frame.x === 100 / 1920, from);
+		const sent = session.frames.length;
+		pageSocket?.send(JSON.stringify({ type: "input", kind: "pointer", action: "move", x: 0.5, y: 0.5 }));
+		// A move answers nothing, so only a real wait can show it took nothing.
+		await Bun.sleep(200);
+		expect(page.frames.slice(from).some(frame => frame.type === "control" && frame.human === true)).toBe(false);
+		expect(session.frames.slice(sent).some(frame => frame.type === "session.user_preempt")).toBe(false);
+
+		pageSocket?.send(JSON.stringify({ type: "input", kind: "pointer", action: "down", x: 0.5, y: 0.5 }));
+		pageSocket?.send(JSON.stringify({ type: "input", kind: "pointer", action: "up", x: 0.5, y: 0.5 }));
+		await page.next(frame => frame.type === "control" && frame.human === true, from);
+		await session.next(frame => frame.type === "session.user_preempt", sent);
+		expect(await answer).toMatchObject({ ok: false });
+		expect(await call("act", { kind: "click", x: 200, y: 150 })).toMatchObject({ ok: false, error: "the user has control of the screen" });
+
+		// The caller's input rests 4 s, then they talk.
+		const back = page.frames.length;
+		setSystemTime(new Date(Date.now() + 4_000));
+		sessionSocket?.send(JSON.stringify({ type: "session.input_transcript.delta", delta: "okay, go ahead", start_ms: 0, end_ms: 0 }));
+		await page.next(frame => frame.type === "control" && frame.human === false, back);
+		setSystemTime();
 	}, 30_000);
 
 	it("fast off and on again switch the s2s-fastmode session in place, and with fast off calls go unanswered", async () => {
