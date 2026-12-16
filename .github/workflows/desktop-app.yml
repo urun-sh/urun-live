@@ -115,7 +115,7 @@ jobs:
             export CSC_IDENTITY_AUTO_DISCOVERY=false
           fi
           if [[ "$RUNNER_OS" == Windows && -z "${WIN_CSC_LINK:-}" ]]; then unset WIN_CSC_LINK WIN_CSC_KEY_PASSWORD; fi
-          npx electron-builder ${{ matrix.target }} --publish never "${extra[@]}"
+          npx electron-builder ${{ matrix.target }} --publish never ${extra[@]+"${extra[@]}"}
 
       - name: Smoke test the packaged app
         run: |
