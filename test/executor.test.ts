@@ -16,6 +16,9 @@ const PROGRAM = [
 	"",
 ].join("\n");
 
+/** {@link PROGRAM} as a module's program: its statements, without the reply's prose and fences. */
+const PROGRAM_BODY = PROGRAM.split("\n").slice(2, -2).join("\n");
+
 describe("ProgramStream", () => {
 	it("cuts a reply streamed a character at a time into its statements, dropping prose and comments", () => {
 		const stream = new ProgramStream();
@@ -49,7 +52,6 @@ describe("parseStatement", () => {
 			step: { actions: [{ kind: "dexter", instruction: 'Drag the "report.txt" icon onto the "Trash" icon' }] },
 		});
 		expect(parseStatement("done()")).toEqual({ kind: "done" });
-		expect(parseStatement("cancel()")).toEqual({ kind: "cancel" });
 	});
 
 	it("reads a list of actions, booleans, and the overlay, pointer and format actions", () => {
@@ -115,7 +117,7 @@ function harness(options: { check?: (action: StepAction) => boolean | undefined;
 		return promise;
 	};
 	const done = Promise.withResolvers<void>();
-	const woke = Promise.withResolvers<string>();
+	const failed = Promise.withResolvers<string>();
 	const surface: Surface = {
 		run: async action => {
 			record(`run ${action.kind}`);
@@ -129,20 +131,17 @@ function harness(options: { check?: (action: StepAction) => boolean | undefined;
 			record(`sense ${until}`);
 			return options.sense ? options.sense(until) : true;
 		},
-		wake: text => woke.resolve(text),
+		failed: text => failed.resolve(text),
 		onDone: () => done.resolve(),
 	});
-	return { log, reached, executor, done: done.promise, woke: woke.promise };
+	return { log, reached, executor, done: done.promise, failed: failed.promise };
 }
 
 describe("Executor", () => {
 	it("acts first and runs the next step while Sense is still confirming the last", async () => {
 		let answer = Promise.withResolvers<boolean>();
 		const { log, reached, executor, done } = harness({ sense: () => answer.promise });
-		executor.feed("```python\n");
-		executor.feed(`step("a", until="Is A shown?", do=lambda: keys.press("Enter"))\n`);
-		executor.feed(`step("b", until="Is B shown?", do=lambda: keys.type("x"))\n`);
-		executor.feed("done()\n```");
+		executor.run(`step("a", until="Is A shown?", do=lambda: keys.press("Enter"))\nstep("b", until="Is B shown?", do=lambda: keys.type("x"))\ndone()`);
 		await reached(4);
 		// Both steps acted while the first Sense answer is still out.
 		expect(log).toEqual(["run keys.press", "sense Is A shown?", "run keys.type", "sense Is B shown?"]);
@@ -153,12 +152,10 @@ describe("Executor", () => {
 		expect(log.at(-1)).toBe("sense Is B shown?");
 	});
 
-	it("a step the page says did not work stops the program and wakes the planner with what did", async () => {
-		const { log, executor, woke } = harness({ check: action => action.kind !== "dom.fill" });
-		executor.feed(PROGRAM);
-		expect(await woke).toBe(
-			`[fast loop] step "to" did not work: the page does not show it: Does the To field show a@b.c?. Steps that worked: compose. Answer with a new program for the rest of the task.`,
-		);
+	it("a step the page says did not work stops the program and reports what did", async () => {
+		const { log, executor, failed } = harness({ check: action => action.kind !== "dom.fill" });
+		executor.run(PROGRAM_BODY);
+		expect(await failed).toBe(`step "to" did not work: the page does not show it: Does the To field show a@b.c?. Steps that worked: compose.`);
 		// The queue settles the stopped program's remaining statements within the turn.
 		const settled = Promise.withResolvers<void>();
 		setImmediate(settled.resolve);
@@ -166,30 +163,19 @@ describe("Executor", () => {
 		expect(log).toEqual(["run dom.click", "run dom.fill"]);
 	});
 
-	it("done() asks Sense once more, and a no there wakes the planner instead of finishing", async () => {
-		const { log, executor, woke } = harness({ check: () => true, sense: async () => false });
-		executor.feed('```python\nstep("a", until="Is A shown?", do=lambda: keys.press("Enter"))\ndone()\n```\n');
-		expect(await woke).toContain(`step "done" did not work: the screen does not show: Is A shown?`);
+	it("done() asks Sense once more, and a no there fails the program instead of finishing", async () => {
+		const { log, executor, failed } = harness({ check: () => true, sense: async () => false });
+		executor.run('step("a", until="Is A shown?", do=lambda: keys.press("Enter"))\ndone()');
+		expect(await failed).toContain(`step "done" did not work: the screen does not show: Is A shown?`);
 		expect(log).toEqual(["run keys.press", "sense Is A shown?"]);
 	});
 
-	it("programs are continuous: a new program runs after the one running", async () => {
-		const blocked = Promise.withResolvers<void>();
-		const { log, reached, executor } = harness({ check: () => true, run: action => (action.kind === "keys.press" ? blocked.promise : Promise.resolve()) });
-		executor.feed('```python\nstep("old1", until="A?", do=lambda: keys.press("Enter"))\nstep("old2", until="B?", do=lambda: dom.click("button", "Old"))\ndone()\n```\n');
-		await reached(1);
-		executor.feed('```python\nstep("new", until="C?", do=lambda: keys.type("new"))\ndone()\n```\n');
-		blocked.resolve();
-		await reached(5);
-		expect(log).toEqual(["run keys.press", "run dom.click", "sense B?", "run keys.type", "sense C?"]);
-	});
-
-	it("a program that opens with cancel() stops the running one: its later steps never run", async () => {
+	it("a new program replaces the one running: its later steps never run", async () => {
 		const blocked = Promise.withResolvers<void>();
 		const { log, reached, executor, done } = harness({ check: () => true, run: action => (action.kind === "keys.press" ? blocked.promise : Promise.resolve()) });
-		executor.feed('```python\nstep("old1", until="A?", do=lambda: keys.press("Enter"))\nstep("old2", until="B?", do=lambda: dom.click("button", "Old"))\ndone()\n```\n');
+		executor.run('step("old1", until="A?", do=lambda: keys.press("Enter"))\nstep("old2", until="B?", do=lambda: dom.click("button", "Old"))\ndone()');
 		await reached(1);
-		executor.feed('```python\ncancel()\nstep("new", until="C?", do=lambda: keys.type("new"))\ndone()\n```\n');
+		executor.run('step("new", until="C?", do=lambda: keys.type("new"))\ndone()');
 		blocked.resolve();
 		await done;
 		expect(log).toEqual(["run keys.press", "run keys.type", "sense C?"]);
@@ -197,7 +183,7 @@ describe("Executor", () => {
 
 	it("runs a step's list of actions in order and bare overlays with no check", async () => {
 		const { log, reached, executor } = harness({ check: () => true });
-		executor.feed('```python\nanswer("On it.")\nstep("a", until="A?", do=lambda: [keys.press("Enter"), overlay.box("b", 1, 2, 3, 4)])\ndone()\n```\n');
+		executor.run('answer("On it.")\nstep("a", until="A?", do=lambda: [keys.press("Enter"), overlay.box("b", 1, 2, 3, 4)])\ndone()');
 		await reached(4);
 		expect(log).toEqual(["run overlay", "run keys.press", "run overlay", "sense A?"]);
 	});
@@ -214,7 +200,7 @@ describe("Executor", () => {
 			},
 			sense: async until => (until === "Over?" ? presses >= 3 : until === "Event?" ? finished : true),
 		});
-		executor.feed('```python\nwhen("w", event="Event?", do=lambda: keys.type("seen"))\nrepeat("r", until="Over?", do=lambda: keys.press("ArrowLeft"), every_s=0.01)\ndone()\n```\n');
+		executor.run('when("w", event="Event?", do=lambda: keys.type("seen"))\nrepeat("r", until="Over?", do=lambda: keys.press("ArrowLeft"), every_s=0.01)\ndone()');
 		// done() runs only once the repeat ended on Sense's yes.
 		await done;
 		const pressed = presses;

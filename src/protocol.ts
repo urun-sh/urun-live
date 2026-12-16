@@ -33,8 +33,6 @@ export type ServerEvent =
 	 * expires. `grant.token` is the dialer's own: it may publish into the room.
 	 */
 	| { type: "session.media"; grant: RoomGrant }
-	/** A function the session calls on this client (⚡ fast mode: `act`, `overlay`), answered with {@link functionCallOutput}. */
-	| { type: "session.function_call"; callId: string; name: string; arguments: Record<string, unknown> }
 	| { type: "session.usage.updated"; seconds: number }
 	| { type: "session.closed"; reason: string }
 	| { type: "error"; code: string; message: string; errorType: string }
@@ -99,18 +97,6 @@ export function parseServerEvent(raw: string): ServerEvent | undefined {
 			if (typeof gen !== "number" || !Number.isInteger(gen) || gen < 0) return undefined;
 			return { type: "session.media", grant: { url, token, gen, room } };
 		}
-		case "response.function_call_arguments.done": {
-			const callId = str(parsed.call_id);
-			const name = str(parsed.name);
-			if (!callId || !name) return undefined;
-			let args: unknown;
-			try {
-				args = JSON.parse(str(parsed.arguments) || "{}");
-			} catch {
-				args = undefined;
-			}
-			return { type: "session.function_call", callId, name, arguments: isRecord(args) ? args : {} };
-		}
 		case "session.usage.updated":
 			return { type: "session.usage.updated", seconds: isRecord(parsed.usage) ? num(parsed.usage.seconds) : 0 };
 		case "session.closed":
@@ -143,23 +129,6 @@ export interface SessionConfig {
 	voice?: string;
 	/** History the session starts with: the call so far when a voice pick restarts the session. */
 	input?: readonly MessageItem[];
-	/** ⚡ fast mode on from the start (`session.fast`); off sends nothing, as before fast mode existed. */
-	fast?: boolean;
-	/** `pass_through`: the session answers each turn its own ASR ends, with no turn model in between (⚡ fast mode's planner). */
-	turnDetection?: "pass_through";
-}
-
-/**
- * ⚡ fast mode switched in place on an s2s-fastmode session: on, the planner's prompt, `fast` and
- * `pass_through`; off, the voice agent's prompt and the engine's own turn detector (`smart_turn`), as a
- * session started without `turn_detection` runs. The prompt rides in `fast.instructions`: the GPT-Live
- * adapter refuses a session's own `instructions` after start (`immutable_field_update`).
- */
-export function fastUpdate(on: boolean, instructions: string): string {
-	return JSON.stringify({
-		type: "session.update",
-		session: { fast: { on, instructions }, turn_detection: { type: on ? "pass_through" : "smart_turn" } },
-	});
 }
 
 export function transcriptItem(role: MessageItem["role"], text: string): MessageItem {
@@ -178,19 +147,12 @@ export function sessionStart(config: SessionConfig): string {
 			audio: { format: { type: "audio/pcm", rate: SAMPLE_RATE }, ...(output ? { output } : {}) },
 			delegation: { type: "client" },
 			...(config.input?.length ? { input: config.input } : {}),
-			...(config.fast ? { fast: { on: true } } : {}),
-			...(config.turnDetection ? { turn_detection: { type: config.turnDetection } } : {}),
 		},
 	});
 }
 
 export function inputAudioAppend(pcm: Uint8Array): string {
 	return JSON.stringify({ type: "session.input_audio.append", audio: Buffer.from(pcm).toString("base64") });
-}
-
-/** The answer to a `session.function_call`: `output` as the call's JSON result. */
-export function functionCallOutput(callId: string, output: object): string {
-	return JSON.stringify({ type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output: JSON.stringify(output) } });
 }
 
 /** The user's own mouse or keyboard took the screen at `at` (epoch ms): the session's action stopped. */

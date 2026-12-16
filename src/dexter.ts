@@ -234,6 +234,8 @@ export interface DexterOptions {
 	hubUrl?: string;
 	/** Stops the wait for a queued session; the session is terminated. */
 	signal?: AbortSignal;
+	/** The hub created session `id`; it runs once a worker takes it, which can take a while. */
+	onCreated?: (id: string) => void;
 }
 
 /** One `dexter` hub session and its thin-protocol connection. */
@@ -272,6 +274,7 @@ export class DexterSession {
 		};
 		const created = await call("POST", "/v1/sessions", { idempotency_key: crypto.randomUUID(), metadata: { app: "dexter", function: "serve" } });
 		const id = str(created, "session_id");
+		options.onCreated?.(id);
 		const terminate = async (): Promise<void> => {
 			await call("POST", `/v1/sessions/${id}:terminate`);
 		};

@@ -154,10 +154,9 @@ describe("HeldDexter", () => {
 		const held = new HeldDexter({ apiKey: "key-1", log: line => log.push(line), open: hub.open });
 		await until(() => held.sessionId === "hub-1");
 		hub.links[0].drop(4401, "key refused");
-		await until(() => log.length === 1);
+		await until(() => log.some(line => line.includes("refused this client (4401 key refused)")));
 		await held.close();
 		expect(hub.links).toHaveLength(1);
-		expect(log[0]).toContain("refused this client (4401 key refused)");
 	});
 
 	it("renews the session before Dexter ends it, after the step playing on the old one", async () => {

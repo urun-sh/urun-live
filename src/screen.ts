@@ -453,6 +453,8 @@ export class ScreenShare {
 	/** A still of the shown source as JPEG (base64), for the agent to see what the caller did. */
 	async snapshot(): Promise<string | undefined> {
 		if (this.#shown === "browser") {
+			// A tab being attached (a navigation to another site) is the one about to show: wait for it, as browserTab does.
+			if (this.#attaching) await this.#attached;
 			const cdp = this.#cdp;
 			const sessionId = this.#active?.sessionId;
 			if (!cdp || !sessionId) return undefined;

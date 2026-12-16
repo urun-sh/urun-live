@@ -19,8 +19,6 @@ export interface ConnectOptions {
 	config: SessionConfig;
 	/** Progress while waiting for a voice slot (`session.queued`). */
 	onQueued?: (position: number | null, depth: number | null) => void;
-	/** Abandons the dial before `session.started`: the socket closes and `connect` rejects. */
-	signal?: AbortSignal;
 }
 
 export class LiveConnection {
@@ -43,12 +41,6 @@ export class LiveConnection {
 			started.reject(new Error(`uRun Live did not start within ${START_TIMEOUT_MS / 1000}s`));
 			socket.close();
 		}, START_TIMEOUT_MS);
-		options.signal?.addEventListener("abort", () => {
-			if (isStarted) return;
-			clearTimeout(timer);
-			started.reject(new Error("dial abandoned"));
-			socket.close();
-		});
 
 		socket.addEventListener("open", () => {
 			socket.send(sessionStart(options.config));

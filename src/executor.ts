@@ -1,15 +1,13 @@
 /**
- * ⚡ Fast mode's act-first executor. While fast mode is on, the call's voice session is the planner:
- * it hears the caller and answers with one short task program, Python-shaped, in its reply text
- * (PLANNER_INSTRUCTIONS in program.ts):
+ * ⚡ Fast mode's act-first executor. It runs the programs of the modules Sense fires (front-door.ts):
+ * one short task program, Python-shaped (program.ts):
  *
  *   step("compose", until="Is a 'New Message' compose window open?", do=lambda: dom.click("button", "Compose"))
  *   step("to", until="Does the To field show alex@example.com?", do=lambda: dom.fill("textbox", "To", "alex@example.com"))
  *   done()
  *
- * Each statement runs the moment it is complete in the stream ({@link ProgramStream}), while the
- * planner is still writing the next one. A step acts at once (no check before it), running its
- * actions in order, then:
+ * Statements run in order, one at a time ({@link ProgramStream} cuts them). A step acts at once (no
+ * check before it), running its actions in order, then:
  *   - on the shared browser, the page itself confirms it (a filled field holds its text, a toggle
  *     reads aria-pressed, text that `until` quotes is shown) before the next step starts;
  *   - where the page cannot tell (the call desktop, a `dexter` gesture), Sense answers `until` on
@@ -17,18 +15,11 @@
  * Overlay and answer actions draw on the caller's page and need no check. `repeat` runs its actions
  * every `every_s` until Sense says yes to `until`; `when` watches its event with Sense in the
  * background and runs its actions once. `done()` waits for the Sense answers and asks Sense the last
- * `until` once more. A step that did not work stops its program and tells the planner why; it
- * answers with a program for the rest.
- *
- * Programs are continuous: the planner writes one per clause while the caller is still talking, and
- * each new program runs after the ones before it. A program that opens with `cancel()` stops every
- * earlier program and watcher the moment it parses.
+ * `until` once more. A step that did not work stops its program and reports why
+ * ({@link ExecutorOptions.failed}). A new program replaces the one running.
  */
 
 import { ProgramStream, parseStatement, type Statement, type Step, type StepAction } from "./program";
-
-/** The voice session's model while fast mode is on: the planner. */
-export const PLANNER_MODEL = "s2s-fastmode";
 
 /** A step's `until` waits at least this long for Sense when the page cannot confirm it. */
 export const SENSE_CONFIRM_MIN_MS = 8_000;
@@ -48,8 +39,8 @@ export interface ExecutorOptions {
 	surface(): Surface | undefined;
 	/** Sense's yes or no to `until` on a fresh still of the shown screen. */
 	sense(until: string): Promise<boolean>;
-	/** Tells the planner why its program stopped; it answers with a program for the rest. */
-	wake(text: string): void;
+	/** Why the running program stopped. */
+	failed(text: string): void;
 	onDone(): void;
 	log?(line: string): void;
 }
@@ -59,52 +50,45 @@ interface Run {
 	confirms: Promise<boolean>[];
 	steps: string[];
 	lastUntil: string | undefined;
-	/** Cancelled, failed, or fast mode went off: its statements and watchers stop. */
+	/** Replaced, failed, or fast mode went off: its statements and watchers stop. */
 	stopped: boolean;
 	/** Reached done(); its `when` watchers keep watching. */
 	finished: boolean;
 }
 
-/** Runs the planner's programs as they stream: statements in order, each acting the moment it parses. */
+/** Runs module programs: statements in order, each acting the moment it parses. */
 export class Executor {
 	#o: ExecutorOptions;
 	#stream = new ProgramStream();
-	/** Programs not stopped, oldest first; the last takes new statements. */
-	#runs: Run[] = [];
-	/** Statements run one at a time, in program order, across programs. */
+	/** The program running, and its `when` watchers. */
+	#run: Run | undefined;
+	/** Statements run one at a time, in program order. */
 	#queue: Promise<void> = Promise.resolve();
 
 	constructor(o: ExecutorOptions) {
 		this.#o = o;
 	}
 
-	/** The planner's reply text as it arrives. */
-	feed(delta: string): void {
-		for (const event of this.#stream.feed(delta)) {
+	/** Runs one module's program; it replaces the program running and its watchers. */
+	run(program: string): void {
+		for (const event of this.#stream.feed(`\`\`\`python\n${program}\n\`\`\`\n`)) {
 			if (event.kind === "start") {
-				// A new program runs after the ones before it: the caller's next clause.
-				this.#runs = this.#runs.filter(run => !run.stopped);
-				this.#runs.push({ confirms: [], steps: [], lastUntil: undefined, stopped: false, finished: false });
+				this.stop();
+				this.#run = { confirms: [], steps: [], lastUntil: undefined, stopped: false, finished: false };
 			} else if (event.kind === "statement") {
-				const run = this.#runs.at(-1);
+				const run = this.#run;
 				if (!run) continue;
 				const statement = parseStatement(event.src);
-				// cancel() takes effect as it parses, not behind the statements it stops.
-				if (typeof statement !== "string" && statement.kind === "cancel") {
-					for (const earlier of this.#runs) if (earlier !== run) earlier.stopped = true;
-					this.#runs = [run];
-					continue;
-				}
 				// A statement that throws must not skip every statement after it.
 				this.#queue = this.#queue.then(() => this.#do(run, statement)).catch((error: unknown) => this.#o.log?.(`[fast loop] ${error instanceof Error ? error.message : String(error)}`));
 			}
 		}
 	}
 
-	/** Stops every program and watcher: fast mode went off or the call ended. */
+	/** Stops the program running and its watchers: a new one starts, fast mode went off or the call ended. */
 	stop(): void {
-		for (const run of this.#runs) run.stopped = true;
-		this.#runs = [];
+		if (this.#run) this.#run.stopped = true;
+		this.#run = undefined;
 	}
 
 	async #do(run: Run, statement: Statement | string): Promise<void> {
@@ -240,6 +224,7 @@ export class Executor {
 		if (run.stopped) return;
 		run.stopped = true;
 		this.#o.log?.(`[fast loop] step ${step}: ${why}`);
-		this.#o.wake(`[fast loop] step "${step}" did not work: ${why}. Steps that worked: ${run.steps.join(", ") || "none"}. Answer with a new program for the rest of the task.`);
+		// A finished program already reported its result; a `when` it left watching fails quietly.
+		if (!run.finished) this.#o.failed(`step "${step}" did not work: ${why}. Steps that worked: ${run.steps.join(", ") || "none"}.`);
 	}
 }

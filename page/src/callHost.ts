@@ -61,8 +61,8 @@
 // browser to it and asks its avatar's video for the matching orientation.
 //
 // ⚡ Fast mode: a bot that has it sends `{type: "fast", on}` after `ready` and after every change;
-// `{type: "fast", on}` from the page asks for it. While it is on, the voice session acts on the shared
-// screen itself, and `overlay {id, shape, x?, y?, w?, h?, text?, style?: {color?}}` draws on it: points
+// `{type: "fast", on}` from the page asks for it. While it is on, the programs of the bot's modules act on
+// the shared screen, and `overlay {id, shape, x?, y?, w?, h?, text?, style?: {color?}}` draws on it: points
 // are pixels of the 1920x1080 screen frame, `shape: "clear"` removes `id`.
 
 import { type AvatarRoom, browserReceivesH264, joinAvatarRoom, roomGrantOf, sameLeg } from "./avatarRoom";
@@ -276,8 +276,8 @@ export function startCall(options: CallHostOptions): HostCall {
   let ended = false;
   let opened = false;
   let stream: MediaStream | null = null;
-  /** The mic's copy for the session room: silent while ⚡ fast mode is on (the bot's Sense front door
-   *  hears the mic over the peer then, and the planner only what Sense routes to it) or the mic is muted. */
+  /** The mic's copy for the session room: silent while ⚡ fast mode is on (the mic goes over the peer
+   *  then, and the bot passes it to the session and to its Sense front door) or the mic is muted. */
   let roomMic: MediaStreamTrack | null = null;
   let micMuted = false;
   /** ⚡ fast mode is on (the bot's `fast` frames). */
