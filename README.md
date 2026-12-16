@@ -9,11 +9,11 @@ Talk to your [omp](https://github.com/can1357/oh-my-pi) or [Pi](https://github.c
 - **Voice.** Speak to your coding agent and hear it answer. Spoken requests become normal agent turns in your session, and the result is read back to you.
 - **Avatar video.** On a web call, your agent can appear as a talking avatar, and you choose its look and scene.
 - **Screen share.** On a web call, watch the agent work in its browser or on a full desktop, in the call or full screen (Esc brings the call back).
-- **Take control.** Take over the shared screen with your own mouse and keyboard, then hand it back.
+- **Take control.** Take over the shared screen with your own mouse and keyboard (press Take control, or just click or type on it), then hand it back, or talk to the agent after a few idle seconds and it takes the screen back.
 - **Transcripts.** Both sides of the conversation are transcribed live in your session.
 - **Voices.** On a web call, pick one of several voices, or have the agent speak in your own voice.
 - **Create mode.** On a web call, direct short video shots live, cut them into a program, add titles, and export mp4s for 9:16, 1:1 or 16:9. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#create-mode).
-- **⚡ Fast mode.** On a web call, ⚡ (or `/urun-live fast on`) runs your requests on the shared screen without a coding-agent turn, on three shared models through their public APIs: the voice agent, Sense and Dexter. The call keeps its one voice-agent session; ⚡ on opens one Sense session and one Dexter session beside it, and ⚡ off closes both. Each request is a module: a yes/no question Sense asks about your words, and a short task program that runs the moment Sense says yes: clicks and typing by control name on the shared browser, keys on either screen, and pointer gestures (drags, clicks on what has no name) by Dexter. Each step is checked on the page or by Sense. When no module fits a request, the voice agent writes a new one, which joins Sense for the rest of the call. Taking control of the screen stops it at once. Off by default; off, calls behave as before. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#fast-mode).
+- **⚡ Fast mode.** On a web call, ⚡ (or `/urun-live fast on`) runs your requests on the shared screen without a coding-agent turn, on shared models through their public APIs: the voice agent, Sense and Dexter. The call keeps its one voice-agent session; ⚡ on opens one Sense session and one Dexter session beside it, and ⚡ off closes both. Each request is a module: a yes/no question Sense asks about your words, and a short task program that runs the moment Sense says yes: clicks and typing by control name on the shared browser, keys on either screen, and pointer gestures (drags, clicks on what has no name) by Dexter. Each step is checked on the page or by Sense. When no module fits a request, the voice agent writes a new one, which joins Sense for the rest of the call; when it cannot, the call moves to a planner session that writes the task program as you talk, and can click, type, scroll and draw marks over the screen itself. Taking control of the screen stops it at once. Off by default; off, calls behave as before. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#fast-mode).
 
 ## Requirements
 
@@ -72,7 +72,7 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `/urun-live play <file>` | Send an audio file as if you spoke it (needs `ffmpeg`) |
 | `/urun-live text` | Start a session without audio devices; drive it with `say` and `play` |
 | `/urun-live video [on\|off]` | Turn the avatar on or off during a web call |
-| `/urun-live fast [on\|off]` | Show or set ⚡ fast mode: Sense arms modules on the caller's words and their programs act on the shared screen |
+| `/urun-live fast [on\|off]` | Show or set ⚡ fast mode: Sense arms modules on the caller's words and their programs act on the shared screen; with no module that fits, a planner session takes the request |
 | `/urun-live avatar [look\|reset]` | Show or set the avatar's look and scene |
 | `/urun-live page` | Open the call page in your browser, served from this machine: voice, avatar, camera, screen and chat |
 | `/urun-live home [new\|forget <fact>\|remember <fact>]` | Show the agent's home, start a fresh Home Chat, or forget or add a memory line |

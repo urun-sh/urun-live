@@ -24,8 +24,9 @@
  *        activity {kind:"action", text} | tabs {tabs: [{id, title, url}], shown?}
  * `voices` follows `ready` and answers every `voice` pick with the voice now speaking. `control`
  * {human:true} is the caller taking the shared screen (the agent's browser and computer pause), and
- * {human:false} giving it back; the bot answers each, and sends {human:false} after `ready`, so the
- * page shows who drives. Input counts only while the caller has control.
+ * {human:false} giving it back; the bot answers each, and sends {human:false} after `ready` and
+ * whenever it takes the screen back itself, so the page shows who drives. A press in `input` (a
+ * click, a key) takes control first; other input counts only while the caller has control.
  * Avatar direct: with participant tokens, `avatar` hands the page a play-only token
  * for the avatar's SFU room (after `ready`, and again at each token refresh or new room). A page that
  * plays the room itself answers `avatar-direct {room, on:true}`; from then the avatar's video and

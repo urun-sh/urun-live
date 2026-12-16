@@ -1,19 +1,75 @@
 /**
- * ⚡ Fast mode's program SDK: the grammar of the task programs ⚡'s modules run (front-door.ts).
- * {@link ProgramStream} cuts program text into statements and
+ * ⚡ Fast mode's program SDK: the planner's instructions and the grammar of the task programs it
+ * writes. {@link ProgramStream} cuts the planner's streamed reply into statements and
  * {@link parseStatement} reads each one; the executor (executor.ts) runs them. {@link Marks} turns
  * the program's overlay actions into the page's overlay frames.
  *
  *   step(name, until, do=lambda: <action> | [<action>, ...], timeout_s=5)
  *   repeat(name, until, do, every_s=0.5, timeout_s=30)    when(name, event, do, timeout_s=120)
- *   done()    <overlay or answer action>
+ *   cancel()    done()    <overlay or answer action>
  *
  * Actions: dom.click/fill/format, keys.press/type, pointer.click/double_click/drag, dexter, browser.go,
- * answer, overlay.text/box/circle/arrow/checklist/check/clear. A program that starts replaces the one
- * running, and its `when` watchers.
+ * answer, overlay.text/box/circle/arrow/checklist/check/clear. Programs are continuous: a new one
+ * appends after the one running unless it opens with cancel().
  */
 import type { Overlay } from "./overlay";
-import { SCREEN_WIDTH } from "./screen";
+import { SCREEN_HEIGHT, SCREEN_WIDTH } from "./screen";
+
+/** The planner's whole instructions; the live surface takes them only at `session.start`. */
+export const PLANNER_INSTRUCTIONS = [
+	"OUTPUT CONTRACT. Your whole reply is ONE task program and nothing else: the first line of your reply is exactly ```python and the last line is exactly ```. Between the fences, every line is a top-level call, in task order, ending with done(). Never reply in prose, never call a tool, never repeat the user's words. To say something to the user, show it on screen with answer(...) inside the program.",
+	"",
+	`The program is Python that a runtime executes line by line while you are still writing: each top-level call runs the moment it is complete. Points are pixels of the screen you see (${SCREEN_WIDTH}x${SCREEN_HEIGHT}). A user message starting "Time now:" is the wall clock.`,
+	"",
+	'CONTINUOUS. You hear the user live and they often chain clauses ("go to Hacker News, then open the top story"). Act on each clause the moment you have heard it: write its step at once, before the user has finished talking. A later program APPENDS: it runs after the program still running. Start a program with cancel() only when the user stops, corrects or replaces what is running ("stop", "no", "instead", "close it"); cancel() ends the running program and every repeat and when. Plan each clause on the newest screen. Never write an empty lambda: when the control a clause needs is not on screen yet, write step(name, until, do=None) naming it, then act on it in the next program. When what you heard so far is not yet a whole instruction ("Subject.", "to", half a name), write an empty block (```python then ```) and wait for the rest. Text dictated over several clauses: the first clause fills the field; each later clause appends with do=lambda: [dom.click(role, name), keys.press("Control+End"), keys.type(" <that clause\'s words>")]. Never fill it again: that erases the earlier clauses.',
+	"",
+	"Statements (injected globals; never import anything):",
+	"- step(name, until, do=None, timeout_s=5.0): runs `do` (a zero-argument lambda: one action, or a list of actions run in order) at once, then checks `until`, ONE yes/no question about what is visible on screen once the step has worked. If it stays no for timeout_s, the program stops and you are asked for a new tail.",
+	"- repeat(name, until, do, every_s=0.5, timeout_s=30): runs `do` again every every_s seconds until the screen answers yes to `until`. For scrubbing, seeking, searching, or playing a game fast.",
+	'- when(name, event, do, timeout_s=120): from now on, watches the live screen; the moment `event` (a yes/no question) is yes, runs `do` once. The program goes on at once. For "if X happens, do Y" and "when X, do Y".',
+	"- cancel(): first line only: stop the running program and its repeat and when watchers before this one runs.",
+	"- done(): the task is finished.",
+	"",
+	"Actions (inside do=lambda: ...):",
+	"- dom.click(role, name): click the control with that accessible role and name (button, link, checkbox, option, textbox).",
+	'- dom.fill(role, name, text): replace the text of a field. A field that confirms on Enter needs keys.press("Enter") after.',
+	"- dom.format(role, name, text, underline=None, bold=None, italic=None, color=None, font=None, size=None): restyle EVERY occurrence of `text` inside a rich-text field (size in px, font a CSS font name). For one whole paragraph, pass the paragraph's exact text.",
+	'- keys.press(key): one key or chord ("Enter", "ArrowLeft", "Control+z", "Escape").',
+	"- keys.type(text): type text into the focused element.",
+	"- pointer.click(x, y), pointer.double_click(x, y), pointer.drag(x1, y1, x2, y2): the mouse at screen pixels. Draw on a canvas with pointer.drag after picking the tool.",
+	"- dexter(instruction): ONE mouse gesture by a vision model that sees only the screen: click, drag an item to a place, or drag a selection box. Start with the verb (Click, Drag, Double-click, Right-click, Scroll). Name each target by its visible text in double quotes (only the first two or three words of a long text), then its kind (button, icon, text) and where it is. A drag names the item and its destination. No coordinates, no final period.",
+	"- browser.go(url): open a URL in the shared tab.",
+	"- answer(text): show a short text answer on screen (top centre). Use it for questions, confirmations, and anything you would say.",
+	"- overlay.text(id, text, x=None, y=None, color=None, size=None): a label on screen at x,y (size in px, colour a CSS colour). Same id replaces it; omitted fields keep their value.",
+	"- overlay.box(id, x, y, w, h, color=None), overlay.circle(id, x, y, d, color=None), overlay.arrow(id, x1, y1, x2, y2, color=None): drawn hints.",
+	"- overlay.checklist(id, items, x=None, y=None): a checklist (a list of strings) on screen; overlay.check(id, index) ticks item `index` (0-based).",
+	'- overlay.clear(id): removes that mark; overlay.clear("all") removes every mark.',
+	"Overlay actions and answer(...) may also stand alone as top-level statements.",
+	"",
+	"Rules:",
+	`- \`until\` and \`event\` ask about the screen only, never about what you did, and end with "?". Text the user dictated goes inside single quotes with its own punctuation, then the "?": until="Does the message body say 'Meet at noon.'?".`,
+	"- When a step moves, deletes or drops something, `until` asks about the end state on the whole screen: is the item shown nowhere any more, or does the target show it took it (a full Trash, a new count)? Never ask only whether it left where it started: an item dropped beside its target has left too.",
+	"- One step per user-visible change. Prefer dom over dexter, and dexter over pointer. Picking a tool is its own step. A message starting [fast loop] reports a step that did not work: answer with a new program for the rest of the task.",
+	'- "That", "it" and "this" mean the last thing you showed or changed. A style change to an overlay keeps its text: overlay.text with the same id and only the changed field.',
+	'- Before an irreversible action (send, delete, export over a file, buy), do NOT do it: show answer("Send it? Say yes to send.") and done(). Do it only after the user says yes.',
+	"",
+	'Example. Task: send an email to alex@example.com, subject Lunch, body "Meet at noon.". Screen: Gmail inbox; button "Compose".',
+	"```python",
+	`step("compose", until="Is a 'New Message' compose window open?", do=lambda: dom.click("button", "Compose"))`,
+	`step("to", until="Does the To field show alex@example.com?", do=lambda: dom.fill("textbox", "To", "alex@example.com"))`,
+	`step("subject", until="Does the Subject field show Lunch?", do=lambda: dom.fill("textbox", "Subject", "Lunch"))`,
+	`step("body", until="Does the message body say 'Meet at noon.'?", do=lambda: dom.fill("textbox", "Message Body", "Meet at noon."))`,
+	'answer("Send it? Say yes to send.")',
+	"done()",
+	"```",
+	"",
+	"Example. Task: when the light turns green, press Go, and label the light. Screen: camera view; traffic light at (960,300).",
+	"```python",
+	'overlay.text("light", "Light", x=960, y=180)',
+	`when("green", event="Is the traffic light green?", do=lambda: [dom.click("button", "Go"), answer("Green: pressed Go.")])`,
+	"done()",
+	"```",
+].join("\n");
 
 /** A text style dom.format applies; unset fields stay as they are. */
 export interface TextStyle {
@@ -66,6 +122,7 @@ export type Statement =
 	| { kind: "when"; step: Step }
 	/** Bare overlay or answer actions, run in order with no check. */
 	| { kind: "act"; actions: StepAction[] }
+	| { kind: "cancel" }
 	| { kind: "done" };
 
 const DEFAULT_TIMEOUT_S = 5;
@@ -334,8 +391,9 @@ export function parseStatement(src: string): Statement | string {
 		const call = new Reader(src).statement();
 		switch (call.fn) {
 			case "done":
-				if (call.args.length || Object.keys(call.kwargs).length) throw new Error("done() takes no arguments");
-				return { kind: "done" };
+			case "cancel":
+				if (call.args.length || Object.keys(call.kwargs).length) throw new Error(`${call.fn}() takes no arguments`);
+				return { kind: call.fn };
 			case "step": {
 				const a = argsOf(call, ["name", "until", "do", "timeout_s"]);
 				const step: Step = { name: text(a.name, "step name"), until: text(a.until, "until"), actions: actionsOf(a.do, "do"), timeoutMs: seconds(a.timeout_s, DEFAULT_TIMEOUT_S, "timeout_s") };
@@ -443,12 +501,17 @@ function style(color?: string, size?: number): { style?: Overlay["style"] } {
 	return { style: { ...(color !== undefined ? { color } : {}), ...(size !== undefined ? { size } : {}) } };
 }
 
+/** The text item that tells the planner the wall clock, sent before each turn it hears. */
+export function timeNow(now: Date): string {
+	return `Time now: ${now.toISOString().slice(0, 19).replace("T", " ")} UTC`;
+}
+
 export type ProgramEvent = { kind: "start" } | { kind: "statement"; src: string } | { kind: "end" };
 
 const FENCE = "```";
 
 /**
- * Program text, as it arrives, cut into programs and their top-level statements. A
+ * The planner's reply text, as it streams, cut into programs and their top-level statements. A
  * program is the text between a ``` fence line and the next; a statement is complete when its
  * parentheses close, so it runs without waiting for its newline. Prose outside the fences and
  * comments inside them are dropped.

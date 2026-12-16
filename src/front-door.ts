@@ -1,15 +1,23 @@
 /**
- * ⚡ Fast mode's front door: one Sense app of modules. A module is an arming condition (a yes/no
- * question Sense answers about the words the caller is saying right now) plus the program that does
- * the task (program.ts, run by executor.ts). The mic streams into the Sense session ⚡ on opened
- * (`@urun-sh/sense`) beside the call's voice-agent session; when a module's question says yes on
- * {@link STABLE_WAVES} waves in a row, its program runs at once, once an utterance. No model writes
- * anything on that path.
+ * ⚡ Fast mode's front door: Sense hears the caller. The mic streams into one Sense session
+ * (`@urun-sh/sense`) beside the call's session, and into {@link MicRing}. Sense answers, many times a
+ * second, whether someone is speaking (`user_speaking`), who the caller's words are for (`route`) and,
+ * for each module, whether the caller is asking for it. Modules come first: a module is an arming
+ * condition (a yes/no question about the words the caller is saying right now) plus the program that
+ * does the task (program.ts, run by executor.ts); when its question says yes on {@link STABLE_WAVES}
+ * waves in a row its program runs at once, once an utterance, and no model writes anything on that path.
+ *
+ * The planner is the fallback. While the call's session is the planner (`planning`), the planner hears
+ * nothing until the route, stable, says the caller is talking to the agent ({@link TO_PLANNER}) and no
+ * module took the utterance: the first intent, while the caller is still talking, never a turn's end.
+ * Then the ring is replayed into the planner from {@link PREROLL_MS} before the utterance began (Sense's
+ * routes land up to seconds after the words), and the live mic follows for as long as the front door is
+ * open, so each later clause reaches the planner as it is said.
  *
  * Escalation is a module too: when the voice agent asks for backend work (a client delegation) and no
  * module fired for the utterance, the voice agent is asked, as a session-wide thinking line
  * ({@link moduleRequest}), to write a new module as text ({@link parseModule}). It joins the live Sense
- * app (`setQuestions`) and runs.
+ * app (`setQuestions`) and runs. When the voice agent writes none, the planner takes the request.
  */
 import { Question, Sense, type Session, type Wave } from "@urun-sh/sense";
 import { MAX_APPEND_CHARS } from "./protocol";
@@ -17,12 +25,59 @@ import { MAX_APPEND_CHARS } from "./protocol";
 /** Sense on the realtime wire. */
 export const SENSE_MODEL = "sense-latest:bf16";
 
+/** Who Sense says should handle what the caller is saying now. */
+const ROUTE_RULES = {
+	self: "nothing new from the user; the current screen step goes on",
+	dom: "the user asked to click a named control that is on screen",
+	dexter: "the user asked for a pointer gesture on screen (drag, draw, scrub)",
+	keys: "the user dictated text to type or keys to press",
+	voice_agent: "the user asked for something that needs talking, planning or knowledge: a new task, a question, a change of plan",
+	done: "the user said the task is finished or thanked the agent",
+	blocked: "the user is not talking to the agent, or the audio is unclear",
+};
+
+/** The routes that hand the turn to the planner: every one but "nothing new" and "not for the agent". */
+export const TO_PLANNER: Record<string, true> = { dom: true, dexter: true, keys: true, voice_agent: true, done: true };
+
 /** A module fires once its question is above this P(true)... */
 export const FIRE_P = 0.5;
 /** ...on this many consecutive waves. */
 export const STABLE_WAVES = 2;
 /** Above this P(speaking) someone is speaking: a wave after a quiet one starts an utterance. */
 export const SPEAKING_P = 0.5;
+
+/** Mic audio kept for the replay: 30 s. */
+export const RING_MS = 30_000;
+/** The replay starts this long before the wave that first heard the caller's utterance. */
+export const PREROLL_MS = 1_000;
+/** 24 kHz mono PCM16. */
+const BYTES_PER_MS = 48;
+
+/** The route once {@link STABLE_WAVES} consecutive waves agree on it. */
+class Stable {
+	#last = "";
+	#run = 0;
+
+	observe(choice: string): string | undefined {
+		this.#run = choice === this.#last ? this.#run + 1 : 1;
+		this.#last = choice;
+		return this.#run >= STABLE_WAVES ? choice : undefined;
+	}
+}
+
+/** The mic's last {@link RING_MS}, by media time, for the replay. */
+class MicRing {
+	#chunks: { tMs: number; pcm: Uint8Array }[] = [];
+
+	push(tMs: number, pcm: Uint8Array): void {
+		this.#chunks.push({ tMs, pcm });
+		while (this.#chunks.length && this.#chunks[0].tMs < tMs - RING_MS) this.#chunks.shift();
+	}
+
+	since(tMs: number): Uint8Array[] {
+		return this.#chunks.filter(c => c.tMs >= tMs).map(c => c.pcm);
+	}
+}
 
 /** One module: when Sense fires it, and what runs. */
 export interface Module {
@@ -80,12 +135,13 @@ export function parseModule(reply: string): Module | string {
 }
 
 /**
- * Opens a Sense session for the front door; `base` is the hub's https:// origin. It asks only
+ * Opens a Sense session for the front door; `base` is the hub's https:// origin. It asks `route` and
  * `user_speaking` (worded as the live voice agent's, examples qwen-voice-sense `sense-questions.ts`)
  * until modules join it.
  */
 export function openSense(base: string, apiKey: string): Session {
 	const app = new Sense({ apiKey, baseUrl: base.replace(/^http/, "ws"), model: SENSE_MODEL });
+	app.choice("route", { instructions: "Who should handle what the user is saying now?", criteria: ROUTE_RULES });
 	app.noul("user_speaking", {
 		instructions: "Is a human speaking in this audio right now?",
 		criteria: { true: "human speech", false: "silence or non-speech" },
@@ -107,6 +163,10 @@ export interface FrontDoorOptions {
 	sense: SenseLane;
 	/** A module fired: run its program. */
 	fire: (module: Module) => void;
+	/** One chunk of mic audio for the planner: the replay of the routed utterance, then the live mic. */
+	planner: (pcm: Uint8Array) => void;
+	/** The call's session is the planner: unrouted utterances go to it. Off, the voice agent hears the mic itself. */
+	planning?: boolean;
 	log?: (line: string) => void;
 }
 
@@ -119,6 +179,18 @@ export class FrontDoor {
 	#fired = new Set<string>();
 	/** The latest wave heard someone speaking. */
 	#speaking = false;
+	#ring = new MicRing();
+	#route = new Stable();
+	/** Media time of the next mic chunk, from the first one Sense got. */
+	#mediaMs = 0;
+	/** Media time of the wave that first heard the caller's latest utterance (undefined before any). */
+	#utteranceMs: number | undefined;
+	/** The call's session is the planner: it hears the routed utterances no module took. */
+	#planning: boolean;
+	/** A module took the caller's current utterance. */
+	#moduled = false;
+	/** The planner hears the live mic, from the routed utterance until the front door closes. */
+	#handed = false;
 	/** Mic chunks Sense has not taken yet, and the wake for its pump. */
 	#queue: Uint8Array[] = [];
 	#wake: (() => void) | undefined;
@@ -128,6 +200,7 @@ export class FrontDoor {
 
 	constructor(o: FrontDoorOptions) {
 		this.#o = o;
+		this.#planning = o.planning ?? false;
 		void o.sense.attach({ audio: this.#chunks() });
 		void this.#read();
 	}
@@ -154,8 +227,16 @@ export class FrontDoor {
 
 	/** One chunk of the caller's 24 kHz PCM16 mic; the call's mic streams always (silence too). */
 	hear(pcm: Uint8Array): void {
+		this.#ring.push(this.#mediaMs, pcm);
+		this.#mediaMs += pcm.length / BYTES_PER_MS;
 		this.#queue.push(pcm);
 		this.#wake?.();
+		if (this.#handed) this.#o.planner(pcm);
+	}
+
+	/** The call's session became the planner: the caller's next utterance no module takes goes to it. */
+	plan(): void {
+		this.#planning = true;
 	}
 
 	close(): Promise<void> {
@@ -183,8 +264,13 @@ export class FrontDoor {
 	}
 
 	#onWave(wave: Wave): void {
+		if (this.#handed) return;
 		const speaking = wave.has("user_speaking") && wave.result("user_speaking").p > SPEAKING_P;
-		if (speaking && !this.#speaking) this.#fired.clear();
+		if (speaking && !this.#speaking) {
+			this.#fired.clear();
+			this.#moduled = false;
+			this.#utteranceMs = wave.tMs;
+		}
 		this.#speaking = speaking;
 		for (const module of this.#modules.values()) {
 			if (!wave.has(module.name)) continue;
@@ -192,9 +278,17 @@ export class FrontDoor {
 			this.#runs.set(module.name, run);
 			if (run < STABLE_WAVES || this.#fired.has(module.name)) continue;
 			this.#fired.add(module.name);
+			this.#moduled = true;
 			this.firedAt = Date.now();
 			this.#o.log?.(`[front door] module ${module.name} fired at ${wave.tMs} ms`);
 			this.#o.fire(module);
 		}
+		if (!this.#planning || !wave.has("route")) return;
+		const route = this.#route.observe(String(wave.result("route").value));
+		if (this.#moduled || route === undefined || !TO_PLANNER[route] || this.#utteranceMs === undefined) return;
+		this.#handed = true;
+		const from = this.#utteranceMs - PREROLL_MS;
+		for (const pcm of this.#ring.since(from)) this.#o.planner(pcm);
+		this.#o.log?.(`[front door] route ${route} at ${wave.tMs} ms: the planner hears the caller from ${from} ms on`);
 	}
 }

@@ -2,6 +2,7 @@
 
 import {
   type CSSProperties,
+  Fragment,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
@@ -12,7 +13,7 @@ import {
 } from "react";
 
 import { chatText } from "./callChatText";
-import { useControlKeyboard, useControlPointer } from "./callScreenControl";
+import { useControlKeyboard, useControlPointer, useKeyTakesControl } from "./callScreenControl";
 import { CreateStrip } from "./create/CreateStrip";
 import type { CreateTimeline } from "./create/createTimeline";
 import { type MonitorSource, ProgramMonitor } from "./create/ProgramMonitor";
@@ -28,8 +29,26 @@ import {
   type CallVoice,
   type HostCall,
   type CallNotice,
-  type ScreenOverlay,
 } from "./callHost";
+import {
+  captionAnchor,
+  CIRCLE_D,
+  BOX_H,
+  BOX_W,
+  CURSOR,
+  DEFAULT_MARK_STYLE,
+  arrowPath,
+  freehandPath,
+  loadMarkStyle,
+  MARK_COLORS,
+  MARK_STYLE_KEY,
+  type MarkStyle,
+  SCREEN_H,
+  SCREEN_W,
+  type ScreenOverlay,
+  TEXT_SCALES,
+  TEXT_SIZE,
+} from "./screenOverlay";
 
 type Phase = "connecting" | "live" | "ended";
 type Line = { who: "you" | "bot"; text: string };
@@ -52,11 +71,14 @@ const CAPTION_LINES = 2;
 /** The action log shows this many lines, each for this long. */
 const LOG_LINES = 3;
 const LOG_LINE_MS = 12_000;
-/** Fast mode's marks are in pixels of the bot's screen frame. */
-const SCREEN_W = 1920;
-const SCREEN_H = 1080;
-/** An arrow's head, in screen-frame pixels. */
-const ARROW_HEAD = 28;
+/** A trail with no pointer before it starts this far (0-1 of the frame) below and left of its target. */
+const TRAIL_FROM = 0.08;
+/** A trail is gone this long after it starts (its dot and ring fade well before), reduced motion or not. */
+const TRAIL_MS = 1_200;
+
+/** The agent's pointer on the shared screen, 0-1 of its frame; `trail` is its last flight to a click. */
+type Pointer = { x: number; y: number; clicks: number; trail?: Trail };
+type Trail = { seq: number; fromX: number; fromY: number; x: number; y: number };
 
 type Shape = { width: number; height: number };
 type PickOption = { id: string; label: string; hint?: string };
@@ -90,9 +112,12 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * Full screen (the stage's button, the Fullscreen API) puts the shared screen, its browser bar and
  * its stage buttons on the caller's whole display; Exit full screen or Esc brings the call back.
  *
- * Take control hands the caller the bot's shared screen (a captcha, a login) until Give back: the
- * bot's `control` notice says who drives, and while the caller does, their clicks, drags, wheel,
- * keys and pastes on the stage go to the bot instead of zooming it. On a phone a tap clicks, one
+ * Take control hands the caller the bot's shared screen (a captcha, a login) until Give back; so
+ * does the caller's own mouse press on the screen, or a key outside the page's controls, which then
+ * lands (a bare mouse move never does). The bot's `control` notice says who drives, and the stage
+ * names it; while the caller does, their clicks, drags, wheel, keys and pastes on the stage go to
+ * the bot instead of zooming it. The bot takes the screen back itself when the caller, idle, talks
+ * to it. On a phone a tap clicks, one
  * finger drags, two scroll, and the Keyboard button brings up the phone's keyboard.
  * While the bot's coding agent works, the stage shows it working with Pause and Stop, and an action
  * log of its steps; on its shared browser, its pointer and clicks, and the browser's tabs and URL,
@@ -110,8 +135,14 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * Live; the files come from the bot over the call's socket as they are asked for.
  *
  * ⚡ shows only for a bot that has fast mode (it sends `fast`): it turns fast mode on and off. While it
- * is on, the bot's voice session acts on its shared screen itself, and draws marks (circles, arrows,
- * boxes, text) over it that stay until it clears them, fast mode goes off or the screen does.
+ * is on, the bot's voice session acts on its shared screen itself.
+ *
+ * Marks: ⚡ and the coding agent draw over the shared screen, browser or computer (circles, arrows,
+ * boxes, freehand strokes, text, each with a caption), in the frame's pixels, so they scale with the
+ * video. A mark stays for its duration, until cleared, or until the screen goes off (⚡'s own marks
+ * also when ⚡ goes off). Before the agent clicks, its cursor flies to the spot with a trail. Nothing
+ * drawn takes a tap: clicks reach the stage under it. The palette button restyles marks (a colour
+ * over the agent's, a text size), kept in this browser for the caller's next calls.
  */
 export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }: CallRoomProps) {
   const [phase, setPhase] = useState<Phase>("connecting");
@@ -135,7 +166,16 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   /** Null until the bot says it has fast mode. */
   const [fast, setFast] = useState<boolean | null>(null);
   const [overlays, setOverlays] = useState<ScreenOverlay[]>([]);
+  /** Each mark with a duration, by id: the timer that removes it. */
+  const markTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const [markStyle, setMarkStyle] = useState<MarkStyle>(DEFAULT_MARK_STYLE);
+  const [markMenu, setMarkMenu] = useState(false);
+  const markWrap = useRef<HTMLDivElement | null>(null);
+  /** The shared screen's source the marks and pointer were drawn on. */
+  const screenSource = useRef<"browser" | "desktop" | undefined>(undefined);
   const [control, setControl] = useState<{ human: boolean; source?: "browser" | "desktop" }>({ human: false });
+  /** The caller's own click or key took the bot's screen; it drives until the bot's `control` answer says who does. */
+  const [claimed, setClaimed] = useState(false);
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [chatOpen, setChatOpen] = useState(false);
   /** How many messages the caller has seen: all of them at the panel's last close. */
@@ -144,7 +184,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const [agent, setAgent] = useState<AgentState>("idle");
   const [log, setLog] = useState<LogLine[]>([]);
   const logSeq = useRef(0);
-  const [pointer, setPointer] = useState<{ x: number; y: number; clicks: number } | null>(null);
+  const [pointer, setPointer] = useState<Pointer | null>(null);
   const [tabs, setTabs] = useState<{ list: BrowserTab[]; shown?: string; back?: boolean; forward?: boolean }>({
     list: [],
   });
@@ -176,6 +216,27 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
 
   const shown = ack ?? local;
 
+  /** Every mark off the screen, with the timers that would have removed them. */
+  const dropMarks = useCallback(() => {
+    for (const timer of markTimers.current.values()) clearTimeout(timer);
+    markTimers.current.clear();
+    setOverlays([]);
+  }, []);
+  useEffect(() => dropMarks, [dropMarks]);
+
+  // The caller's mark style, from their last call in this browser.
+  useEffect(() => {
+    setMarkStyle(loadMarkStyle(typeof localStorage === "undefined" ? undefined : localStorage));
+  }, []);
+  const pickMarkStyle = (next: MarkStyle) => {
+    setMarkStyle(next);
+    try {
+      localStorage.setItem(MARK_STYLE_KEY, JSON.stringify(next));
+    } catch {
+      // Storage off (a private window): the style holds for this call only.
+    }
+  };
+
   const onNotice = useCallback((notice: CallNotice) => {
     switch (notice.type) {
       case "status":
@@ -197,15 +258,20 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         return setBotStream(notice.stream);
       case "screen-stream":
         return setScreenStream(notice.stream);
-      case "screen":
-        if (!notice.on) {
+      case "screen": {
+        // Marks and the pointer are in the frame of the screen they were drawn on.
+        const source = notice.on ? notice.source : undefined;
+        if (source !== screenSource.current) {
           setPointer(null);
-          setOverlays([]);
+          dropMarks();
         }
+        screenSource.current = source;
         return setScreen({ on: notice.on, title: notice.title, source: notice.source });
+      }
       case "share":
         return setShare({ browser: notice.browser, computer: notice.computer });
       case "control":
+        setClaimed(false);
         return setControl({ human: notice.human, source: notice.source });
       case "chat":
         return setChat((current) => {
@@ -237,7 +303,20 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
           x: notice.x,
           y: notice.y,
           clicks: (current?.clicks ?? 0) + (notice.click ? 1 : 0),
+          trail: current?.trail,
         }));
+      case "trail": {
+        let seq = 0;
+        setPointer((current) => {
+          const fromX = current?.x ?? notice.x - TRAIL_FROM;
+          const fromY = current?.y ?? notice.y + TRAIL_FROM;
+          seq = (current?.trail?.seq ?? 0) + 1;
+          return { x: notice.x, y: notice.y, clicks: current?.clicks ?? 0, trail: { seq, fromX, fromY, x: notice.x, y: notice.y } };
+        });
+        // Nothing of a trail stays: it goes once it has shown where the click lands.
+        setTimeout(() => setPointer((current) => (current?.trail?.seq === seq ? { ...current, trail: undefined } : current)), TRAIL_MS);
+        return;
+      }
       case "tabs":
         return setTabs({ list: notice.tabs, shown: notice.shown, back: notice.back, forward: notice.forward });
       case "handoff":
@@ -263,10 +342,22 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         return;
       }
       case "fast":
-        if (!notice.on) setOverlays([]);
+        // ⚡'s own marks go with it; the coding agent's stay.
+        if (!notice.on) setOverlays((current) => current.filter((mark) => mark.by === "agent"));
         return setFast(notice.on);
       case "overlay": {
         const { id, overlay } = notice;
+        if (id === "*" && !overlay) return dropMarks();
+        const timers = markTimers.current;
+        clearTimeout(timers.get(id));
+        timers.delete(id);
+        if (overlay?.duration) {
+          const timer = setTimeout(() => {
+            timers.delete(id);
+            setOverlays((current) => current.filter((mark) => mark !== overlay));
+          }, overlay.duration * 1000);
+          timers.set(id, timer);
+        }
         return setOverlays((current) => {
           const rest = current.filter((mark) => mark.id !== id);
           return overlay ? [...rest, overlay] : rest;
@@ -282,13 +373,15 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         setBotStream(null);
         setScreen({ on: false });
         setControl({ human: false });
+        setClaimed(false);
         setScreenStream(null);
         setSpeaking(false);
         setAgent("idle");
         setLog([]);
         setLooking(false);
         setPointer(null);
-        setOverlays([]);
+        dropMarks();
+        screenSource.current = undefined;
         setTabs({ list: [] });
         setHandoff(null);
         setAudioBlocked(false);
@@ -300,7 +393,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         );
         return;
     }
-  }, []);
+  }, [dropMarks]);
 
   // Start once per mount: a dev double-invoked effect must not take the warmId twice.
   const started = useRef(false);
@@ -362,6 +455,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   // The menus close on a tap outside them or Escape.
   useDismiss(voiceMenu, voiceWrap, setVoiceMenu);
   useDismiss(aspectMenu, aspectWrap, setAspectMenu);
+  useDismiss(markMenu, markWrap, setMarkMenu);
 
   // The caller's screen shape: read at join and again on every rotate and resize.
   useEffect(() => {
@@ -443,10 +537,18 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const monitoring = createOn && create && monitor ? { timeline: create, ...monitor } : null;
   // The monitor plays on the stage: a shared screen steps aside until Live.
   const presenting = screen.on && screenStream !== null && !monitoring;
-  const driving = presenting && control.human;
+  const driving = presenting && (control.human || claimed);
   const sendInput = useCallback((input: HostInput) => call.current?.sendInput(input), []);
   const typing = useCallback(() => typingField.current, []);
   useControlKeyboard(driving, sendInput, typing);
+  // The caller's own click or key on the bot's screen takes it, as the toolbar does: control first, then the press.
+  const takeWith = useCallback((input: HostInput) => {
+    setClaimed(true);
+    call.current?.setControl(true);
+    call.current?.sendInput(input);
+  }, []);
+  const take = phase === "live" && presenting && !driving ? takeWith : null;
+  useKeyTakesControl(take, sendInput);
   // The browser's toolbar is input like any other: using it takes control first.
   const browse = (input: HostInput) => {
     if (!driving) call.current?.setControl(true);
@@ -475,6 +577,11 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   );
   const shownTab = tabs.list.find((tab) => tab.id === tabs.shown);
   const browserShown = screen.source === "browser";
+  // Marks are in the frame's pixels: the video's own size once it plays.
+  const frame = screenFrame ?? { width: SCREEN_W, height: SCREEN_H };
+  // The browser's own pointer shows on the browser only; a trail (the agent's next click) on either screen.
+  const cursor = pointer && !driving && browserShown ? pointer : null;
+  const trail = pointer && !driving ? pointer.trail : undefined;
   const handoffBanner = (
     <div className="oc-handoff" role="alert">
       <p>
@@ -664,6 +771,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
             <ZoomStage
               label={`${botName} is presenting`}
               control={driving ? sendInput : null}
+              take={take}
               screen={
                 <>
                   <video
@@ -681,32 +789,69 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
                     playsInline
                     aria-label={`${botName}'s screen`}
                   />
-                  {browserShown && pointer && !driving ? (
-                    // The shared browser is fit whole in the stage, so its page is this box.
+                  {cursor || trail || overlays.length > 0 ? (
+                    // The shared screen is fit whole in the stage, so its frame is this box. Nothing in
+                    // it takes a tap (pointer-events: none): clicks reach the stage under it.
                     <div
                       className="oc-screenmap"
                       aria-hidden="true"
-                      style={screenFrame ? ({ "--oc-sar": screenFrame.width / screenFrame.height } as CSSProperties) : undefined}
+                      style={
+                        {
+                          "--oc-sar": frame.width / frame.height,
+                          ...(markStyle.color ? { "--oc-mark": markStyle.color } : {}),
+                        } as CSSProperties
+                      }
                     >
-                      <span className="oc-cursor" style={{ left: `${pointer.x * 100}%`, top: `${pointer.y * 100}%` }}>
-                        {pointer.clicks > 0 ? <i key={pointer.clicks} /> : null}
-                        <svg viewBox="0 0 24 24">
-                          <path d={CURSOR} />
-                        </svg>
-                      </span>
-                    </div>
-                  ) : null}
-                  {fast && overlays.length > 0 ? (
-                    <div
-                      className="oc-screenmap"
-                      aria-hidden="true"
-                      style={screenFrame ? ({ "--oc-sar": screenFrame.width / screenFrame.height } as CSSProperties) : undefined}
-                    >
-                      <svg className="oc-overlays" viewBox={`0 0 ${SCREEN_W} ${SCREEN_H}`} preserveAspectRatio="none">
-                        {overlays.map((mark) => (
-                          <OverlayMark key={mark.id} mark={mark} />
-                        ))}
-                      </svg>
+                      {overlays.length > 0 ? (
+                        <>
+                          <svg
+                            className="oc-overlays"
+                            viewBox={`0 0 ${frame.width} ${frame.height}`}
+                            preserveAspectRatio="none"
+                          >
+                            {overlays.map((mark) => (
+                              <OverlayMark key={mark.id} mark={mark} style={markStyle} />
+                            ))}
+                          </svg>
+                          {overlays.map((mark) =>
+                            mark.text ? <MarkCaption key={mark.id} mark={mark} style={markStyle} frame={frame} /> : null,
+                          )}
+                        </>
+                      ) : null}
+                      {trail ? (
+                        <Fragment key={`trail-${trail.seq}`}>
+                          <svg className="oc-trail" viewBox="0 0 1 1" preserveAspectRatio="none">
+                            <line
+                              x1={trail.fromX}
+                              y1={trail.fromY}
+                              x2={trail.x}
+                              y2={trail.y}
+                              pathLength={1}
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          </svg>
+                          <span
+                            className="oc-trail-dot"
+                            style={
+                              {
+                                left: `${trail.x * 100}%`,
+                                top: `${trail.y * 100}%`,
+                                "--oc-dx": trail.fromX - trail.x,
+                                "--oc-dy": trail.fromY - trail.y,
+                              } as CSSProperties
+                            }
+                          />
+                          <span className="oc-aim" style={{ left: `${trail.x * 100}%`, top: `${trail.y * 100}%` }} />
+                        </Fragment>
+                      ) : null}
+                      {cursor ? (
+                        <span className="oc-cursor" style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}>
+                          {cursor.clicks > 0 ? <i key={cursor.clicks} /> : null}
+                          <svg viewBox="0 0 24 24">
+                            <path d={CURSOR} />
+                          </svg>
+                        </span>
+                      ) : null}
                     </div>
                   ) : null}
                 </>
@@ -720,7 +865,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
                     <b>
                       {driving
                         ? `You're controlling ${botName}'s ${control.source === "desktop" ? "computer" : "browser"}`
-                        : `${botName} is presenting`}
+                        : `${botName} has control`}
                     </b>
                     {screen.title && !driving ? <span>{screen.title}</span> : null}
                   </p>
@@ -728,6 +873,60 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
                 <div className="oc-stage-actions">
                   {share.browser || share.computer ? (
                     <>
+                      <div className="oc-markwrap" ref={markWrap}>
+                        <button
+                          type="button"
+                          className="oc-mark-style"
+                          aria-label="Mark style"
+                          title="Mark style"
+                          aria-expanded={markMenu}
+                          onClick={() => setMarkMenu(!markMenu)}
+                        >
+                          <Icon path={PALETTE} />
+                        </button>
+                        {markMenu ? (
+                          <div className="oc-markmenu" role="group" aria-label="Mark style">
+                            <p>Mark colour</p>
+                            <div className="oc-swatches">
+                              <button
+                                type="button"
+                                className="oc-swatch"
+                                data-auto="true"
+                                aria-label="Agent's colours"
+                                title="Agent's colours"
+                                aria-pressed={markStyle.color === null}
+                                onClick={() => pickMarkStyle({ ...markStyle, color: null })}
+                              />
+                              {MARK_COLORS.map(({ label, value }) => (
+                                <button
+                                  key={value}
+                                  type="button"
+                                  className="oc-swatch"
+                                  aria-label={label}
+                                  title={label}
+                                  aria-pressed={markStyle.color === value}
+                                  style={{ "--oc-swatch": value } as CSSProperties}
+                                  onClick={() => pickMarkStyle({ ...markStyle, color: value })}
+                                />
+                              ))}
+                            </div>
+                            <p>Text size</p>
+                            <div className="oc-textsizes">
+                              {TEXT_SCALES.map(({ label, scale }) => (
+                                <button
+                                  key={label}
+                                  type="button"
+                                  aria-label={`Text size ${label}`}
+                                  aria-pressed={markStyle.textScale === scale}
+                                  onClick={() => pickMarkStyle({ ...markStyle, textScale: scale })}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
                       {driving ? (
                         <button
                           type="button"
@@ -758,6 +957,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
                           if (share.computer) call.current?.setShare("computer", false);
                         }}
                       >
+                        <Icon path={STOP} />
                         Stop sharing
                       </button>
                     </>
@@ -1094,17 +1294,21 @@ function ZoomStage({
   label,
   screen,
   control,
+  take,
   children,
 }: {
   label: string;
   screen: ReactNode;
   control: ((input: HostInput) => void) | null;
+  /** While the bot drives: a mouse press on its frame takes the screen with that press. */
+  take: ((input: HostInput) => void) | null;
   children: ReactNode;
 }) {
   const [view, setView] = useState<View>({ scale: 1, x: 0, y: 0 });
   const pointers = useRef(new Map<number, Point>());
   const lastTap = useRef(0);
-  const drive = useControlPointer(control);
+  // Driving, input goes as itself; else only a press goes, and takes the screen (moves never do).
+  const drive = useControlPointer(control ?? take);
 
   function local(event: ReactPointerEvent<HTMLElement>, stage: DOMRect): Point {
     return { x: event.clientX - stage.left - stage.width / 2, y: event.clientY - stage.top - stage.height / 2 };
@@ -1113,7 +1317,7 @@ function ZoomStage({
   function onPointerDown(event: ReactPointerEvent<HTMLElement>) {
     // The stage's buttons: capturing their press would send their click to the stage.
     if (event.target instanceof Element && event.target.closest("button")) return;
-    if (control) return drive.onPointerDown(event);
+    if (control || (take && event.pointerType !== "touch")) return drive.onPointerDown(event);
     event.currentTarget.setPointerCapture(event.pointerId);
     const stage = event.currentTarget.getBoundingClientRect();
     const at = local(event, stage);
@@ -1215,35 +1419,101 @@ function Control(props: {
   );
 }
 
-/** One fast-mode mark, in screen-frame pixels: circle centred on (x, y), arrow to (x + w, y + h),
- *  box from its top-left, text from its baseline's start. */
-function OverlayMark({ mark }: { mark: ScreenOverlay }) {
-  const style = mark.color || mark.size ? { color: mark.color, fontSize: mark.size } : undefined;
+/** A mark's stroke is this wide at most, in screen pixels, whatever width the agent asks for. */
+const MARK_STROKE_MAX = 4;
+/** A caption pill's type at the agent's default size and the caller's M, in screen pixels; and its bounds. */
+const PILL_PX = 12;
+const PILL_MIN_PX = 11;
+const PILL_MAX_PX = 22;
+
+/** One mark's shape, in screen-frame pixels: circle centred on (x, y), arrow to (x + w, y + h), box from
+ *  its top-left, freehand through its points; a text mark has no shape, only its caption. Thin, with a
+ *  soft glow; ⚡'s own marks (not the agent's) fade their shape within 600 ms, and its circle is a target:
+ *  a hairline ring inside corner brackets that close on it. The caller's colour, when they picked one,
+ *  wins over the agent's. */
+function OverlayMark({ mark, style }: { mark: ScreenOverlay; style: MarkStyle }) {
+  const fleeting = mark.by !== "agent";
+  const look: CSSProperties = {
+    color: style.color ?? mark.color,
+    strokeWidth: mark.width ? Math.min(mark.width, MARK_STROKE_MAX) : undefined,
+  };
+  let shape: ReactNode = null;
   switch (mark.shape) {
-    case "circle":
-      return <circle style={style} cx={mark.x} cy={mark.y} r={(mark.w ?? 80) / 2} />;
+    case "circle": {
+      const r = (mark.w ?? CIRCLE_D) / 2;
+      shape = (
+        <>
+          <circle cx={mark.x} cy={mark.y} r={r} />
+          {fleeting ? <path className="oc-brackets" d={bracketsPath(mark.x, mark.y, r)} /> : null}
+        </>
+      );
+      break;
+    }
     case "box":
-      return <rect style={style} x={mark.x} y={mark.y} width={mark.w ?? 120} height={mark.h ?? 80} rx={8} />;
-    case "text":
-      return (
-        <text style={style} x={mark.x} y={mark.y}>
-          {mark.text}
-        </text>
-      );
+      shape = <rect x={mark.x} y={mark.y} width={mark.w ?? BOX_W} height={mark.h ?? BOX_H} rx={8} />;
+      break;
+    case "freehand":
+      shape = <path d={freehandPath(mark.points ?? [])} />;
+      break;
     case "arrow": {
-      const toX = mark.x + (mark.w ?? 0);
-      const toY = mark.y + (mark.h ?? 0);
-      const angle = Math.atan2(toY - mark.y, toX - mark.x);
-      const head = (turn: number) =>
-        `${toX - ARROW_HEAD * Math.cos(angle + turn)},${toY - ARROW_HEAD * Math.sin(angle + turn)}`;
-      return (
-        <g style={style}>
-          <line x1={mark.x} y1={mark.y} x2={toX} y2={toY} />
-          <polyline points={`${head(0.5)} ${toX},${toY} ${head(-0.5)}`} />
-        </g>
+      const { x2, y2, head } = arrowPath(mark);
+      shape = (
+        <>
+          <line x1={mark.x} y1={mark.y} x2={x2} y2={y2} />
+          <polyline points={head} />
+        </>
       );
+      break;
     }
   }
+  return (
+    <g className="oc-mark" data-shape={mark.shape} data-fleeting={fleeting ? "true" : undefined} style={look}>
+      {shape}
+    </g>
+  );
+}
+
+/** Four corner brackets round a circle of radius r at (x, y): the corners of the square it fits in, so
+ *  they reach no lower than the circle and its caption keeps clear; each arm 40% of r long. */
+function bracketsPath(x: number, y: number, r: number): string {
+  const s = r;
+  const a = r * 0.4;
+  return [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+  ]
+    .map(([dx, dy]) => {
+      const cx = x + dx * s;
+      const cy = y + dy * s;
+      return `M${cx} ${cy - dy * a}L${cx} ${cy}L${cx - dx * a} ${cy}`;
+    })
+    .join("");
+}
+
+/** A mark's text: one short line in a small translucent pill beside its shape (never over it), or a
+ *  text mark's at its point; sized by the agent's size and the caller's text scale. */
+function MarkCaption({ mark, style, frame }: { mark: ScreenOverlay; style: MarkStyle; frame: Shape }) {
+  const at = captionAnchor(mark, frame.height);
+  const px = (PILL_PX * (mark.size ?? TEXT_SIZE) * style.textScale) / TEXT_SIZE;
+  return (
+    <span
+      className="oc-pill"
+      data-shape={mark.shape}
+      data-place={at.place}
+      style={
+        {
+          left: `${(at.x / frame.width) * 100}%`,
+          top: `${(at.y / frame.height) * 100}%`,
+          fontSize: `${Math.round(Math.min(PILL_MAX_PX, Math.max(PILL_MIN_PX, px)))}px`,
+          ...((style.color ?? mark.color) ? { "--oc-mark": style.color ?? mark.color } : {}),
+        } as CSSProperties
+      }
+    >
+      {mark.text}
+    </span>
+  );
 }
 
 /**
@@ -1451,8 +1721,8 @@ const BACK = "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
 const FORWARD = "m12 4-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z";
 const RELOAD =
   "M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
-/** The agent's pointer: an arrow whose tip is the box's top-left corner. */
-const CURSOR = "M1 1v18l5-5 3.5 8 3-1.3-3.5-7.7H16z";
+const PALETTE =
+  "M12 3a9 9 0 0 0 0 18c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z";
 
 /** A page's address as a browser's URL bar shows it: no scheme, no trailing slash. */
 function pageAddress(url: string): string {

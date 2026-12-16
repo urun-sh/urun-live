@@ -4,8 +4,10 @@
 // page on the bridge. Sense's HTTP check answers yes, and the test speaks for its realtime session.
 // ⚡ on keeps the call's one session and opens Sense beside it; the voice agent's delegations go to
 // modules: one Sense fires runs at once; with none, the voice agent writes one (unheard), it joins
-// Sense and runs, and the delegation hears its result.
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+// Sense and runs, and the delegation hears its result. When the voice agent writes no module the call
+// falls back to the planner: a stub s2s-fastmode session streams programs and replays `act` and
+// `overlay` calls.
+import { afterAll, beforeAll, describe, expect, it, setSystemTime } from "bun:test";
 import type { Server, ServerWebSocket } from "bun";
 
 import { type BrowserTab, browserChordCommands, parseAct, runBrowserAct, stepsBetween } from "../src/act";
@@ -93,6 +95,16 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		sendMessage() {},
 	} as never);
 	let tab: { evaluate(expression: string): Promise<unknown> };
+	let callSeq = 0;
+
+	/** The stub planner session calls `name` on the client and resolves with its parsed output. */
+	async function call(name: string, args: Frame): Promise<Frame> {
+		const callId = `call_${++callSeq}`;
+		const from = session.frames.length;
+		sessionSocket?.send(JSON.stringify({ type: "response.function_call_arguments.done", call_id: callId, name, arguments: JSON.stringify(args) }));
+		const answer = await session.next(frame => (frame.item as Frame | undefined)?.call_id === callId, from);
+		return JSON.parse((answer.item as Frame).output as string);
+	}
 
 	const send = (frame: Frame): void => {
 		sessionSocket?.send(JSON.stringify(frame));
@@ -112,10 +124,21 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 	};
 	/** What the voice agent was told for delegation `id`. */
 	const answerTo = (id: string, from = 0): Promise<Frame> => session.next(frame => frame.type === "session.commentary.append" && frame.delegation_id === id, from);
-	/** One Sense wave: a decision line per question (P(true) by name) at one media time; the next wave's first line closes it. */
-	const wave = (t_ms: number, ps: Record<string, number>): string =>
-		Object.entries(ps)
-			.map(([id, p]) => `${JSON.stringify({ event: "sense.decision", id, choice: String(p > 0.5), confidence: 0.9, probabilities: { true: p, false: 1 - p }, t_ms })}\n`)
+	/**
+	 * One Sense wave at one media time: the route's decision line, then one per registered question (P(true) by
+	 * name; every question must be answered, and those not in `ps` are false). The next wave's first line closes it.
+	 */
+	const wave = (t_ms: number, ps: Record<string, number>, route = "self"): string =>
+		[{ id: "route", choice: route, confidence: 0.9 }]
+			.concat(
+				Object.entries({ user_speaking: 0.1, star_and_search: 0.1, fly: 0.1, drag_star: 0.1, ...ps }).map(([id, p]) => ({
+					id,
+					choice: String(p > 0.5),
+					confidence: 0.9,
+					probabilities: { true: p, false: 1 - p },
+				})),
+			)
+			.map(line => `${JSON.stringify({ event: "sense.decision", ...line, t_ms })}\n`)
 			.join("");
 	const toggle = async (on: boolean): Promise<void> => {
 		const from = page.frames.length;
@@ -140,6 +163,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 						return Response.json({ answers: { q: { type: "noul", choice: "true" } } });
 					});
 				}
+				if (pathname === "/second") return new Response("<!doctype html><title>second</title>", { headers: { "content-type": "text/html" } });
 				const data = new URL(request.url).searchParams.get("model") === "sense-latest:bf16" ? "sense" : "session";
 				return srv.upgrade(request, { data }) ? undefined : new Response("no", { status: 400 });
 			},
@@ -227,7 +251,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		await toggle(true);
 		expect(starts()).toBe(before);
 		const update = await sense.next(frame => frame.type === "session.update");
-		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual(["user_speaking"]);
+		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual(["route", "user_speaking"]);
 		const from = session.frames.length;
 		// 20 ms of untagged mic PCM from the call page.
 		const mic = Buffer.alloc(960, 7);
@@ -263,7 +287,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		expect(page.frames.slice(pageFrom).filter(frame => frame.type === "transcript" && frame.who === "bot")).toEqual([]);
 		// It joined the live Sense session.
 		const update = await sense.next(frame => frame.type === "session.update", senseFrom);
-		expect(Object.keys(JSON.parse(String((update.session as Frame).instructions)).questions)).toEqual(["user_speaking", "star_and_search"]);
+		expect(Object.keys(JSON.parse(String((update.session as Frame).instructions)).questions)).toEqual(["route", "user_speaking", "star_and_search"]);
 		expect(agentTurns).toHaveLength(1);
 	}, 30_000);
 
@@ -317,21 +341,209 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		const senseFrom = sense.frames.length;
 		await toggle(true);
 		// Sense opens with every module the voice agent wrote this call.
-		const update = await sense.next(frame => frame.type === "session.update" && Object.keys(JSON.parse(String((frame.session as Frame).instructions)).questions).length === 4, senseFrom);
-		expect(Object.keys(JSON.parse(String((update.session as Frame).instructions)).questions)).toEqual(["user_speaking", "star_and_search", "fly", "drag_star"]);
+		const update = await sense.next(frame => frame.type === "session.update" && Object.keys(JSON.parse(String((frame.session as Frame).instructions)).questions).length === 5, senseFrom);
+		expect(Object.keys(JSON.parse(String((update.session as Frame).instructions)).questions)).toEqual(["route", "user_speaking", "star_and_search", "fly", "drag_star"]);
 		await toggle(false);
 		expect(starts()).toBe(before);
+		expect(notices.frames.filter(notice => /error/i.test(String(notice.text)))).toEqual([]);
+	});
+
+	it("with no valid module from the voice agent, the call falls back to the planner: the s2s-fastmode session takes the request and the mic", async () => {
+		const noticed = notices.frames.length;
+		await toggle(true);
+		const startsBefore = starts();
+		const from = session.frames.length;
+		delegate("do something no module does", "d5");
+		await session.next(frame => frame.type === "session.thinking.append", from);
+		reply("```module\nname: nothing\n```");
+		await notices.next(frame => String(frame.text).includes("the module has no ask; the planner takes"), noticed);
+		const start = await session.next(frame => frame.type === "session.start" && (frame.session as Frame).model === "s2s-fastmode", from);
+		expect(starts()).toBe(startsBefore + 1);
+		expect(start.session).toMatchObject({ fast: { on: true }, turn_detection: { type: "pass_through" } });
+		expect(((start.session as Frame).instructions as string).startsWith("OUTPUT CONTRACT.")).toBe(true);
+		// The planner is handed the time and the request, as text.
+		const item = await session.next(frame => (frame.item as Frame | undefined)?.content !== undefined && JSON.stringify(frame.item).includes("do something no module does"), from);
+		expect(item.type).toBe("conversation.item.create");
+		sensed.length = 0;
+	}, 30_000);
+
+	it("the caller's mic reaches Sense, and the planner only once Sense routes the turn to it, replayed from before it began", async () => {
+		const heard = (): Frame[] => session.frames.filter(frame => frame.type === "session.input_audio.append");
+		const before = heard().length;
+		// 20 ms of untagged mic PCM from the call page.
+		const mic = Buffer.alloc(960, 7);
+		pageSocket?.send(mic);
+		await sense.next(frame => frame.type === "input_audio_buffer.append");
+		await sense.next(frame => frame.type === "response.create");
+		expect(heard()).toHaveLength(before);
+		const from = session.frames.length;
+		senseSocket?.send(JSON.stringify({ type: "response.output_text.delta", delta: wave(0, { user_speaking: 0.9 }, "voice_agent") + wave(80, { user_speaking: 0.9 }, "voice_agent") + wave(160, { user_speaking: 0.9 }, "voice_agent") }));
+		const replay = await session.next(frame => frame.type === "session.input_audio.append", from);
+		expect(replay.audio).toBe(mic.toString("base64"));
+	});
+
+	it("the planner's program runs on the shared tab as it streams, and its voice never reaches the page", async () => {
+		const program = [
+			"```python",
+			`step("star", until="Is Star pressed?", do=lambda: dom.click("button", "Star"))`,
+			`step("search", until="Does Search show 'fast loop'?", do=lambda: dom.fill("textbox", "Search", "fast loop"))`,
+			`step("show", until="Does the page say 'Results ready'?", do=lambda: dom.click("button", "Show"))`,
+			"done()",
+			"```",
+		].join("\n");
+		const noticed = notices.frames.length;
+		const pageFrom = page.frames.length;
+		const audioFrom = pageAudio;
+		const pcm = Buffer.alloc(4800);
+		for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.round(8000 * Math.sin(i / 4)), i * 2);
+		sessionSocket?.send(JSON.stringify({ type: "session.output_audio.delta", delta: pcm.toString("base64") }));
+		// Streamed in pieces, as the planner writes it.
+		for (let i = 0; i < program.length; i += 7) sessionSocket?.send(JSON.stringify({ type: "session.output_transcript.delta", delta: program.slice(i, i + 7) }));
+		await notices.next(frame => frame.text === "uRun Live fast mode: the task is done.", noticed);
+		expect(await tab.evaluate("[document.querySelector('#star').getAttribute('aria-pressed'), document.querySelector('#q').value, document.body.innerText.includes('Results ready')]")).toEqual([
+			"true",
+			"fast loop",
+			true,
+		]);
+		// The page confirmed every step; Sense only checked the last one at done().
+		expect(sensed).toEqual(["Does the page say 'Results ready'?"]);
+		// The audio went out on the bridge before the program's text, which the page has had: none of it played.
+		await page.next(frame => frame.type === "transcript", pageFrom);
+		expect(pageAudio).toBe(audioFrom);
+	}, 30_000);
+
+	it("acts land on the shared tab: by point, by target, falling back to the point, typing and chords", async () => {
+		// Act points are pixels of the 1920x1080 frame, where the tab's page sits scaled to fit and centred.
+		const [width, height] = (await tab.evaluate("[innerWidth, innerHeight]")) as [number, number];
+		const scale = Math.min(1920 / width, 1080 / height);
+		const button = { x: (1920 - width * scale) / 2 + 200 * scale, y: (1080 - height * scale) / 2 + 150 * scale };
+		const clickFrom = page.frames.length;
+		const click = await call("act", { kind: "click", ...button });
+		expect(click).toMatchObject({ ok: true });
+		expect(typeof click.ms).toBe("number");
+		expect(await tab.evaluate("window.clicks")).toBe(1);
+		expect(await page.next(frame => frame.type === "pointer", clickFrom)).toEqual({ type: "pointer", x: button.x / 1920, y: button.y / 1080, click: true });
+
+		expect(await call("act", { kind: "click", ...button, target: { css: "#missing" } })).toMatchObject({ ok: true });
+		expect(await tab.evaluate("window.clicks")).toBe(2);
+
+		expect(await call("act", { kind: "type", text: "hello", target: { css: "#field" } })).toMatchObject({ ok: true });
+		expect(await tab.evaluate("document.querySelector('#field').value")).toBe("hello");
+		expect(await call("act", { kind: "key", keys: ["Control+a"] })).toMatchObject({ ok: true });
+		expect(await call("act", { kind: "type", text: "X" })).toMatchObject({ ok: true });
+		expect(await tab.evaluate("document.querySelector('#field').value")).toBe("X");
+
+		expect(await call("act", { kind: "click", target: { css: "#far" } })).toMatchObject({ ok: true });
+		expect(await tab.evaluate("window.far")).toBe(1);
+
+		expect(await call("act", { kind: "fly" })).toMatchObject({ ok: false, error: 'unknown act kind "fly"' });
+	}, 60_000);
+
+	it("overlays go to the page", async () => {
+		const from = page.frames.length;
+		expect(await call("overlay", { id: "o1", shape: "circle", x: 960, y: 540, w: 120, style: { color: "#0f0" } })).toEqual({ ok: true });
+		expect(await page.next(frame => frame.type === "overlay", from)).toEqual({ type: "overlay", id: "o1", shape: "circle", x: 960, y: 540, w: 120, style: { color: "#0f0" } });
+		expect(await call("overlay", { id: "o1", shape: "box" })).toEqual({ ok: false, error: "box needs x, y" });
+	});
+
+	it("navigate opens a site in the shared tab, and the share follows it", async () => {
+		const from = page.frames.length;
+		expect(await call("act", { kind: "navigate", url: `http://127.0.0.1:${server.port}/second` })).toMatchObject({ ok: true });
+		expect(await tab.evaluate("location.pathname")).toBe("/second");
+		await page.next(frame => frame.type === "screen" && String(frame.title).endsWith("/second"), from);
+		const refused = await call("act", { kind: "navigate", url: "http://127.0.0.1:1/" });
+		expect(refused.ok).toBe(false);
+		expect(refused.error).toMatch(/^navigate to http:\/\/127\.0\.0\.1:1\/ failed: net::ERR_/);
+		expect(await call("act", { kind: "navigate", url: "javascript:alert(1)" })).toMatchObject({ ok: false, error: 'navigate needs an http or https url, not "javascript:alert(1)"' });
+	}, 30_000);
+
+	it("the caller taking control stops the running act and tells the session", async () => {
+		// A long drag: hundreds of pointer steps, still running when the caller takes control.
+		const path = Array.from({ length: 200 }, (_, i) => [i % 2 ? 1800 : 100, 100 + (i % 10) * 90]);
+		const from = page.frames.length;
+		const answer = call("act", { kind: "drag", path });
+		// The page's cursor moves as the act starts.
+		await page.next(frame => frame.type === "pointer" && frame.x === 100 / 1920, from);
+		pageSocket?.send(JSON.stringify({ type: "control", human: true }));
+		const preempt = await session.next(frame => frame.type === "session.user_preempt");
+		expect(typeof preempt.at).toBe("number");
+		expect(await answer).toMatchObject({ ok: false });
+		expect(await call("act", { kind: "click", x: 200, y: 150 })).toMatchObject({ ok: false, error: "the user has control of the screen" });
+		pageSocket?.send(JSON.stringify({ type: "control", human: false }));
+		await page.next(frame => frame.type === "control" && frame.human === false, page.frames.length - 1);
+	}, 30_000);
+
+	it("a caller's click takes the screen mid act, a bare move never does, and talking after 3 s idle gives it back", async () => {
+		const path = Array.from({ length: 200 }, (_, i) => [i % 2 ? 1800 : 100, 100 + (i % 10) * 90]);
+		const from = page.frames.length;
+		const answer = call("act", { kind: "drag", path });
+		await page.next(frame => frame.type === "pointer" && frame.x === 100 / 1920, from);
+		const sent = session.frames.length;
+		pageSocket?.send(JSON.stringify({ type: "input", kind: "pointer", action: "move", x: 0.5, y: 0.5 }));
+		// A move answers nothing, so only a real wait can show it took nothing.
+		await Bun.sleep(200);
+		expect(page.frames.slice(from).some(frame => frame.type === "control" && frame.human === true)).toBe(false);
+		expect(session.frames.slice(sent).some(frame => frame.type === "session.user_preempt")).toBe(false);
+
+		pageSocket?.send(JSON.stringify({ type: "input", kind: "pointer", action: "down", x: 0.5, y: 0.5 }));
+		pageSocket?.send(JSON.stringify({ type: "input", kind: "pointer", action: "up", x: 0.5, y: 0.5 }));
+		await page.next(frame => frame.type === "control" && frame.human === true, from);
+		await session.next(frame => frame.type === "session.user_preempt", sent);
+		expect(await answer).toMatchObject({ ok: false });
+		expect(await call("act", { kind: "click", x: 200, y: 150 })).toMatchObject({ ok: false, error: "the user has control of the screen" });
+
+		// The caller's input rests 4 s, then they talk.
+		const back = page.frames.length;
+		setSystemTime(new Date(Date.now() + 4_000));
+		sessionSocket?.send(JSON.stringify({ type: "session.input_transcript.delta", delta: "okay, go ahead", start_ms: 0, end_ms: 0 }));
+		await page.next(frame => frame.type === "control" && frame.human === false, back);
+		setSystemTime();
+	}, 30_000);
+
+	it("fast off and on again switch the s2s-fastmode session in place, and with fast off calls go unanswered", async () => {
+		const starts = session.frames.filter(frame => frame.type === "session.start").length;
+		const toggle = async (on: boolean): Promise<Frame> => {
+			const from = page.frames.length;
+			const sent = session.frames.length;
+			pageSocket?.send(JSON.stringify({ type: "fast", on }));
+			expect(await page.next(frame => frame.type === "fast", from)).toEqual({ type: "fast", on });
+			return session.next(frame => frame.type === "session.update", sent);
+		};
+		const prompt = (update: Frame): string => String(((update.session as Frame).fast as Frame).instructions);
+		const off = await toggle(false);
+		expect(off.session).toMatchObject({ fast: { on: false }, turn_detection: { type: "smart_turn" } });
+		expect(off.session).not.toHaveProperty("instructions");
+		expect(prompt(off)).not.toStartWith("OUTPUT CONTRACT.");
+		const on = await toggle(true);
+		expect(on.session).toMatchObject({ fast: { on: true }, turn_detection: { type: "pass_through" } });
+		expect(prompt(on)).toStartWith("OUTPUT CONTRACT.");
+		await toggle(false);
+		expect(session.frames.filter(frame => frame.type === "session.start")).toHaveLength(starts);
+		const before = session.frames.length;
+		sessionSocket?.send(JSON.stringify({ type: "response.function_call_arguments.done", call_id: "off_2", name: "act", arguments: "{}" }));
+		// As above: a call left unanswered shows only by waiting.
+		await Bun.sleep(300);
+		expect(session.frames.slice(before)).toEqual([]);
 		expect(notices.frames.filter(notice => /error/i.test(String(notice.text)))).toEqual([]);
 	});
 });
 
 describe("fast mode wire", () => {
-	it("session.start is unchanged", () => {
-		const start = JSON.parse(sessionStart({ model: "m", instructions: "i" }));
-		expect(start.session).toEqual({ model: "m", instructions: "i", audio: { format: { type: "audio/pcm", rate: 24000 } }, delegation: { type: "client" } });
+	it("session.start is unchanged with fast mode off", () => {
+		const off = JSON.parse(sessionStart({ model: "m", instructions: "i" }));
+		expect(off.session).toEqual({ model: "m", instructions: "i", audio: { format: { type: "audio/pcm", rate: 24000 } }, delegation: { type: "client" } });
+		expect(JSON.parse(sessionStart({ model: "m", instructions: "i", fast: true })).session.fast).toEqual({ on: true });
+		expect(JSON.parse(sessionStart({ model: "m", instructions: "i", turnDetection: "pass_through" })).session.turn_detection).toEqual({ type: "pass_through" });
 	});
 
-	it("parses the session's room", () => {
+	it("parses function calls and the session's room", () => {
+		expect(parseServerEvent(JSON.stringify({ type: "response.function_call_arguments.done", call_id: "c1", name: "act", arguments: '{"kind":"click","x":1,"y":2}' }))).toEqual({
+			type: "session.function_call",
+			callId: "c1",
+			name: "act",
+			arguments: { kind: "click", x: 1, y: 2 },
+		});
+		expect(parseServerEvent(JSON.stringify({ type: "response.function_call_arguments.done", call_id: "c2", name: "act", arguments: "not json" }))).toMatchObject({ arguments: {} });
 		expect(parseServerEvent(JSON.stringify({ type: "session.media", sfu: { url: "wss://sfu", token: "t", gen: 3, room: "r" } }))).toEqual({
 			type: "session.media",
 			grant: { url: "wss://sfu", token: "t", gen: 3, room: "r" },

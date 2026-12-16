@@ -61,9 +61,14 @@
 // browser to it and asks its avatar's video for the matching orientation.
 //
 // ⚡ Fast mode: a bot that has it sends `{type: "fast", on}` after `ready` and after every change;
-// `{type: "fast", on}` from the page asks for it. While it is on, the programs of the bot's modules act on
-// the shared screen, and `overlay {id, shape, x?, y?, w?, h?, text?, style?: {color?}}` draws on it: points
-// are pixels of the 1920x1080 screen frame, `shape: "clear"` removes `id`.
+// `{type: "fast", on}` from the page asks for it. While it is on, the voice session acts on the shared
+// screen itself.
+//
+// Marks: `overlay {id, shape, x?, y?, w?, h?, points?, text?, style?: {color?, size?, width?}, duration?, by?}`
+// draws on the shared screen (browser or computer), from ⚡ or from the coding agent's `overlay` tool
+// (`by: "agent"`, kept when ⚡ goes off): points are pixels of the shared screen's frame, `duration`
+// seconds, `shape: "clear"` removes `id` (`"*"`: every mark). `trail {x, y}` (0-1 of the frame) is where
+// the agent is about to click: the page's cursor flies there with a trail.
 
 import { type AvatarRoom, browserReceivesH264, joinAvatarRoom, roomGrantOf, sameLeg } from "./avatarRoom";
 import { cameraStills } from "./cameraStills";
@@ -75,6 +80,7 @@ import {
   MediaAssembler,
   timelineOf,
 } from "./create/createTimeline";
+import { MARK_SHAPES, MAX_POINTS, type MarkShape, type ScreenOverlay } from "./screenOverlay";
 import { joinSessionRoom, type SessionRoom } from "./sessionRoom";
 
 const UNREACHABLE = "Could not reach the call host.";
@@ -123,19 +129,7 @@ export type BrowserTab = { id: string; title: string; url: string };
 
 export type AgentState = "idle" | "working" | "paused";
 
-/** A mark fast mode draws on the shared screen; points are pixels of its 1920x1080 frame. */
-export type ScreenOverlay = {
-  id: string;
-  shape: "circle" | "arrow" | "box" | "text";
-  x: number;
-  y: number;
-  w?: number;
-  h?: number;
-  text?: string;
-  color?: string;
-  /** Text size in px of the 1920x1080 frame (the bot's `style.size`). */
-  size?: number;
-};
+export type { ScreenOverlay } from "./screenOverlay";
 
 export type CallNotice =
   | { type: "ready"; sessionId?: string }
@@ -176,8 +170,10 @@ export type CallNotice =
   | { type: "create-refused"; reason: string }
   /** ⚡ fast mode is on or off; a bot that never sends it has no fast mode. */
   | { type: "fast"; on: boolean }
-  /** Fast mode draws `overlay` on the shared screen, or clears the mark `id` (`overlay` null). */
+  /** A mark on the shared screen, or the mark `id` cleared (`overlay` null; id "*" clears every mark). */
   | { type: "overlay"; id: string; overlay: ScreenOverlay | null }
+  /** The agent is about to click at (x, y), 0-1 of the shared screen's frame. */
+  | { type: "trail"; x: number; y: number }
   /** The browser holds audio until a tap: call resumeAudio() from a click handler. */
   | { type: "audio-blocked" }
   | { type: "ended"; reason: string };
@@ -767,17 +763,31 @@ export function startCall(options: CallHostOptions): HostCall {
     const { id, shape } = frame;
     if (typeof id !== "string" || !id) return;
     if (shape === "clear") return onNotice({ type: "overlay", id, overlay: null });
-    if (shape !== "circle" && shape !== "arrow" && shape !== "box" && shape !== "text") return;
-    const x = Number(frame.x);
-    const y = Number(frame.y);
+    if (typeof shape !== "string" || !MARK_SHAPES.includes(shape as MarkShape)) return;
+    const points: [number, number][] = [];
+    if (Array.isArray(frame.points)) {
+      for (const point of (frame.points as unknown[]).slice(0, MAX_POINTS)) {
+        if (!Array.isArray(point)) continue;
+        const [px, py] = point.map(Number);
+        if (Number.isFinite(px) && Number.isFinite(py)) points.push([px, py]);
+      }
+    }
+    const x = Number(frame.x ?? points[0]?.[0]);
+    const y = Number(frame.y ?? points[0]?.[1]);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    const overlay: ScreenOverlay = { id, shape, x, y };
+    if (shape === "freehand" && points.length < 2) return;
+    const overlay: ScreenOverlay = { id, shape: shape as MarkShape, x, y };
+    if (shape === "freehand") overlay.points = points;
     if (Number.isFinite(frame.w)) overlay.w = frame.w as number;
     if (Number.isFinite(frame.h)) overlay.h = frame.h as number;
     if (typeof frame.text === "string" && frame.text) overlay.text = frame.text;
+    if (shape === "text" && !overlay.text) return;
     const style = frame.style as Record<string, unknown> | undefined;
     if (typeof style?.color === "string" && style.color) overlay.color = style.color;
     if (typeof style?.size === "number" && style.size > 0) overlay.size = style.size;
+    if (typeof style?.width === "number" && style.width > 0) overlay.width = style.width;
+    if (typeof frame.duration === "number" && frame.duration > 0) overlay.duration = frame.duration;
+    if (frame.by === "agent") overlay.by = "agent";
     return onNotice({ type: "overlay", id, overlay });
   }
 
@@ -949,6 +959,12 @@ export function startCall(options: CallHostOptions): HostCall {
         return onNotice({ type: "fast", on: frame.on });
       case "overlay":
         return onOverlay(frame);
+      case "trail": {
+        const x = Number(frame.x);
+        const y = Number(frame.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        return onNotice({ type: "trail", x, y });
+      }
       default:
         return; // Unknown types are ignored (schema v2).
     }
