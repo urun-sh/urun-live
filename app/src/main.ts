@@ -10,7 +10,8 @@
  * A global shortcut opens the "control computer" bar (bar.ts): what the caller types there goes to
  * the page as a `say` command (preload.ts), and from the page into the call as their chat. Others
  * mute the mic, turn ⚡ on or off, stop the agent's turn and show or hide the window; a held key
- * (talk.ts) unmutes the mic while held: push to talk.
+ * (talk.ts) unmutes the mic while held: push to talk. While the bot shares a screen and the window
+ * is not in front, a small mirror of that screen stays on top of other apps (mirror.ts).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -19,6 +20,7 @@ import { app, BrowserWindow, dialog, globalShortcut, Menu, type MenuItemConstruc
 import type { DesktopCommand } from "../../page/src/desktop";
 import { type Bar, createBar } from "./bar";
 import { COMMAND_CHANNEL } from "./ipc";
+import { attachMirror, isMirror, mirrorOptions } from "./mirror";
 import { attachablePage, defaultAgentDir, findOmp, loginShellPath, type OmpServer, startOmp } from "./omp";
 import { startTalkKey } from "./talk";
 
@@ -196,9 +198,13 @@ function createWindow(): BrowserWindow {
 			backgroundThrottling: false,
 		},
 	});
-	win.webContents.setWindowOpenHandler(({ url }) => {
+	win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+		if (isMirror(url, frameName)) return { action: "allow", overrideBrowserWindowOptions: mirrorOptions(win) };
 		openExternal(url);
 		return { action: "deny" };
+	});
+	win.webContents.on("did-create-window", (child, { url, frameName }) => {
+		if (isMirror(url, frameName)) attachMirror(win, child);
 	});
 	win.webContents.on("will-navigate", (event, url) => {
 		if (sameOrigin(url)) return;

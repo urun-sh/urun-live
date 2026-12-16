@@ -31,6 +31,8 @@ import {
   type ScreenOverlay,
 } from "./callHost";
 import type { DesktopBridge, DesktopCommand } from "./desktop";
+import { ScreenMarks } from "./screenMarks";
+import { ScreenMirror } from "./screenMirror";
 
 type Phase = "connecting" | "live" | "ended";
 type Line = { who: "you" | "bot"; text: string };
@@ -55,11 +57,6 @@ const CAPTION_LINES = 2;
 /** The action log shows this many lines, each for this long. */
 const LOG_LINES = 3;
 const LOG_LINE_MS = 12_000;
-/** Fast mode's marks are in pixels of the bot's screen frame. */
-const SCREEN_W = 1920;
-const SCREEN_H = 1080;
-/** An arrow's head, in screen-frame pixels. */
-const ARROW_HEAD = 28;
 
 type Shape = { width: number; height: number };
 type PickOption = { id: string; label: string; hint?: string };
@@ -173,6 +170,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const [screenShape, setScreenShape] = useState<Shape | null>(null);
   /** The shared screen video's frame size, once it plays. */
   const [screenFrame, setScreenFrame] = useState<Shape | null>(null);
+  /** The caller closed the desktop app's mirror of the shared screen: it stays shut until the next share. */
+  const [mirrorClosed, setMirrorClosed] = useState(false);
   const aspectWrap = useRef<HTMLDivElement | null>(null);
   const selfDrag = useCornerDrag();
   const presentMain = useRef<HTMLDivElement | null>(null);
@@ -474,6 +473,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const sendInput = useCallback((input: HostInput) => call.current?.sendInput(input), []);
   const typing = useCallback(() => typingField.current, []);
   useControlKeyboard(driving, sendInput, typing);
+  useEffect(() => {
+    if (!presenting) setMirrorClosed(false);
+  }, [presenting]);
   // The browser's toolbar is input like any other: using it takes control first.
   const browse = (input: HostInput) => {
     if (!driving) call.current?.setControl(true);
@@ -502,6 +504,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   );
   const shownTab = tabs.list.find((tab) => tab.id === tabs.shown);
   const browserShown = screen.source === "browser";
+  // The agent's pointer shows on the shared browser only, ⚡'s marks in fast mode only.
+  const screenPointer = browserShown && !driving ? pointer : null;
+  const screenMarks = fast ? overlays : [];
   const handoffBanner = (
     <div className="oc-handoff" role="alert">
       <p>
@@ -708,34 +713,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
                     playsInline
                     aria-label={`${botName}'s screen`}
                   />
-                  {browserShown && pointer && !driving ? (
-                    // The shared browser is fit whole in the stage, so its page is this box.
-                    <div
-                      className="oc-screenmap"
-                      aria-hidden="true"
-                      style={screenFrame ? ({ "--oc-sar": screenFrame.width / screenFrame.height } as CSSProperties) : undefined}
-                    >
-                      <span className="oc-cursor" style={{ left: `${pointer.x * 100}%`, top: `${pointer.y * 100}%` }}>
-                        {pointer.clicks > 0 ? <i key={pointer.clicks} /> : null}
-                        <svg viewBox="0 0 24 24">
-                          <path d={CURSOR} />
-                        </svg>
-                      </span>
-                    </div>
-                  ) : null}
-                  {fast && overlays.length > 0 ? (
-                    <div
-                      className="oc-screenmap"
-                      aria-hidden="true"
-                      style={screenFrame ? ({ "--oc-sar": screenFrame.width / screenFrame.height } as CSSProperties) : undefined}
-                    >
-                      <svg className="oc-overlays" viewBox={`0 0 ${SCREEN_W} ${SCREEN_H}`} preserveAspectRatio="none">
-                        {overlays.map((mark) => (
-                          <OverlayMark key={mark.id} mark={mark} />
-                        ))}
-                      </svg>
-                    </div>
-                  ) : null}
+                  <ScreenMarks frame={screenFrame} pointer={screenPointer} marks={screenMarks} />
                 </>
               }
             >
@@ -1000,6 +978,17 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
           onClose={() => toggleChat(false)}
         />
       ) : null}
+
+      {desktop && presenting && screenStream && !mirrorClosed ? (
+        <ScreenMirror
+          title={`${botName}'s screen`}
+          stream={screenStream}
+          frame={screenFrame}
+          pointer={screenPointer}
+          marks={screenMarks}
+          onClose={() => setMirrorClosed(true)}
+        />
+      ) : null}
     </main>
   );
 }
@@ -1242,37 +1231,6 @@ function Control(props: {
   );
 }
 
-/** One fast-mode mark, in screen-frame pixels: circle centred on (x, y), arrow to (x + w, y + h),
- *  box from its top-left, text from its baseline's start. */
-function OverlayMark({ mark }: { mark: ScreenOverlay }) {
-  const style = mark.color || mark.size ? { color: mark.color, fontSize: mark.size } : undefined;
-  switch (mark.shape) {
-    case "circle":
-      return <circle style={style} cx={mark.x} cy={mark.y} r={(mark.w ?? 80) / 2} />;
-    case "box":
-      return <rect style={style} x={mark.x} y={mark.y} width={mark.w ?? 120} height={mark.h ?? 80} rx={8} />;
-    case "text":
-      return (
-        <text style={style} x={mark.x} y={mark.y}>
-          {mark.text}
-        </text>
-      );
-    case "arrow": {
-      const toX = mark.x + (mark.w ?? 0);
-      const toY = mark.y + (mark.h ?? 0);
-      const angle = Math.atan2(toY - mark.y, toX - mark.x);
-      const head = (turn: number) =>
-        `${toX - ARROW_HEAD * Math.cos(angle + turn)},${toY - ARROW_HEAD * Math.sin(angle + turn)}`;
-      return (
-        <g style={style}>
-          <line x1={mark.x} y1={mark.y} x2={toX} y2={toY} />
-          <polyline points={`${head(0.5)} ${toX},${toY} ${head(-0.5)}`} />
-        </g>
-      );
-    }
-  }
-}
-
 /**
  * The call's chat panel: messages oldest first, scrolled to the newest, and a field that sends on
  * Enter (Shift+Enter for a new line). Sending waits for the call to be live; after it, the
@@ -1478,8 +1436,6 @@ const BACK = "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
 const FORWARD = "m12 4-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z";
 const RELOAD =
   "M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
-/** The agent's pointer: an arrow whose tip is the box's top-left corner. */
-const CURSOR = "M1 1v18l5-5 3.5 8 3-1.3-3.5-7.7H16z";
 
 /** A page's address as a browser's URL bar shows it: no scheme, no trailing slash. */
 function pageAddress(url: string): string {
