@@ -11,6 +11,8 @@ type FakeRoom = {
   refreshed: unknown[];
   /** Tracks published into the room, by stream name. */
   attached: [string, unknown][];
+  /** Mics taken out of the room. */
+  detached: number;
   /** What the room answers a mic publish with. */
   attachResult: Promise<void>;
   phase: (phase: { name: string }) => void;
@@ -39,6 +41,7 @@ vi.mock("@urun-sh/openai/realtime-video", () => ({
       negotiated: [],
       refreshed: [],
       attached: [],
+      detached: 0,
       attachResult: Promise.resolve(),
       phase: () => {},
       disconnected: false,
@@ -61,6 +64,9 @@ vi.mock("@urun-sh/openai/realtime-video", () => ({
         attach: (track: unknown) => {
           room.attached.push([name, track]);
           return room.attachResult;
+        },
+        detach: async () => {
+          room.detached++;
         },
       }),
       disconnect: () => {
@@ -148,7 +154,7 @@ class FakePeer {
 
 const grant = { url: "https://sfu.lax.example", token: "viewer-1", gen: 1, room: "voice-1" };
 const screenTrack = { kind: "video", muted: false, addEventListener() {} };
-/** The room gets its own copy of the mic: ⚡ fast mode and mute silence it there. */
+/** The room gets its own copy of the mic: mute silences it there, ⚡ fast mode with a peer takes it out. */
 const roomMicTrack = { kind: "audio", enabled: true, stop() {} };
 const micTrack = { kind: "audio", enabled: true, stop() {}, clone: () => roomMicTrack };
 const voiceTrack = { kind: "audio", muted: false };
@@ -318,17 +324,23 @@ describe("callHost session room: voice", () => {
     socket.receive({ type: "fast", on: true });
     await settle();
     // Rooms first held the peer; ⚡ answers it so the mic reaches the bot at all.
-    expect(roomMicTrack.enabled).toBe(false);
     expect(FakePeer.all).toHaveLength(1);
     expect(socket.sent.filter((frame) => frame.type === "rtc.answer")).toEqual([{ type: "rtc.answer", sdp: "answer" }]);
     expect(FakePeer.all[0].micSent.at(-1)).toBe(micTrack);
+    // The room's copy leaves the room: the hub drops the bot's mic audio while a browser publishes any.
+    expect(rooms[0].detached).toBe(1);
+    expect(voiceFrames(socket).at(-1)).toEqual({ type: "voice-direct", room: "voice-1", on: false });
 
     socket.receive({ type: "fast", on: false });
+    expect(rooms[0].attached).toHaveLength(2);
     expect(roomMicTrack.enabled).toBe(true);
+    await rooms[0].attachResult;
+    await settle();
+    expect(voiceFrames(socket).at(-1)).toEqual({ type: "voice-direct", room: "voice-1", on: true });
     expect(FakePeer.all[0].micSent.at(-1)).toBe(null);
   });
 
-  it("silences the room's copy of the mic while it is muted or ⚡ has it on the peer", async () => {
+  it("silences the room's copy of the mic while it is muted, and takes it out while ⚡ has it on the peer", async () => {
     const socket = openCall();
     socket.receive({ type: "rtc.offer", sdp: "offer", iceServers: [], camera: "2" });
     socket.receive({ type: "room", ...grant, expiresAt: 1 });
@@ -336,9 +348,11 @@ describe("callHost session room: voice", () => {
     call.mute(true);
     expect(roomMicTrack.enabled).toBe(false);
     socket.receive({ type: "fast", on: true });
+    expect(rooms[0].detached).toBe(1);
     call.mute(false);
-    expect(roomMicTrack.enabled).toBe(false);
+    expect(rooms[0].attached).toHaveLength(1);
     socket.receive({ type: "fast", on: false });
+    expect(rooms[0].attached).toHaveLength(2);
     expect(roomMicTrack.enabled).toBe(true);
   });
 
@@ -348,6 +362,7 @@ describe("callHost session room: voice", () => {
     await micStream;
     socket.receive({ type: "fast", on: true });
     expect(roomMicTrack.enabled).toBe(true);
+    expect(rooms[0].detached).toBe(0);
   });
 });
 
