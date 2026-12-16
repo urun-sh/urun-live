@@ -1,8 +1,8 @@
 /**
  * ⚡ fast mode's held Dexter: one `dexter` hub session (dexter.ts) open for as long as fast mode is,
- * and the executor's `dexter(instruction)` steps played through it on the shared screen.
+ * and a module's `dexter(instruction)` calls played through it on the shared screen.
  *
- * The session opens when fast mode turns on, alongside Sense and the planner session, and gets ready
+ * The session opens when fast mode turns on, alongside Sense's, and gets ready
  * before any step needs it: config, a view of the whole VIEW-sized screen, and a warmup on a blank
  * still. While no step plays, a keepalive and the same view go up every KEEPALIVE_MS, so the
  * connection carries traffic both ways. Traffic does not keep a `dexter` hub session, though: on prod

@@ -20,7 +20,7 @@
  *        avatar-voice {on} | ended {reason} |
  *        timeline {on, version, title, clips, program, overlays, exports, seconds} |
  *        clip-data {id, kind:"clip"|"export", seq, last, b64} | create-refused {version, reason} |
- *        fast {on} | overlay {id, shape, x?, y?, w?, h?, text?, style?} | pointer {x, y, click} |
+ *        fast {on} | pointer {x, y, click} |
  *        activity {kind:"action", text} | tabs {tabs: [{id, title, url}], shown?}
  * `voices` follows `ready` and answers every `voice` pick with the voice now speaking. `control`
  * {human:true} is the caller taking the shared screen (the agent's browser and computer pause), and
@@ -42,10 +42,9 @@
  * with `create-refused`, then a fresh `timeline`.
  * `create-export {aspect:"16:9"|"1:1"|"9:16"}` renders the program to an mp4.
  * ⚡ fast mode: `fast {on}` follows `ready` (off) and answers every `fast` toggle with the state now
- * in force; a page shows its ⚡ toggle only once it has one. While it is on, the session acts on the
+ * in force; a page shows its ⚡ toggle only once it has one. While it is on, modules act on the
  * shared screen (act.ts): each act's point goes out as `pointer` (fractions of the frame, `click` on
- * a press) and each of the session's marks as `overlay` (overlay.ts; frame pixels). The page clears
- * its marks when fast mode or the screen goes off.
+ * a press). A page that ignores `fast` changes nothing.
  * The shared browser (browser-activity.ts): input on its shown tab goes out as `pointer` (fractions of
  * the tab's viewport) and as `activity` lines for the action log (a click on something named, typing,
  * a key, a scroll, a tab opening a page); `tabs` lists its tabs other than the start page and names
@@ -55,7 +54,6 @@ import type { AvatarViewerGrant } from "./avatar-video";
 import type { CreateFrame } from "./create/session";
 import { type Aspect, type EditOp, isAspect, parseEditOp } from "./create/workspace";
 import { type HumanInput, parseHumanInput } from "./human-input";
-import type { Overlay } from "./overlay";
 import type { CallTab } from "./screen";
 import type { VoiceOption } from "./voices";
 
@@ -138,7 +136,6 @@ export type BridgeEvent =
 	| { type: "avatar-voice"; on: boolean }
 	| { type: "ended"; reason: string }
 	| { type: "fast"; on: boolean }
-	| ({ type: "overlay" } & Overlay)
 	| { type: "pointer"; x: number; y: number; click: boolean }
 	| { type: "activity"; kind: "action"; text: string }
 	| { type: "tabs"; tabs: CallTab[]; shown?: string }

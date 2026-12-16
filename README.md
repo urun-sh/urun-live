@@ -13,7 +13,7 @@ Talk to your [omp](https://github.com/can1357/oh-my-pi) or [Pi](https://github.c
 - **Transcripts.** Both sides of the conversation are transcribed live in your session.
 - **Voices.** On a web call, pick one of several voices, or have the agent speak in your own voice.
 - **Create mode.** On a web call, direct short video shots live, cut them into a program, add titles, and export mp4s for 9:16, 1:1 or 16:9. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#create-mode).
-- **⚡ Fast mode.** On a web call, ⚡ (or `/urun-live fast on`) puts Sense at the front door: it hears you first and passes each request, with the words you already said, to a planner that answers with a short task program, run on the shared screen while it is still being written: clicks and typing by control name on the shared browser, keys on either screen, and pointer gestures (drags, clicks on what has no name) by Dexter, whose session is held open while fast mode is on. Each step is checked on the page or by Sense. The voice session can also click, type and scroll itself and draw marks over the screen, without a coding-agent turn. Taking control of the screen stops it at once. Off by default; off, calls behave as before. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#fast-mode).
+- **⚡ Fast mode.** On a web call, ⚡ (or `/urun-live fast on`) arms **modules** (a Sense condition plus a few lines of code) on your mic: when one's condition turns true its code runs on the shared screen at once, by control name and page script on the shared browser, with Dexter, whose session is held open while fast mode is on, for what has no name. A request no module covers is replayed to the voice agent, which writes a new module that Sense then arms. It uses only public APIs (the voice agent, the Sense SDK and Dexter) and never moves the call's one voice session. Taking control of the screen stops it at once. Off by default; off, calls behave as before. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#fast-mode).
 
 ## Requirements
 
@@ -72,7 +72,7 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `/urun-live play <file>` | Send an audio file as if you spoke it (needs `ffmpeg`) |
 | `/urun-live text` | Start a session without audio devices; drive it with `say` and `play` |
 | `/urun-live video [on\|off]` | Turn the avatar on or off during a web call |
-| `/urun-live fast [on\|off]` | Show or set ⚡ fast mode: the voice agent acts on the shared screen itself |
+| `/urun-live fast [on\|off]` | Show or set ⚡ fast mode: Sense arms modules on your mic and the extension runs the armed one on the shared screen; a request none covers is escalated to the voice agent, which writes a new module |
 | `/urun-live avatar [look\|reset]` | Show or set the avatar's look and scene |
 | `/urun-live page` | Open the call page in your browser, served from this machine: voice, avatar, camera, screen and chat |
 | `/urun-live home [new\|forget <fact>\|remember <fact>]` | Show the agent's home, start a fresh Home Chat, or forget or add a memory line |

@@ -1,26 +1,28 @@
 // bun test test/front-door.test.ts: Sense's front door over a stub Sense session.
 import { describe, expect, it } from "bun:test";
-import { Result, Wave } from "@urun-sh/sense";
 
-import { FrontDoor, PREROLL_MS, type SenseLane } from "../src/front-door";
+import { FrontDoor, PREROLL_MS, QUIET_WAVES, type SenseLane, type SenseSdk } from "../src/front-door";
+import { type Module, ModuleLibrary, questionKey } from "../src/module";
 
-/** One wave's answers; unset ones read as a caller who is silent and routed nowhere. */
-type Answers = { route?: string; speaking?: number };
+/** One wave's answers: P(true) per question; an unset one reads as silence and a condition that does not hold. */
+type Answers = Record<string, number>;
 
 class StubSense implements SenseLane {
 	/** The mic chunks the front door streamed to Sense. */
 	audio: Uint8Array[] = [];
-	#waves: Wave[] = [];
+	/** The names of every question set, in order. */
+	questionSets: string[][] = [];
+	#waves: { tMs: number; has: (id: string) => boolean; result: (id: string) => { p: number } }[] = [];
 	#wake: (() => void) | undefined;
 
 	async attach(sources: { audio: AsyncIterable<Uint8Array> }): Promise<void> {
 		for await (const pcm of sources.audio) this.audio.push(pcm);
 	}
 
-	async *run(): AsyncGenerator<Wave> {
+	async *run(): AsyncGenerator<never> {
 		for (;;) {
 			const wave = this.#waves.shift();
-			if (wave) yield wave;
+			if (wave) yield wave as never;
 			else
 				await new Promise<void>(resolve => {
 					this.#wake = resolve;
@@ -28,29 +30,33 @@ class StubSense implements SenseLane {
 		}
 	}
 
+	setQuestions(questions: { name: string }[]): void {
+		this.questionSets.push(questions.map(question => question.name));
+	}
+
 	async close(): Promise<void> {}
 
 	/** One wave at `tMs` of media time, then a turn of the event loop for the front door to read it. */
-	async wave(tMs: number, a: Answers): Promise<void> {
-		const noul = (id: string, p: number): Result =>
-			new Result({ id, kind: "noul", waveId: 0, value: p > 0.5, p, confidence: 1, distribution: { true: p, false: 1 - p }, top: String(p > 0.5) });
-		const route = a.route ?? "self";
-		this.#waves.push(
-			new Wave(0, tMs, {
-				route: new Result({ id: "route", kind: "choice", waveId: 0, value: route, p: 0.9, confidence: 0.9, distribution: { [route]: 0.9 }, top: route }),
-				user_speaking: noul("user_speaking", a.speaking ?? 0.1),
-			}),
-		);
+	async wave(tMs: number, answers: Answers): Promise<void> {
+		this.#waves.push({ tMs, has: () => true, result: id => ({ p: answers[id] ?? 0 }) });
 		this.#wake?.();
 		await Bun.sleep(0);
 	}
 }
 
+const sdk = { Question: class { constructor(options: object) { Object.assign(this, options); } } } as unknown as SenseSdk;
+
 /** A call's mic: every chunk is 40 ms of 24 kHz PCM16 whose first sample names its media time. */
 function setup() {
 	const sense = new StubSense();
-	const heard: Uint8Array[] = [];
-	const door = new FrontDoor({ sense, planner: pcm => heard.push(pcm) });
+	const fired: Module[] = [];
+	const asked: Uint8Array[][] = [];
+	let changes = 0;
+	const library = new ModuleLibrary(() => {
+		changes += 1;
+		door.refresh();
+	});
+	const door = new FrontDoor({ sense, library, fire: module => fired.push(module), ask: audio => asked.push(audio) }, sdk);
 	const at = (tMs: number): Uint8Array => {
 		const pcm = new Uint8Array(1_920);
 		new DataView(pcm.buffer).setInt16(0, tMs, true);
@@ -59,62 +65,81 @@ function setup() {
 	const play = (from: number, to: number): void => {
 		for (let t = from; t < to; t += 40) door.hear(at(t));
 	};
-	return { sense, heard, play, at };
+	return { sense, fired, asked, play, at, library, changes: () => changes };
+}
+
+const SCROLL = questionKey("scroll_down");
+const ESCALATE = questionKey("escalate");
+const SPEAKING = "user_speaking";
+
+/** Silent waves from `from` for `QUIET_WAVES` of them: the caller is done. */
+async function quiet(sense: StubSense, from: number): Promise<number> {
+	let t = from;
+	for (let i = 0; i < QUIET_WAVES; i++, t += 80) await sense.wave(t, {});
+	return t;
 }
 
 describe("Sense's front door", () => {
-	it("streams the mic to Sense alone, then replays the routed utterance to the planner from the preroll and streams the rest", async () => {
-		const { sense, heard, play, at } = setup();
-		play(0, 3_000);
-		await sense.wave(1_280, { speaking: 0.9 });
-		await sense.wave(2_000, { speaking: 0.9, route: "keys" });
-		expect(sense.audio).toHaveLength(3_000 / 40);
-		expect(heard).toHaveLength(0);
-		await sense.wave(2_080, { speaking: 0.9, route: "keys" });
-		const firstMs = 1_280 - PREROLL_MS;
-		expect(heard).toHaveLength((3_000 - firstMs) / 40);
-		expect(heard[0]).toEqual(at(firstMs));
-		play(3_000, 3_040);
-		expect(heard.at(-1)).toEqual(at(3_000));
+	it("sets one question for the speaker and one per module, and streams the mic to Sense", async () => {
+		const { sense, play } = setup();
+		expect(sense.questionSets).toHaveLength(1);
+		expect(sense.questionSets[0]).toEqual([SPEAKING, "m_scroll_down", "m_scroll_up", "m_go_back", "m_escalate"]);
+		play(0, 400);
+		await Bun.sleep(0);
+		expect(sense.audio).toHaveLength(10);
 	});
 
-	it("never hands the planner a turn Sense hears as not for the agent", async () => {
-		const { sense, heard, play } = setup();
+	it("fires a module once on its rising edge, and again only after its condition dropped", async () => {
+		const { sense, fired } = setup();
+		await sense.wave(0, { [SPEAKING]: 0.9, [SCROLL]: 0.9 });
+		await sense.wave(80, { [SPEAKING]: 0.9, [SCROLL]: 0.9 });
+		expect(fired.map(module => module.name)).toEqual(["scroll_down"]);
+		await sense.wave(160, { [SPEAKING]: 0.9 });
+		await sense.wave(240, { [SPEAKING]: 0.9, [SCROLL]: 0.9 });
+		expect(fired.map(module => module.name)).toEqual(["scroll_down", "scroll_down"]);
+	});
+
+	it("never fires the escalation itself, and a module that covers the request keeps the voice agent out of it", async () => {
+		const { sense, fired, asked, play } = setup();
 		play(0, 2_000);
-		await sense.wave(400, { speaking: 0.9 });
-		for (const t of [800, 880, 960]) await sense.wave(t, { speaking: 0.9, route: "blocked" });
-		for (const t of [1_040, 1_120]) await sense.wave(t, { route: "self" });
-		play(2_000, 3_000);
-		expect(heard).toHaveLength(0);
+		await sense.wave(400, { [SPEAKING]: 0.9, [ESCALATE]: 0.9, [SCROLL]: 0.9 });
+		await quiet(sense, 480);
+		expect(fired.map(module => module.name)).toEqual(["scroll_down"]);
+		expect(asked).toHaveLength(0);
 	});
 
-	it("once Sense routes an utterance, the planner hears the live mic for good: through pauses and later utterances, never a second replay", async () => {
-		const { sense, heard, play } = setup();
-		play(0, 1_000);
-		await sense.wave(40, { speaking: 0.9 });
-		await sense.wave(400, { speaking: 0.9, route: "voice_agent" });
-		await sense.wave(480, { speaking: 0.9, route: "voice_agent" });
-		play(1_000, 2_400);
-		await sense.wave(1_600, { speaking: 0.1 });
-		play(2_400, 4_000);
-		await sense.wave(2_400, { speaking: 0.9 });
-		await sense.wave(2_800, { speaking: 0.9, route: "dom" });
-		await sense.wave(2_880, { speaking: 0.9, route: "dom" });
-		expect(heard).toHaveLength(4_000 / 40);
+	it("replays an uncovered task to `ask` from the preroll once the caller has been quiet for QUIET_WAVES", async () => {
+		const { sense, fired, asked, play, at } = setup();
+		play(0, 3_000);
+		await sense.wave(1_280, { [SPEAKING]: 0.9 });
+		await sense.wave(1_360, { [SPEAKING]: 0.9, [ESCALATE]: 0.9 });
+		expect(asked).toHaveLength(0);
+		const end = await quiet(sense, 1_440);
+		expect(end).toBeGreaterThan(1_440);
+		expect(fired).toHaveLength(0);
+		expect(asked).toHaveLength(1);
+		const first = 1_280 - PREROLL_MS;
+		expect(asked[0]).toHaveLength((3_000 - first) / 40);
+		expect(asked[0]?.[0]).toEqual(at(first));
+		// One escalation per utterance.
+		await quiet(sense, end);
+		expect(asked).toHaveLength(1);
 	});
 
-	it("replays an utterance Sense routes only after it ended, then streams the live mic without replaying it twice", async () => {
-		// Measured on live Sense: "drag the report file into the trash" routed 1.7 s after the speech ended.
-		const { sense, heard, play, at } = setup();
-		play(0, 5_200);
-		await sense.wave(1_040, { speaking: 0.9 });
-		await sense.wave(3_800, { speaking: 0.1 });
-		await sense.wave(5_200, { route: "dexter" });
-		await sense.wave(5_280, { route: "dexter" });
-		expect(heard[0]).toEqual(at(1_040 - PREROLL_MS));
-		expect(heard).toHaveLength((5_200 - 40) / 40);
-		play(5_200, 8_000);
-		for (const t of [8_000, 8_080, 8_160]) await sense.wave(t, { route: "dexter" });
-		expect(heard).toHaveLength((8_000 - 40) / 40);
+	it("does not escalate chatter: speech with no task in it", async () => {
+		const { sense, asked, play } = setup();
+		play(0, 2_000);
+		await sense.wave(400, { [SPEAKING]: 0.9 });
+		await quiet(sense, 480);
+		expect(asked).toHaveLength(0);
+	});
+
+	it("re-asks Sense's questions in place when a module joins the library, and arms it", async () => {
+		const { sense, fired, library } = setup();
+		library.add({ name: "press_enter", when: "are they asking to press enter?", code: "await press('Enter')", origin: "written" });
+		expect(sense.questionSets).toHaveLength(2);
+		expect(sense.questionSets[1]?.slice(-2)).toEqual(["m_escalate", "m_press_enter"]);
+		await sense.wave(0, { [SPEAKING]: 0.9, m_press_enter: 0.9 });
+		expect(fired.map(module => module.name)).toEqual(["press_enter"]);
 	});
 });

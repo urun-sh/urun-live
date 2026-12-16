@@ -250,7 +250,7 @@ export function browserChordCommands(chord: string): CdpCommand[] {
 	return commands;
 }
 
-/** The shown browser tab, as the executor needs it. */
+/** The shown browser tab, as modules' code needs it. */
 export interface BrowserTab {
 	send(method: string, params: Record<string, unknown>): Promise<unknown>;
 	/** The tab's viewport in CSS pixels, fit into the frame. */

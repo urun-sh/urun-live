@@ -9,24 +9,22 @@
  *   assistant progress text    --> session.thinking.append  (quiet context)
  *   bot speech (output transcript) --> LTX avatar prompts --> H.264 down the bridge
  *   bot audio --> the bridge; while the avatar speaks, its own voice goes instead (in step with its lips)
- *   ⚡ fast mode (`session.fast`): Sense hears the caller first (front-door.ts) and, from the first
- *     intent it routes to the agent, the same session hears the caller as the planner (executor.ts),
- *     whose reply text is a task program that runs on the shown screen as it streams; the shared
- *     screen --> the session's SFU room (stream "screen"); the session's `act` calls --> the shown
- *     screen (act.ts), `overlay` calls --> the page; the caller taking control --> the running act
- *     stops, `session.user_preempt`
+ *   ⚡ fast mode: one Sense session arms the call's modules (module.ts: a condition plus code) on the mic
+ *     (front-door.ts); a module whose condition turns true runs its code on the shown screen (module-runner.ts:
+ *     DOM and CDP first, Dexter for pixels). A request no module covers escalates to the voice agent: it hears
+ *     the caller (voice in), the session's ⚡ prompt is appended to it (skills.ts), and its reply text is a new
+ *     module that joins Sense's app. The call's one voice session is never replaced.
  *
  * Video rides beside the voice session and never restarts it: the GPT-Live session id is the same
  * before, during and after video on/off. A voice pick restarts it: the voice agent fixes a session's
  * voice and model at `session.start` (GPT-Live refuses them in `session.update`), so the call moves to
- * a new session, and the bridge stays up. The call starts on the voice agent (`voice-agent`); the first
- * ⚡ on moves it to `s2s-fastmode` the same way (its pool is small: no seat within FAST_SEAT_MS and ⚡
- * stays off), and from then on ⚡ switches that session's prompt and turn detection in place (`fastUpdate`).
+ * a new session, and the bridge stays up. The call starts on the voice agent (`voice-agent`) and stays
+ * on it: ⚡ appends to that session and never moves it.
  */
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { SessionEvent } from "@urun-sh/sense";
-import { type Act, framePath, parseAct } from "./act";
+import { type Act, framePath } from "./act";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
@@ -41,20 +39,18 @@ import { liveWebSocketUrl, normalizeBaseUrl, type UrunCredentials } from "./conf
 import { LiveConnection } from "./connection";
 import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
 import { browserDexterScreen, desktopDexterScreen, dropOnPage, dropTarget, HeldDexter } from "./dexter-held";
-import { checkOnPage, runDomStep } from "./dom";
-import { Executor, PLANNER_MODEL, type Surface } from "./executor";
+import { type DomAction, runDomStep } from "./dom";
 import { FrontDoor, openSense } from "./front-door";
-import { parseOverlay } from "./overlay";
-import { Marks, PLANNER_INSTRUCTIONS, type StepAction, timeNow } from "./program";
+import { firstJsonObject, type Module, ModuleLibrary, parseModule } from "./module";
+import { type ModuleHost, runModule } from "./module-runner";
 import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
 import { ScreenRoom } from "./screen-room";
+import { FAST_CONTRACT, FAST_OFF, loadSkills } from "./skills";
 import {
 	chunkText,
 	contextAppend,
 	DEFAULT_MODEL,
-	fastUpdate,
-	functionCallOutput,
 	inputAudioAppend,
 	inputMute,
 	type RoomGrant,
@@ -63,7 +59,6 @@ import {
 	TranscriptTracker,
 	transcriptItem,
 	userImageItem,
-	userPreempt,
 	userTextItem,
 } from "./protocol";
 import { offerVoiceRequest, type VoiceResponder } from "./router";
@@ -78,12 +73,18 @@ export const CAMERA_STILL_MS = 3_000;
 const BARGE_IN_MS = 1_000;
 /** A share the coding agent has not used for this long, while it is idle, turns off. */
 const SHARE_IDLE_MS = 60_000;
-/** The first ⚡ on waits this long for an s2s-fastmode seat; then ⚡ is unavailable and the call stays where it is. */
-const FAST_SEAT_MS = 10_000;
-/** ⚡ fast mode's Sense: one yes/no question about a still of the shown screen (`/v1/systemone`). */
-const SENSE_MODEL = "sense-latest";
-/** Planner audio after this long a gap is a new turn the front door handed it: it opens with the wall clock. */
-const PLANNER_TURN_GAP_MS = 1_000;
+/** An escalation waits this long for the voice agent's module. */
+const ASK_TIMEOUT_MS = 20_000;
+/** What a delegation made during an escalation is answered with: the contract again, once. */
+const ASK_NUDGE = "Do not delegate. Reply now with the module JSON only, as the fast-mode contract says.";
+
+/** An escalation in flight: the voice agent's reply so far. */
+interface Asking {
+	text: string;
+	startedAt: number;
+	nudged: boolean;
+	timer: ReturnType<typeof setTimeout>;
+}
 
 export interface Message {
 	role?: string;
@@ -205,27 +206,25 @@ export class LiveController {
 	#agentPaused = false;
 	/** Agent turns that giving the screen back started; their final answers are spoken session-wide (no delegation). */
 	#resumedTurns = 0;
-	/** ⚡ fast mode: the call's session is the planner (executor.ts), sees the shared screen in its room and acts on it. Off until the caller or `/urun-live fast` turns it on. */
+	/** ⚡ fast mode: Sense arms the call's modules and the extension runs the armed one's code on the shown screen. Off until the caller or `/urun-live fast` turns it on. */
 	#fast = false;
-	/** The call's session's model: the voice agent until the first ⚡ on moves the call to s2s-fastmode, for good. */
-	#model = DEFAULT_MODEL;
 	/** The voice session's SFU room, from its latest `session.media`: the screen publishes there while fast mode is on. */
 	#room: RoomGrant | undefined;
 	#screenRoom: ScreenRoom | undefined;
-	/** The session's acts run one at a time, in the order called. */
-	#actQueue: Promise<void> = Promise.resolve();
+	/** Fired modules run one at a time, in the order fired. */
+	#runQueue: Promise<void> = Promise.resolve();
 	/** Stops the running act: the caller took the screen, or fast mode or the call ended. */
 	#acting: AbortController | undefined;
-	/** ⚡ fast mode's executor: runs the planner's programs on the shown screen as they stream. */
-	#executor: Executor | undefined;
-	/** ⚡ fast mode's overlay marks the planner's programs drew on the caller's page. */
-	#marks = new Marks();
-	/** ⚡ fast mode's front door: Sense hears the caller and hands the planner the turns meant for it. */
+	/** Stops the running module's code. */
+	#moduleRun: AbortController | undefined;
+	/** ⚡ fast mode's front door: the call's one Sense session, held from ⚡ on to ⚡ off. */
 	#frontDoor: FrontDoor | undefined;
-	/** ⚡ fast mode's Dexter session, held while fast mode is on: plays the planner's dexter() steps. */
+	/** The modules Sense is asked about while fast mode is on. */
+	#library: ModuleLibrary | undefined;
+	/** ⚡ fast mode's Dexter session, held while fast mode is on: plays the modules' dexter() gestures. */
 	#dexter: HeldDexter | undefined;
-	/** dexter() drags the page saw released on their drop target: the page confirms them, not Sense. */
-	#droppedOnTarget = new WeakSet<StepAction>();
+	/** The escalation waiting for the voice agent's module, if any. */
+	#asking: Asking | undefined;
 
 	constructor(pi: ExtensionAPI) {
 		this.#pi = pi;
@@ -321,7 +320,6 @@ export class LiveController {
 		this.#voice = undefined;
 		this.#carried.clear();
 		this.#fast = false;
-		this.#model = DEFAULT_MODEL;
 		this.#room = undefined;
 		this.#status("connecting…");
 		try {
@@ -380,7 +378,7 @@ export class LiveController {
 		this.#switching = true;
 		this.#status("changing voice…");
 		try {
-			if (await this.#switchSession(this.#fast, voice)) this.#voice = voice;
+			if (await this.#switchSession(voice)) this.#voice = voice;
 			this.#status(this.#idleStatus());
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -392,76 +390,62 @@ export class LiveController {
 		}
 	}
 
-	/**
-	 * The session config for a session that replaces the call's: on the call's model, in `voice`, seeded
-	 * with the transcript so far. ⚡ on: on s2s-fastmode, as the planner (executor.ts) with `pass_through`.
-	 */
-	#sessionConfig(fast: boolean, voice: string | undefined): SessionConfig {
-		const config: SessionConfig = {
-			model: fast ? PLANNER_MODEL : this.#model,
+	/** The session config for a session that replaces the call's: on the voice agent, in `voice`, seeded with the transcript so far. */
+	#sessionConfig(voice: string | undefined): SessionConfig {
+		return {
+			model: DEFAULT_MODEL,
 			instructions: liveInstructions(Boolean(this.#bridge)),
 			voice,
 			input: this.#transcript.map(line => (line.startsWith("you: ") ? transcriptItem("user", line.slice(5)) : transcriptItem("assistant", line.slice(6)))),
 		};
-		return fast ? { ...config, instructions: PLANNER_INSTRUCTIONS, fast: true, turnDetection: "pass_through" } : config;
 	}
 
 	/**
 	 * Moves the call to a new session (`#sessionConfig`); the bridge, mute, video and the coding
 	 * agent's open requests carry over, and the screen publishes into the new session's room once it
-	 * names one. False when the call ended or restarted meanwhile; throws when the session did not start
-	 * (within `seatMs`, when given).
+	 * names one. False when the call ended or restarted meanwhile; throws when the session did not start.
 	 */
-	async #switchSession(fast: boolean, voice: string | undefined, seatMs?: number): Promise<boolean> {
+	async #switchSession(voice: string | undefined): Promise<boolean> {
 		const old = this.#connection;
 		const credentials = this.#credentials;
 		if (!old?.open || !credentials) return false;
-		const config = this.#sessionConfig(fast, voice);
-		const next = await this.#connect(credentials, config, seatMs);
+		const next = await this.#connect(credentials, this.#sessionConfig(voice));
 		if (this.#connection !== old) {
 			next.close();
 			return false;
 		}
-		this.#model = config.model;
 		for (const id of this.#open) this.#carried.add(id);
 		this.#connection = next;
 		this.#stopScreenRoom();
 		this.#room = undefined;
 		if (this.#micMuted) next.send(inputMute(true));
+		// The new session knows nothing of the old one's ⚡ prompt.
+		if (this.#fast) this.#appendFastPrompt();
 		old.close();
 		return true;
 	}
 
-	/** Opens one GPT-Live session; its events count only while it is the call's session. Rejects when none starts within `seatMs`, when given. */
-	async #connect(credentials: UrunCredentials, config: SessionConfig, seatMs?: number): Promise<LiveConnection> {
-		const seat = new AbortController();
-		const timer = seatMs === undefined ? undefined : setTimeout(() => seat.abort(new Error(`no ${config.model} seat within ${seatMs / 1000} s`)), seatMs);
+	/** Opens one GPT-Live session; its events count only while it is the call's session. */
+	async #connect(credentials: UrunCredentials, config: SessionConfig): Promise<LiveConnection> {
 		let connection: LiveConnection | undefined;
-		try {
-			connection = await LiveConnection.connect(
-				{
-					url: liveWebSocketUrl(credentials.baseUrl),
-					apiKey: credentials.apiKey,
-					config,
-					onQueued: (position, depth) => this.#status(`queued ${position ?? "?"}/${depth ?? "?"}…`),
-					signal: seat.signal,
-				},
-				{
-					onEvent: event =>
-						this.#guard(() => {
-							if (connection === this.#connection) this.#onEvent(event);
-						}),
-					onClose: (code, reason) =>
-						this.#guard(() => {
-							if (connection === this.#connection) this.#onClosed(code, reason);
-						}),
-				},
-			);
-		} catch (error) {
-			throw seat.signal.aborted ? seat.signal.reason : error;
-		} finally {
-			clearTimeout(timer);
-		}
+		connection = await LiveConnection.connect(
+			{
+				url: liveWebSocketUrl(credentials.baseUrl),
+				apiKey: credentials.apiKey,
+				config,
+				onQueued: (position, depth) => this.#status(`queued ${position ?? "?"}/${depth ?? "?"}…`),
+			},
+			{
+				onEvent: event =>
+					this.#guard(() => {
+						if (connection === this.#connection) this.#onEvent(event);
+					}),
+				onClose: (code, reason) =>
+					this.#guard(() => {
+						if (connection === this.#connection) this.#onClosed(code, reason);
+					}),
+			},
+		);
 		return connection;
 	}
 
@@ -697,14 +681,18 @@ export class LiveController {
 				}
 				break;
 			case "session.output_transcript.delta":
+				// With fast mode on the reply is the module the voice agent writes: never shown, never spoken.
+				if (this.#fast) {
+					this.#onAskText(event.delta);
+					break;
+				}
 				this.#pushLine("urun", event.delta);
 				this.#bridge?.send({ type: "transcript", who: "bot", text: event.delta });
-				this.#executor?.feed(event.delta);
 				this.#lastBotSpeechAt = Date.now();
 				if (this.#director && !this.#fast) this.#onBotSpeech(this.#director, event.delta);
 				break;
 			case "session.output_audio.delta": {
-				// Fast mode's planner speaks its program; the caller never hears it.
+				// Fast mode's voice agent answers with a module, in text; the caller never hears it.
 				if (this.#fast) break;
 				const pcm = Buffer.from(event.audio, "base64");
 				this.#audioBytes += pcm.length;
@@ -718,10 +706,12 @@ export class LiveController {
 			case "session.media":
 				this.#onRoom(event.grant);
 				break;
-			case "session.function_call":
-				this.#onFunctionCall(event.callId, event.name, event.arguments);
-				break;
 			case "session.delegation.created":
+				// Fast mode never hands a request to the coding agent: a delegation is the voice agent failing to write a module.
+				if (this.#fast) {
+					this.#onAskDelegation(event.id);
+					break;
+				}
 				this.#open.push(event.id);
 				setTimeout(() => this.#guard(() => this.#dispatch(event.id)), SETTLE_MS);
 				break;
@@ -787,10 +777,14 @@ export class LiveController {
 		);
 	}
 
-	/** The caller's mic: with fast mode on, to Sense's front door, which passes the planner its turns; else to the session. */
+	/** The caller's audio: with fast mode on, to Sense's front door, and to the voice agent only while an escalation waits (its live mic); else to the session. */
 	#hear(pcm: Uint8Array): void {
-		if (this.#frontDoor) this.#frontDoor.hear(pcm);
-		else this.#connection?.send(inputAudioAppend(pcm));
+		if (!this.#frontDoor) {
+			this.#connection?.send(inputAudioAppend(pcm));
+			return;
+		}
+		this.#frontDoor.hear(pcm);
+		if (this.#asking) this.#connection?.send(inputAudioAppend(pcm));
 	}
 
 	/** Opens the bridge socket: its audio feeds the session (no echo gate; the browser cancels echo). */
@@ -859,7 +853,7 @@ export class LiveController {
 		this.#shareIdleTimer = undefined;
 		this.#human = false;
 		this.#agentPaused = false;
-		this.#stopFast();
+		void this.#stopFast();
 		this.#screen?.stop();
 		this.#screen = undefined;
 		this.#share = { browser: false, computer: false };
@@ -1168,12 +1162,13 @@ export class LiveController {
 	}
 
 	/**
-	 * ⚡ fast mode on or off (`/urun-live fast`, the page's ⚡ toggle). On: Sense hears the caller
-	 * first (front-door.ts) and the call's session turns planner (executor.ts) from the first intent
-	 * Sense routes to it; the shared screen publishes into its room, its programs run on the shown
-	 * screen and its `act` and `overlay` calls run. Off: the running step stops and the session is the
-	 * voice agent again. A failed move keeps the mode in force, and a failed ⚡ on shows the caller
-	 * "⚡ unavailable". Either way the page hears the state now in force.
+	 * ⚡ fast mode on or off (`/urun-live fast`, the page's ⚡ toggle). On: one Sense session opens and
+	 * stays open, asking the call's modules' conditions of the mic (front-door.ts); one Dexter session opens
+	 * beside it; the voice agent's one session is told the module-writing contract. A module whose condition
+	 * turns true runs its code on the shown screen; a request no module covers escalates to the voice agent,
+	 * which writes a new module that joins Sense's app. Off: the running module stops, the Sense and Dexter
+	 * sessions close, and the voice agent is told fast mode is off. The call's voice session is never replaced.
+	 * A failed ⚡ on (Sense did not open) shows the caller "⚡ unavailable". Either way the page hears the state now in force.
 	 */
 	setFast(on: boolean): void {
 		this.#requireConnection();
@@ -1182,26 +1177,16 @@ export class LiveController {
 			return;
 		}
 		this.#switching = true;
-		// Dexter's session opens alongside Sense and the planner's, and is ready by the first dexter() step.
-		if (on) this.#holdDexter();
-		else this.#stopFast();
 		this.#status(on ? "starting fast mode…" : "ending fast mode…");
 		let unavailable = false;
-		void this.#moveFast(on)
-			.then(
-				switched => {
-					if (switched) this.#fast = on;
-				},
-				(error: unknown) => {
-					unavailable = on;
-					this.#notify(`uRun Live fast mode stays ${this.#fast ? "on" : "off"}: ${error instanceof Error ? error.message : String(error)}`, "warning");
-				},
-			)
+		void (on ? this.#startFast() : this.#stopFast())
+			.catch((error: unknown) => {
+				unavailable = on;
+				this.#notify(`uRun Live fast mode stays ${this.#fast ? "on" : "off"}: ${error instanceof Error ? error.message : String(error)}`, "warning");
+			})
 			.finally(() =>
 				this.#guard(() => {
 					this.#switching = false;
-					if (this.#fast) this.#startFast();
-					else this.#releaseDexter();
 					this.#armShareIdle();
 					this.#status(unavailable ? "⚡ unavailable" : this.#idleStatus());
 					this.#sendFast();
@@ -1209,42 +1194,21 @@ export class LiveController {
 			);
 	}
 
-	/**
-	 * Turns the call's session into fast mode's planner, behind Sense's front door, or back into the voice
-	 * agent. On s2s-fastmode that is a `session.update` in place; the first ⚡ on moves a voice-agent call
-	 * there, with its transcript, if a seat comes within FAST_SEAT_MS. False when the call ended or
-	 * restarted meanwhile; throws when the session did not start.
-	 */
-	async #moveFast(on: boolean): Promise<boolean> {
+	/** ⚡ on: opens the one Sense session and the one Dexter session, then tells the voice agent the contract. Throws when Sense does not open. */
+	async #startFast(): Promise<void> {
 		const credentials = this.#credentials;
-		if (!credentials) return false;
-		if (!on) {
-			this.#connection?.send(fastUpdate(false, liveInstructions(Boolean(this.#bridge))));
-			return true;
+		if (!credentials) return;
+		const { sense, sdk } = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
+		if (this.#credentials !== credentials || !this.#connection?.open) {
+			await sense.close();
+			return;
 		}
-		const sense = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
-		// Each turn the front door hands the planner opens with the wall clock, for "set it to the current time".
-		let lastAudio = 0;
-		const door = new FrontDoor({
-			sense,
-			planner: pcm => {
-				if (Date.now() - lastAudio > PLANNER_TURN_GAP_MS) this.#connection?.send(userTextItem(timeNow(new Date())));
-				lastAudio = Date.now();
-				this.#connection?.send(inputAudioAppend(pcm));
-			},
-			log: line => this.#notify(line, "info"),
-		});
-		try {
-			if (this.#model === PLANNER_MODEL) this.#connection?.send(fastUpdate(true, PLANNER_INSTRUCTIONS));
-			else if (!(await this.#switchSession(true, this.#voice, FAST_SEAT_MS))) {
-				this.#closeFrontDoor(door);
-				return false;
-			}
-		} catch (error) {
-			this.#closeFrontDoor(door);
-			throw error;
-		}
+		const library = new ModuleLibrary(() => this.#frontDoor?.refresh());
+		const door = new FrontDoor({ sense, library, fire: module => this.#fire(module), ask: audio => this.#ask(audio), log: line => this.#notify(line, "info") }, sdk);
+		this.#library = library;
 		this.#frontDoor = door;
+		this.#fast = true;
+		this.#notify("[fast] Sense session opened", "info");
 		// The SDK redials a lane that ends on its own; `redial_failed` is the end of Sense.
 		sense.onEvent((event: SessionEvent) =>
 			this.#guard(() => {
@@ -1253,38 +1217,117 @@ export class LiveController {
 				this.setFast(false);
 			}),
 		);
-		return true;
-	}
-
-	#closeFrontDoor(door: FrontDoor): void {
-		door.close().catch((error: unknown) => this.#notify(`uRun Live: closing Sense failed: ${error instanceof Error ? error.message : String(error)}`, "warning"));
-	}
-
-	/** Fast mode's parts on the planner session: the screen in its room, the executor and the held Dexter session. */
-	#startFast(): void {
 		const problem = avatarVideoProblem();
 		if (problem) this.#notify(`uRun Live fast mode: the session cannot see the screen: ${problem}`, "warning");
 		this.#startScreenRoom();
 		this.#holdDexter();
-		this.#executor ??= new Executor({
-			surface: () => this.#surface(),
-			sense: until => this.#sense(until),
-			wake: text => this.#connection?.send(userTextItem(text)),
-			onDone: () => this.#notify("uRun Live fast mode: the task is done.", "info"),
-			log: line => this.#notify(line, "info"),
-		});
+		this.#appendFastPrompt();
 	}
 
-	#stopFast(): void {
+	/** ⚡ off: stops the running module and closes the Sense and Dexter sessions; the voice agent goes back to delegating. */
+	async #stopFast(): Promise<void> {
 		const door = this.#frontDoor;
+		this.#fast = false;
 		this.#frontDoor = undefined;
-		if (door) this.#closeFrontDoor(door);
-		this.#executor?.stop();
-		this.#executor = undefined;
-		this.#marks = new Marks();
+		this.#library = undefined;
+		this.#endAsk();
+		this.#moduleRun?.abort();
 		this.#acting?.abort();
 		this.#stopScreenRoom();
+		if (this.#connection?.open) this.#connection.send(contextAppend("instructions", FAST_OFF, null));
 		this.#releaseDexter();
+		if (!door) return;
+		await door.close().then(
+			() => this.#notify("[fast] Sense session closed", "info"),
+			(error: unknown) => this.#notify(`uRun Live: closing Sense failed: ${error instanceof Error ? error.message : String(error)}`, "warning"),
+		);
+	}
+
+	/** The voice agent's ⚡ prompt on the call's one session: the contract, then each skill (one append each, 500 tokens at most). */
+	#appendFastPrompt(): void {
+		this.#connection?.send(contextAppend("instructions", FAST_CONTRACT, null));
+		for (const skill of loadSkills()) this.#connection?.send(contextAppend("instructions", skill, null));
+	}
+
+	/** The caller's task no armed module covers: the voice agent hears it (voice in) and answers with a module (text out). */
+	#ask(audio: Uint8Array[]): void {
+		if (!this.#fast || this.#asking || !this.#connection?.open) return;
+		const asking: Asking = {
+			text: "",
+			startedAt: Date.now(),
+			nudged: false,
+			timer: setTimeout(() => this.#guard(() => this.#askFailed(asking, `the voice agent wrote no module within ${ASK_TIMEOUT_MS / 1000} s`)), ASK_TIMEOUT_MS),
+		};
+		this.#asking = asking;
+		this.#notify("[fast] escalate: asking the voice agent for a module", "info");
+		for (const pcm of audio) this.#connection.send(inputAudioAppend(pcm));
+	}
+
+	/** The voice agent's reply text while an escalation waits: the module is the first complete JSON object in it. */
+	#onAskText(delta: string): void {
+		const asking = this.#asking;
+		if (!asking) return;
+		asking.text += delta;
+		if (firstJsonObject(asking.text)) this.#finishAsk(asking);
+	}
+
+	/** The voice agent delegated instead of writing: it is told once to write the module; the delegation is never run. */
+	#onAskDelegation(id: string): void {
+		const asking = this.#asking;
+		if (!asking || asking.nudged) return;
+		asking.nudged = true;
+		this.#notify("[fast] the voice agent delegated; asking it again for the module", "warning");
+		this.#connection?.send(contextAppend("thinking", ASK_NUDGE, id));
+	}
+
+	#finishAsk(asking: Asking): void {
+		if (this.#asking !== asking) return;
+		this.#endAsk();
+		const module = parseModule(asking.text);
+		if (typeof module === "string") {
+			this.#notify(`[fast] the voice agent's module was refused: ${module}`, "warning");
+			return;
+		}
+		try {
+			this.#library?.add(module);
+		} catch (error) {
+			this.#notify(`[fast] the voice agent's module was refused: ${error instanceof Error ? error.message : String(error)}`, "warning");
+			return;
+		}
+		this.#notify(`[fast] module ${module.name} written in ${Date.now() - asking.startedAt} ms; when: ${module.when}`, "info");
+		this.#fire(module);
+	}
+
+	#askFailed(asking: Asking, reason: string): void {
+		if (this.#asking !== asking) return;
+		this.#endAsk();
+		this.#notify(`[fast] escalation failed: ${reason}`, "warning");
+	}
+
+	/** The escalation is over: the live mic stops going to the voice agent. */
+	#endAsk(): void {
+		if (this.#asking) clearTimeout(this.#asking.timer);
+		this.#asking = undefined;
+	}
+
+	/** Runs a fired module's code on the shown screen, one module at a time. */
+	#fire(module: Module): void {
+		if (!this.#fast || module.origin === "escalation") return;
+		this.#runQueue = this.#runQueue.then(async () => {
+			if (!this.#fast) return;
+			const control = new AbortController();
+			this.#moduleRun = control;
+			const started = Date.now();
+			this.#notify(`[fast] run ${module.name}`, "info");
+			try {
+				await runModule(module, this.#moduleHost(), control.signal);
+				this.#notify(`[fast] ${module.name} done in ${Date.now() - started} ms`, "info");
+			} catch (error) {
+				this.#notify(`[fast] ${module.name} failed after ${Date.now() - started} ms: ${error instanceof Error ? error.message : String(error)}`, "warning");
+			} finally {
+				if (this.#moduleRun === control) this.#moduleRun = undefined;
+			}
+		});
 	}
 
 	/** Opens the Dexter session fast mode holds, unless one is held; it gets ready in the background. */
@@ -1332,44 +1375,20 @@ export class LiveController {
 		this.#screenRoom = undefined;
 	}
 
-	/** The shown screen as the executor drives it: dom steps on the shared browser's page, keys, the pointer and dexter() gestures on either source, overlays on the caller's page. */
-	#surface(): Surface | undefined {
-		const screen = this.#screen?.on ? this.#screen : undefined;
-		if (!screen) return undefined;
+	/** What a module's code does on the shown screen: DOM and CDP on the shared browser, keys on either source, Dexter for pixels. */
+	#moduleHost(): ModuleHost {
 		return {
-			run: action => this.#runStep(action),
-			check: async (action, until, timeoutMs) => {
-				// A drag the page saw land on its drop target is confirmed; Sense confirms any other gesture.
-				if (action.kind === "dexter") return this.#droppedOnTarget.has(action) || undefined;
-				const tab = await screen.browserTab();
-				return tab ? checkOnPage(tab, action, until, timeoutMs) : undefined;
-			},
+			goto: url => this.#runAct({ kind: "navigate", url }),
+			click: (role, name) => this.#runDom({ kind: "dom.click", role, name }),
+			fill: (role, name, text) => this.#runDom({ kind: "dom.fill", role, name, text }),
+			press: key => this.#runAct({ kind: "key", keys: [key] }),
+			type: text => this.#runAct({ kind: "type", text }),
+			evaluate: expression => this.#evaluate(expression),
+			dexter: instruction => this.#runDexter(instruction),
 		};
 	}
 
-	async #runStep(action: StepAction): Promise<void> {
-		switch (action.kind) {
-			case "keys.press":
-				return this.#runAct({ kind: "key", keys: [action.key] });
-			case "keys.type":
-				return this.#runAct({ kind: "type", text: action.text });
-			case "pointer.click":
-				return this.#runAct({ kind: "click", x: action.x, y: action.y });
-			case "pointer.double_click":
-				return this.#runAct({ kind: "double_click", x: action.x, y: action.y });
-			case "pointer.drag":
-				return this.#runAct({ kind: "drag", path: [{ x: action.x1, y: action.y1 }, { x: action.x2, y: action.y2 }] });
-			case "browser.go":
-				return this.#runAct({ kind: "navigate", url: action.url });
-			case "dexter":
-				return this.#runDexter(action);
-			case "overlay": {
-				const bridge = this.#bridgeReady ? this.#bridge : undefined;
-				if (!bridge) throw new Error("no call page to draw on");
-				for (const overlay of this.#marks.apply(action.op)) bridge.send({ type: "overlay", ...overlay });
-				return;
-			}
-		}
+	async #runDom(action: DomAction): Promise<void> {
 		await this.#onScreen(async (screen, signal) => {
 			const tab = await screen.browserTab();
 			if (!tab) throw new Error(`${action.kind} needs the shared browser`);
@@ -1377,77 +1396,39 @@ export class LiveController {
 		});
 	}
 
+	/** Runs `expression` in the shared browser's page; its value, or the page's exception. */
+	async #evaluate(expression: string): Promise<unknown> {
+		let value: unknown;
+		await this.#onScreen(async screen => {
+			const tab = await screen.browserTab();
+			if (!tab) throw new Error("evaluate needs the shared browser");
+			const { result, exceptionDetails } = (await tab.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })) as {
+				result: { value?: unknown };
+				exceptionDetails?: { text?: string; exception?: { description?: string } };
+			};
+			if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text ?? "the page threw");
+			value = result.value;
+		});
+		return value;
+	}
+
 	/**
-	 * Plays a dexter() step through the held Dexter session on the shown screen. A drag on the browser
+	 * Plays one gesture through the held Dexter session on the shown screen. A drag on the browser
 	 * whose drop target the page shows fails when it was released off it.
 	 */
-	async #runDexter(action: Extract<StepAction, { kind: "dexter" }>): Promise<void> {
+	async #runDexter(instruction: string): Promise<void> {
 		await this.#onScreen(async (screen, signal) => {
 			const dexter = this.#dexter;
 			if (!dexter) throw new Error("fast mode holds no Dexter session");
 			const tab = await screen.browserTab();
 			const display = screen.shown === "desktop" ? this.#desktop?.display : undefined;
 			if (!tab && !display) throw new Error("no screen is shared");
-			const result = await dexter.play(action.instruction, tab ? await browserDexterScreen(tab) : await desktopDexterScreen(display as string), signal);
+			const result = await dexter.play(instruction, tab ? await browserDexterScreen(tab) : await desktopDexterScreen(display as string), signal);
 			this.#notify(`uRun Live dexter: ${result.how} in ${result.ms} ms (first move ${result.firstMoveMs ?? "-"} ms, ${result.moves} moves).`, "info");
-			const target = dropTarget(action.instruction);
+			const target = dropTarget(instruction);
 			const drop = tab && target && result.release ? await dropOnPage(tab, target, result.release) : undefined;
 			if (drop && !drop.on) throw new Error(`the drag was released at (${drop.x}, ${drop.y}) on "${drop.under}", not on "${target}"`);
-			if (drop) this.#droppedOnTarget.add(action);
 		});
-	}
-
-	/** Sense's yes or no to `until` on a fresh still of the shown screen. */
-	async #sense(until: string): Promise<boolean> {
-		const credentials = this.#credentials;
-		const jpeg = await this.#screen?.snapshot();
-		if (!credentials || !jpeg) return false;
-		const response = await fetch(`${normalizeBaseUrl(credentials.baseUrl)}/v1/systemone`, {
-			method: "POST",
-			headers: { authorization: `Bearer ${credentials.apiKey}`, "content-type": "application/json" },
-			body: JSON.stringify({
-				model: SENSE_MODEL,
-				state: "",
-				questions: { q: { type: "noul", instructions: until } },
-				media: [{ type: "image", data: `data:image/jpeg;base64,${jpeg}` }],
-			}),
-		});
-		if (!response.ok) throw new Error(`Sense answered ${response.status}`);
-		const body = (await response.json()) as { answers?: { q?: { choice?: unknown } } };
-		return body.answers?.q?.choice === "true";
-	}
-
-	/** A session function call: ⚡ fast mode's `act` and `overlay`. With fast mode off none is answered, as before it existed. */
-	#onFunctionCall(callId: string, name: string, args: Record<string, unknown>): void {
-		const connection = this.#connection;
-		if (!this.#fast || !connection) return;
-		if (name === "overlay") {
-			const overlay = parseOverlay(args);
-			const bridge = this.#bridgeReady ? this.#bridge : undefined;
-			if (typeof overlay !== "string") bridge?.send({ type: "overlay", ...overlay });
-			const error = typeof overlay === "string" ? overlay : bridge ? undefined : "no call page to draw on";
-			connection.send(functionCallOutput(callId, error ? { ok: false, error } : { ok: true }));
-			return;
-		}
-		if (name !== "act") {
-			connection.send(functionCallOutput(callId, { ok: false, error: `unknown function ${name}` }));
-			return;
-		}
-		this.#actQueue = this.#actQueue.then(async () => {
-			const started = Date.now();
-			const error = await this.#act(args).then(
-				() => undefined,
-				(failure: unknown) => (failure instanceof Error ? failure.message : String(failure)),
-			);
-			connection.send(functionCallOutput(callId, { ok: !error, ...(error ? { error } : {}), ms: Date.now() - started }));
-		});
-	}
-
-	/** Runs one act on the shown screen; the page's cursor shows where. */
-	async #act(args: Record<string, unknown>): Promise<void> {
-		const act = parseAct(args);
-		if (typeof act === "string") throw new Error(act);
-		await this.#runAct(act);
 	}
 
 	async #runAct(act: Act): Promise<void> {
@@ -1472,10 +1453,10 @@ export class LiveController {
 		}
 	}
 
-	/** The caller took the screen while fast mode is on: the running act stops and the session hears why. */
+	/** The caller took the screen while fast mode is on: the running module and act stop. */
 	#preempt(): void {
+		this.#moduleRun?.abort();
 		this.#acting?.abort();
-		this.#connection?.send(userPreempt(Date.now()));
 	}
 
 	#setControls(patch: ControlsPatch | undefined): void {
