@@ -1,11 +1,16 @@
-// bun test test/: ⚡ fast mode end to end. A stub voice session streams planner programs and replays
-// `act` and `overlay` calls against the call's real headless Chromium (needs a Chromium: Playwright's,
-// or URUN_LIVE_CHROMIUM, and ffmpeg for the share's encoder), with a stub call page on the bridge and
-// a stub Sense: its HTTP check answers yes, and the test speaks for its realtime front door.
+// bun test test/: ⚡ fast mode end to end. A stub voice-agent session and a stub Sense realtime
+// session run the real controller on a bridge call against the call's real headless Chromium (needs a
+// Chromium: Playwright's, or URUN_LIVE_CHROMIUM, and ffmpeg for the share's encoder), with a stub call
+// page on the bridge. Sense's HTTP check answers yes, and the test speaks for its realtime session.
+// ⚡ on keeps the call's one session and opens Sense beside it; the voice agent's delegations go to
+// modules: one Sense fires runs at once; with none, the voice agent writes one (unheard), it joins
+// Sense and runs, and the delegation hears its result. When the voice agent writes no module the call
+// falls back to the planner: a stub s2s-fastmode session streams programs and replays `act` and
+// `overlay` calls.
 import { afterAll, beforeAll, describe, expect, it, setSystemTime } from "bun:test";
 import type { Server, ServerWebSocket } from "bun";
 
-import { browserChordCommands, parseAct, stepsBetween } from "../src/act";
+import { type BrowserTab, browserChordCommands, parseAct, runBrowserAct, stepsBetween } from "../src/act";
 import { LiveController } from "../src/controller";
 import { DexterSession } from "../src/dexter";
 import { parseServerEvent, sessionStart } from "../src/protocol";
@@ -48,6 +53,18 @@ const FIXTURE = `<!doctype html><title>fast fixture</title>
 <button style="position:absolute;left:700px;top:300px" onclick="setTimeout(()=>{const d=document.createElement('div');d.textContent='Results ready';document.body.append(d)},100)">Show</button>
 </body>`;
 
+/** The module the voice agent writes for "star it and search": three dom steps on the fixture. */
+const STAR_MODULE = [
+	"```module",
+	"name: star_and_search",
+	"ask: Is the caller asking to star the page and search?",
+	`step("star", until="Is Star pressed?", do=lambda: dom.click("button", "Star"))`,
+	`step("search", until="Does Search show 'fast loop'?", do=lambda: dom.fill("textbox", "Search", "fast loop"))`,
+	`step("show", until="Does the page say 'Results ready'?", do=lambda: dom.click("button", "Show"))`,
+	"done()",
+	"```",
+].join("\n");
+
 const chrome = findChromium();
 
 describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromium", () => {
@@ -57,6 +74,9 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 	/** Sense's realtime session (the front door), and what the call sent it. */
 	let senseSocket: ServerWebSocket<unknown> | undefined;
 	const sense = new Inbox();
+	/** Sense sessions the call opened and closed. */
+	let senseOpened = 0;
+	let senseClosed = 0;
 	let pageSocket: ServerWebSocket<unknown> | undefined;
 	let server: Server<unknown>;
 	let bridge: Server<unknown>;
@@ -65,15 +85,19 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 	const sensed: string[] = [];
 	/** PCM frames the page received (tag 0, or untagged PCM of a zero first sample). */
 	let pageAudio = 0;
+	/** Turns the coding agent was handed. */
+	const agentTurns: string[] = [];
 	const controller = new LiveController({
 		events: { emit() {} },
-		sendUserMessage: async () => {},
+		sendUserMessage: async (text: string) => {
+			agentTurns.push(text);
+		},
 		sendMessage() {},
 	} as never);
 	let tab: { evaluate(expression: string): Promise<unknown> };
 	let callSeq = 0;
 
-	/** The stub session calls `name` on the client and resolves with its parsed output. */
+	/** The stub planner session calls `name` on the client and resolves with its parsed output. */
 	async function call(name: string, args: Frame): Promise<Frame> {
 		const callId = `call_${++callSeq}`;
 		const from = session.frames.length;
@@ -81,6 +105,48 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		const answer = await session.next(frame => (frame.item as Frame | undefined)?.call_id === callId, from);
 		return JSON.parse((answer.item as Frame).output as string);
 	}
+
+	const send = (frame: Frame): void => {
+		sessionSocket?.send(JSON.stringify(frame));
+	};
+	/** The caller says `words` and the voice agent delegates them. */
+	const delegate = (words: string, id: string): void => {
+		send({ type: "session.input_transcript.delta", delta: words });
+		send({ type: "session.delegation.created", delegation: { id } });
+	};
+	/** The voice agent's reply, delta by delta, with a chunk of audio after each. */
+	const reply = (text: string): void => {
+		const pcm = Buffer.alloc(960, 1).toString("base64");
+		for (const delta of text.match(/[\s\S]{1,24}/g) ?? []) {
+			send({ type: "session.output_transcript.delta", delta });
+			send({ type: "session.output_audio.delta", delta: pcm });
+		}
+	};
+	/** What the voice agent was told for delegation `id`. */
+	const answerTo = (id: string, from = 0): Promise<Frame> => session.next(frame => frame.type === "session.commentary.append" && frame.delegation_id === id, from);
+	/**
+	 * One Sense wave at one media time: the route's decision line, then one per registered question (P(true) by
+	 * name; every question must be answered, and those not in `ps` are false). The next wave's first line closes it.
+	 */
+	const wave = (t_ms: number, ps: Record<string, number>, route = "self"): string =>
+		[{ id: "route", choice: route, confidence: 0.9 }]
+			.concat(
+				Object.entries({ user_speaking: 0.1, star_and_search: 0.1, fly: 0.1, drag_star: 0.1, ...ps }).map(([id, p]) => ({
+					id,
+					choice: String(p > 0.5),
+					confidence: 0.9,
+					probabilities: { true: p, false: 1 - p },
+				})),
+			)
+			.map(line => `${JSON.stringify({ event: "sense.decision", ...line, t_ms })}\n`)
+			.join("");
+	const toggle = async (on: boolean): Promise<void> => {
+		const from = page.frames.length;
+		pageSocket?.send(JSON.stringify({ type: "fast", on }));
+		expect(await page.next(frame => frame.type === "fast", from)).toEqual({ type: "fast", on });
+	};
+	const starts = (): number => session.frames.filter(frame => frame.type === "session.start").length;
+	const thinking = (): Frame[] => session.frames.filter(frame => frame.type === "session.thinking.append");
 
 	// Fast mode's held Dexter session stays queued, as on a busy hub, without dialing it.
 	const dexterOpen = DexterSession.open;
@@ -103,14 +169,19 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 			},
 			websocket: {
 				open(ws) {
-					if (ws.data === "sense") senseSocket = ws;
-					else sessionSocket = ws;
+					if (ws.data === "sense") {
+						senseSocket = ws;
+						senseOpened += 1;
+					} else sessionSocket = ws;
 				},
 				message(ws, message) {
 					const frame = JSON.parse(String(message)) as Frame;
 					if (ws.data === "sense") return sense.push(frame);
 					session.push(frame);
 					if (frame.type === "session.start") ws.send(JSON.stringify({ type: "session.started", session: { id: "sess_stub" } }));
+				},
+				close(ws) {
+					if (ws.data === "sense") senseClosed += 1;
 				},
 			},
 		});
@@ -164,30 +235,137 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		bridge?.stop(true);
 	});
 
-	it("off: session.start carries no fast field, the page hears fast off, and calls go unanswered", async () => {
+	it("off: session.start carries no fast field, the page hears fast off, and a delegation is a coding-agent turn", async () => {
 		const start = session.frames.find(frame => frame.type === "session.start");
 		expect(start?.session).not.toHaveProperty("fast");
 		expect(await page.next(frame => frame.type === "fast")).toEqual({ type: "fast", on: false });
-		const from = session.frames.length;
-		sessionSocket?.send(JSON.stringify({ type: "response.function_call_arguments.done", call_id: "off_1", name: "act", arguments: JSON.stringify({ kind: "click", x: 200, y: 150 }) }));
-		// Nothing answers a call with fast mode off, so only a real wait can show it stays unanswered.
-		await Bun.sleep(500);
-		expect(session.frames.slice(from)).toEqual([]);
-		expect(await tab.evaluate("window.clicks ?? 0")).toBe(0);
+		delegate("open the docs", "d0");
+		const deadline = Date.now() + 5_000;
+		while (agentTurns.length === 0 && Date.now() < deadline) await Bun.sleep(20);
+		expect(agentTurns).toHaveLength(1);
+		expect(senseOpened).toBe(0);
 	});
 
-	it("the ⚡ toggle moves the call to the planner session and answers the page", async () => {
-		const from = page.frames.length;
-		const starts = session.frames.filter(frame => frame.type === "session.start").length;
-		pageSocket?.send(JSON.stringify({ type: "fast", on: true }));
-		expect(await page.next(frame => frame.type === "fast", from)).toEqual({ type: "fast", on: true });
-		const start = session.frames.filter(frame => frame.type === "session.start")[starts];
-		expect(start?.session).toMatchObject({ model: "s2s-fastmode", fast: { on: true }, turn_detection: { type: "pass_through" } });
-		expect((start?.session as Frame).instructions).toStartWith("OUTPUT CONTRACT.");
-		// Sense's front door opened first: who the caller's words are for, and whether someone is speaking.
+	it("⚡ on keeps the call's one session, opens Sense with user_speaking, and the mic reaches both", async () => {
+		const before = starts();
+		await toggle(true);
+		expect(starts()).toBe(before);
 		const update = await sense.next(frame => frame.type === "session.update");
 		expect(Object.keys(JSON.parse(String((update?.session as Frame).instructions)).questions)).toEqual(["route", "user_speaking"]);
+		const from = session.frames.length;
+		// 20 ms of untagged mic PCM from the call page.
+		const mic = Buffer.alloc(960, 7);
+		pageSocket?.send(mic);
+		await sense.next(frame => frame.type === "input_audio_buffer.append");
+		await sense.next(frame => frame.type === "response.create");
+		// The voice agent hears the caller too.
+		expect((await session.next(frame => frame.type === "session.input_audio.append", from)).audio).toBe(mic.toString("base64"));
 	});
+
+	it("with no module fired the voice agent writes one, unheard; it joins Sense and runs on the tab, and answers the delegation", async () => {
+		const sessionFrom = session.frames.length;
+		const senseFrom = sense.frames.length;
+		delegate("star it and search for fast loop", "d1");
+		const ask = await session.next(frame => frame.type === "session.thinking.append", sessionFrom);
+		expect(ask.delegation_id).toBeNull();
+		expect(String(ask.content)).toStartWith("[⚡ write a module]");
+		expect(String(ask.content)).toContain("fast fixture; links and buttons: ");
+		expect(String(ask.content)).toEndWith('"star it and search for fast loop"');
+		const pageFrom = page.frames.length;
+		const audioFrom = pageAudio;
+		reply(STAR_MODULE);
+		expect((await answerTo("d1", sessionFrom)).content).toBe("Done.");
+		expect(await tab.evaluate("[document.querySelector('#star').getAttribute('aria-pressed'), document.querySelector('#q').value, document.body.innerText.includes('Results ready')]")).toEqual([
+			"true",
+			"fast loop",
+			true,
+		]);
+		// The page confirmed every step; Sense only checked the last one at done().
+		expect(sensed).toEqual(["Does the page say 'Results ready'?"]);
+		// The caller never heard or saw the module.
+		expect(pageAudio).toBe(audioFrom);
+		expect(page.frames.slice(pageFrom).filter(frame => frame.type === "transcript" && frame.who === "bot")).toEqual([]);
+		// It joined the live Sense session.
+		const update = await sense.next(frame => frame.type === "session.update", senseFrom);
+		expect(Object.keys(JSON.parse(String((update.session as Frame).instructions)).questions)).toEqual(["route", "user_speaking", "star_and_search"]);
+		expect(agentTurns).toHaveLength(1);
+	}, 30_000);
+
+	it("a module whose program fails answers the delegation with why", async () => {
+		const from = session.frames.length;
+		delegate("fly", "d2");
+		await session.next(frame => frame.type === "session.thinking.append", from);
+		reply('```module\nname: fly\nask: Is the caller asking to fly?\nstep("fly", until="Is it flying?", do=lambda: fly())\ndone()\n```');
+		expect(String((await answerTo("d2", from)).content)).toStartWith('That did not work: step "program" did not work: the line did not parse');
+	}, 30_000);
+
+	it("the caller taking control stops the running step and tells the session; the delegation hears why", async () => {
+		const from = session.frames.length;
+		const noticed = notices.frames.length;
+		delegate("drag the star away", "d3");
+		await session.next(frame => frame.type === "session.thinking.append", from);
+		// Dexter stays queued, so the step waits for it until the caller takes control.
+		reply('```module\nname: drag_star\nask: Is the caller asking to drag the star?\nstep("drag", until="Is Star moved?", do=lambda: dexter("Drag the Star button down"))\ndone()\n```');
+		await notices.next(frame => frame.text === "uRun Live fast mode: module drag_star runs.", noticed);
+		pageSocket?.send(JSON.stringify({ type: "control", human: true }));
+		const preempt = await session.next(frame => frame.type === "session.user_preempt", from);
+		expect(typeof preempt.at).toBe("number");
+		expect(String((await answerTo("d3", from)).content)).toMatch(/^That did not work: .*preempted by the user/);
+		pageSocket?.send(JSON.stringify({ type: "control", human: false }));
+		await page.next(frame => frame.type === "control" && frame.human === false, page.frames.length - 1);
+	}, 30_000);
+
+	it("the caller asking again: Sense fires the module, and the delegation needs no new one", async () => {
+		const noticed = notices.frames.length;
+		const asked = thinking().length;
+		// Sense's turn after the module joined it (setQuestions cancels the open one), on the caller's mic.
+		const joined = sense.frames.findLastIndex(frame => frame.type === "session.update");
+		pageSocket?.send(Buffer.alloc(960, 7));
+		await sense.next(frame => frame.type === "response.create", joined);
+		// A new utterance: the caller is quiet, then two waves say yes.
+		const yes = { user_speaking: 0.9, star_and_search: 0.9 };
+		senseSocket?.send(JSON.stringify({ type: "response.output_text.delta", delta: wave(10_000, { user_speaking: 0.1 }) + wave(10_080, yes) + wave(10_160, yes) + wave(10_240, yes) }));
+		await notices.next(frame => frame.text === "uRun Live fast mode: module star_and_search runs.", noticed);
+		const from = session.frames.length;
+		delegate("star it and search for fast loop", "d4");
+		expect((await answerTo("d4", from)).content).toBe("Done.");
+		expect(thinking()).toHaveLength(asked);
+	}, 30_000);
+
+	it("⚡ off closes Sense and keeps the session; ⚡ on again opens a new Sense with the call's modules", async () => {
+		const before = starts();
+		await toggle(false);
+		const deadline = Date.now() + 5_000;
+		while (senseClosed < senseOpened && Date.now() < deadline) await Bun.sleep(20);
+		expect(senseClosed).toBe(senseOpened);
+		const senseFrom = sense.frames.length;
+		await toggle(true);
+		// Sense opens with every module the voice agent wrote this call.
+		const update = await sense.next(frame => frame.type === "session.update" && Object.keys(JSON.parse(String((frame.session as Frame).instructions)).questions).length === 5, senseFrom);
+		expect(Object.keys(JSON.parse(String((update.session as Frame).instructions)).questions)).toEqual(["route", "user_speaking", "star_and_search", "fly", "drag_star"]);
+		await toggle(false);
+		expect(starts()).toBe(before);
+		expect(notices.frames.filter(notice => /error/i.test(String(notice.text)))).toEqual([]);
+	});
+
+	it("with no valid module from the voice agent, the call falls back to the planner: the s2s-fastmode session takes the request and the mic", async () => {
+		const noticed = notices.frames.length;
+		await toggle(true);
+		const startsBefore = starts();
+		const from = session.frames.length;
+		delegate("do something no module does", "d5");
+		await session.next(frame => frame.type === "session.thinking.append", from);
+		reply("```module\nname: nothing\n```");
+		await notices.next(frame => String(frame.text).includes("the module has no ask; the planner takes"), noticed);
+		const start = await session.next(frame => frame.type === "session.start" && (frame.session as Frame).model === "s2s-fastmode", from);
+		expect(starts()).toBe(startsBefore + 1);
+		expect(start.session).toMatchObject({ fast: { on: true }, turn_detection: { type: "pass_through" } });
+		expect(((start.session as Frame).instructions as string).startsWith("OUTPUT CONTRACT.")).toBe(true);
+		// The planner is handed the time and the request, as text.
+		const item = await session.next(frame => (frame.item as Frame | undefined)?.content !== undefined && JSON.stringify(frame.item).includes("do something no module does"), from);
+		expect(item.type).toBe("conversation.item.create");
+		sensed.length = 0;
+	}, 30_000);
 
 	it("the caller's mic reaches Sense, and the planner only once Sense routes the turn to it, replayed from before it began", async () => {
 		const heard = (): Frame[] => session.frames.filter(frame => frame.type === "session.input_audio.append");
@@ -199,15 +377,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		await sense.next(frame => frame.type === "response.create");
 		expect(heard()).toHaveLength(before);
 		const from = session.frames.length;
-		// One wave: a decision line per question, at one media time; the next wave's first line closes it.
-		const wave = (t_ms: number): string =>
-			[
-				{ id: "route", choice: "voice_agent", confidence: 0.9 },
-				{ id: "user_speaking", choice: "true", confidence: 0.9, probabilities: { true: 0.9, false: 0.1 } },
-			]
-				.map(line => `${JSON.stringify({ event: "sense.decision", ...line, t_ms })}\n`)
-				.join("");
-		senseSocket?.send(JSON.stringify({ type: "response.output_text.delta", delta: wave(0) + wave(80) + wave(160) }));
+		senseSocket?.send(JSON.stringify({ type: "response.output_text.delta", delta: wave(0, { user_speaking: 0.9 }, "voice_agent") + wave(80, { user_speaking: 0.9 }, "voice_agent") + wave(160, { user_speaking: 0.9 }, "voice_agent") }));
 		const replay = await session.next(frame => frame.type === "session.input_audio.append", from);
 		expect(replay.audio).toBe(mic.toString("base64"));
 	});
@@ -396,6 +566,31 @@ describe("act", () => {
 	it("navigate takes an http(s) url, and a bare host as https", () => {
 		expect(parseAct({ kind: "navigate", url: " news.ycombinator.com " })).toEqual({ kind: "navigate", url: "https://news.ycombinator.com/" });
 		expect(parseAct({ kind: "navigate", url: "http://127.0.0.1:8080/a?b=1" })).toEqual({ kind: "navigate", url: "http://127.0.0.1:8080/a?b=1" });
+	});
+
+	it("navigate loads the url with Page.navigate and returns once the new page has loaded; fails with Chromium's reason", async () => {
+		const signal = new AbortController().signal;
+		/** The shown tab: answers Page.navigate with `errorText` when given; the new page reports loaded on the second poll. */
+		const stubTab = (errorText?: string) => {
+			const sent: [string, Record<string, unknown>][] = [];
+			let polls = 0;
+			const shown: BrowserTab & { sent: typeof sent } = {
+				sent,
+				viewport: { width: 1920, height: 1080 },
+				send: async (method, params) => {
+					sent.push([method, params]);
+					if (method === "Page.navigate") return { frameId: "f", ...(errorText ? { errorText } : {}) };
+					if (String(params.expression).startsWith("!window")) return { result: { value: ++polls < 2 ? false : "complete" } };
+					return {};
+				},
+			};
+			return shown;
+		};
+		const shown = stubTab();
+		await runBrowserAct(shown, { kind: "navigate", url: "https://example.com/" }, signal);
+		expect(shown.sent.map(([method]) => method)).toEqual(["Runtime.evaluate", "Page.navigate", "Runtime.evaluate", "Runtime.evaluate"]);
+		expect(shown.sent[1]).toEqual(["Page.navigate", { url: "https://example.com/" }]);
+		expect(runBrowserAct(stubTab("net::ERR_NAME_NOT_RESOLVED"), { kind: "navigate", url: "https://nowhere.invalid/" }, signal)).rejects.toThrow("navigate to https://nowhere.invalid/ failed: net::ERR_NAME_NOT_RESOLVED");
 	});
 
 	it("presses a chord's modifiers around its key, with CDP's modifier bits", () => {

@@ -44,7 +44,7 @@ const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|
   video on|off     the bot's LTX avatar video beside the voice call (same voice session); down the bridge, speaking in its own voice
   video clip 65|121  frames per avatar clip: 65 (default) starts speaking sooner, 121 runs longer shots
   avatar [prompt|reset]  show or set the avatar's look and scene (kept in the key file)
-  fast [on|off]    ⚡ fast mode: the voice session sees the shared screen and clicks, types and points on it itself
+  fast [on|off]    ⚡ fast mode: Sense arms modules on the caller's words and their programs act on the shared screen; with no module that fits, a planner session takes the request
   home [new|forget <fact>|remember <fact>]  the agent's home (SOUL.md, MEMORY.md, skills): show it, start a fresh Home Chat, or forget or add a fact`;
 
 /** Best effort: the link is in the notice too, for a machine with no browser opener. */

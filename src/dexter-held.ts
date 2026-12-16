@@ -2,7 +2,7 @@
  * ⚡ fast mode's held Dexter: one `dexter` hub session (dexter.ts) open for as long as fast mode is,
  * and the executor's `dexter(instruction)` steps played through it on the shared screen.
  *
- * The session opens when fast mode turns on, alongside Sense and the planner session, and gets ready
+ * The session opens when fast mode turns on, alongside Sense's, and gets ready
  * before any step needs it: config, a view of the whole VIEW-sized screen, and a warmup on a blank
  * still. While no step plays, a keepalive and the same view go up every KEEPALIVE_MS, so the
  * connection carries traffic both ways. Traffic does not keep a `dexter` hub session, though: on prod
@@ -214,7 +214,13 @@ export class HeldDexter {
 
 	/** One session, ready: config, view and warmup answered. */
 	async #connect(): Promise<Link> {
-		const session = await (this.#options.open ?? DexterSession.open)({ apiKey: this.#options.apiKey, hubUrl: this.#options.hubUrl, signal: this.#stop.signal });
+		const started = Date.now();
+		const session = await (this.#options.open ?? DexterSession.open)({
+			apiKey: this.#options.apiKey,
+			hubUrl: this.#options.hubUrl,
+			signal: this.#stop.signal,
+			onCreated: id => this.#options.log(`uRun Live: Dexter session ${id} created; waiting for the hub to run it.`),
+		});
 		this.#sessions.add(session);
 		const link = new Link(session);
 		void link.ended.then(() => this.#sessions.delete(session));
@@ -231,6 +237,7 @@ export class HeldDexter {
 			await this.#retire(session);
 			throw error;
 		}
+		this.#options.log(`uRun Live: Dexter session ${session.id} ready in ${Date.now() - started} ms.`);
 		return link;
 	}
 
@@ -238,6 +245,7 @@ export class HeldDexter {
 	async #retire(session: DexterLink): Promise<void> {
 		this.#sessions.delete(session);
 		await session.close().catch((error: unknown) => this.#options.log(`uRun Live: terminating the dexter session failed: ${error instanceof Error ? error.message : String(error)}`));
+		this.#options.log(`uRun Live: Dexter session ${session.id} closed.`);
 	}
 
 	async #view(link: Link): Promise<void> {

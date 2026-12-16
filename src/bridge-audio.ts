@@ -43,9 +43,9 @@
  * with `create-refused`, then a fresh `timeline`.
  * `create-export {aspect:"16:9"|"1:1"|"9:16"}` renders the program to an mp4.
  * ⚡ fast mode: `fast {on}` follows `ready` (off) and answers every `fast` toggle with the state now
- * in force; a page shows its ⚡ toggle only once it has one. While it is on, the session acts on the
- * shared screen (act.ts): each act's point goes out as `pointer` (fractions of the frame, `click` on
- * a press) and each of the session's marks as `overlay` (overlay.ts; frame pixels). The page clears
+ * in force; a page shows its ⚡ toggle only once it has one. While it is on, the programs of ⚡'s modules
+ * act on the shared screen (act.ts): each act's point goes out as `pointer` (fractions of the frame,
+ * `click` on a press) and each mark a program draws as `overlay` (overlay.ts; frame pixels). The page clears
  * its marks when fast mode or the screen goes off.
  * The shared browser (browser-activity.ts): input on its shown tab goes out as `pointer` (fractions of
  * the tab's viewport) and as `activity` lines for the action log (a click on something named, typing,
