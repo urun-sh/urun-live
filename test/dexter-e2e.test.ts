@@ -84,7 +84,7 @@ describe.skipIf(!process.env.DEXTER_E2E || !key || !chrome)("held Dexter on prod
 
 			const log: string[] = [];
 			const opened = Date.now();
-			const dexter = new HeldDexter({ apiKey: key as string, log: line => log.push(line) });
+			const dexter = new HeldDexter({ apiKey: key as string, log: line => log.push(line), attached: () => true });
 			held.push(dexter);
 			while (!dexter.sessionId) {
 				if (Date.now() - opened > 600_000) throw new Error(`Dexter did not get ready: ${log.join(" | ")}`);

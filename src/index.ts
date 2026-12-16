@@ -345,11 +345,13 @@ export default function urunLive(pi: ExtensionAPI): void {
 		const holder = pi.getShortcutConflict(SHORTCUT);
 		if (holder) ctx.ui.notify(`${SHORTCUT} is already used (${holder.kind}); use /${COMMAND} instead.`, "warning");
 	});
-	pi.on("session_shutdown", () => {
-		controller.stop();
+	// The process is ending: omp waits (2 s) for the call's Dexter session to be terminated.
+	pi.on("session_shutdown", async () => {
+		const released = controller.stop();
 		pageHost?.stop();
 		if (pageHost) clearPageLink(pageLinkFile(agentDir));
 		pageHost = undefined;
+		await released;
 	});
 	// Progress text (assistant turns that end in tool calls) is quiet context for the voice model.
 	pi.on("message_end", (event, ctx) => {

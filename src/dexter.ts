@@ -232,7 +232,7 @@ export interface DexterOptions {
 	apiKey: string;
 	/** The hub that runs the `dexter` app; {@link DEXTER_HUB_URL} when unset. */
 	hubUrl?: string;
-	/** Stops the wait for a queued session; the session is terminated. */
+	/** Stops the wait for a queued session, or for its streams to open; the session is terminated. */
 	signal?: AbortSignal;
 	/** The hub created session `id`; it runs once a worker takes it, which can take a while. */
 	onCreated?: (id: string) => void;
@@ -297,7 +297,13 @@ export class DexterSession {
 				socket.binaryType = "arraybuffer";
 				sockets.push(socket);
 				await new Promise<void>((resolve, reject) => {
-					socket.onopen = () => resolve();
+					options.signal?.throwIfAborted();
+					const stopped = (): void => reject(new Error(`dexter stream ${name} did not open: stopped`));
+					options.signal?.addEventListener("abort", stopped, { once: true });
+					socket.onopen = () => {
+						options.signal?.removeEventListener("abort", stopped);
+						resolve();
+					};
 					socket.onerror = () => reject(new Error(`dexter stream ${name} did not open`));
 					socket.onclose = event => reject(new Error(`dexter stream ${name} closed: ${event.code} ${event.reason}`));
 				});
