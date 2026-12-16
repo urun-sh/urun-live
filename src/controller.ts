@@ -36,7 +36,7 @@ import { activityLine } from "./browser-activity";
 import { type CameraStill, CameraStills } from "./camera-stills";
 import { CreateSession } from "./create/session";
 import { slugify } from "./create/workspace";
-import type { HumanInput } from "./human-input";
+import { type HumanInput, takesControl } from "./human-input";
 import { liveWebSocketUrl, normalizeBaseUrl, type UrunCredentials } from "./config";
 import { LiveConnection } from "./connection";
 import { CallDesktop, desktopProblem, useDisplay } from "./desktop";
@@ -78,6 +78,8 @@ export const CAMERA_STILL_MS = 3_000;
 const BARGE_IN_MS = 1_000;
 /** A share the coding agent has not used for this long, while it is idle, turns off. */
 const SHARE_IDLE_MS = 60_000;
+/** The caller holding the screen talks to the agent after their input rested this long: the agent takes the screen back. */
+const HAND_BACK_IDLE_MS = 3_000;
 /** The first ⚡ on waits this long for an s2s-fastmode seat; then ⚡ is unavailable and the call stays where it is. */
 const FAST_SEAT_MS = 10_000;
 /** ⚡ fast mode's Sense: one yes/no question about a still of the shown screen (`/v1/systemone`). */
@@ -201,6 +203,10 @@ export class LiveController {
 	#shareIdleTimer: ReturnType<typeof setTimeout> | undefined;
 	/** The caller drives the shared screen: their input lands on it, and the agent's browser and computer wait. */
 	#human = false;
+	/** When the caller took the screen or last gave it input, while they hold it. */
+	#humanInputAt = 0;
+	/** Hands the screen back once the input of a caller who talked rests HAND_BACK_IDLE_MS. */
+	#handBackTimer: ReturnType<typeof setTimeout> | undefined;
 	/** The agent was mid-task when the caller took the screen, or tried to use it meanwhile: giving it back resumes it. */
 	#agentPaused = false;
 	/** Agent turns that giving the screen back started; their final answers are spoken session-wide (no delegation). */
@@ -695,6 +701,7 @@ export class LiveController {
 					this.#cutAvatarVoice(true);
 					this.#replyAudioAt = 0;
 				}
+				this.#callerSpoke();
 				break;
 			case "session.output_transcript.delta":
 				this.#pushLine("urun", event.delta);
@@ -858,6 +865,7 @@ export class LiveController {
 		clearTimeout(this.#shareIdleTimer);
 		this.#shareIdleTimer = undefined;
 		this.#human = false;
+		clearTimeout(this.#handBackTimer);
 		this.#agentPaused = false;
 		this.#stopFast();
 		this.#screen?.stop();
@@ -898,8 +906,9 @@ export class LiveController {
 	}
 
 	/**
-	 * The caller takes the shared screen (`on`) or gives it back. While they hold it, their input
-	 * lands on the shown source and the agent's browser and computer calls are refused
+	 * The caller takes the shared screen (`on`: Take control, or their own click or key on it) or
+	 * gives it back (Give back, or talking to the agent once their input rests). While they hold it,
+	 * their input lands on the shown source and the agent's browser and computer calls are refused
 	 * (blockedByHuman); a busy agent is told at once. Giving it back sends the agent a screenshot of
 	 * the screen: a turn when the agent was paused, else context for its next one. Every change, and
 	 * a take with no share on (refused), answers the page with `control {human, source}`.
@@ -917,6 +926,8 @@ export class LiveController {
 			return;
 		}
 		this.#human = on;
+		this.#humanInputAt = Date.now();
+		clearTimeout(this.#handBackTimer);
 		bridge.send({ type: "control", human: on, source: screen?.shown });
 		const ctx = this.#ctx;
 		if (on) {
@@ -946,8 +957,25 @@ export class LiveController {
 		return HUMAN_CONTROL_BLOCK;
 	}
 
+	/** The caller's input on the shared screen: a press takes the screen from the agent first, so it lands; anything else lands only while they hold it. */
 	#humanInput(input: HumanInput): void {
-		if (this.#human) this.#screen?.input(input);
+		if (!this.#human && takesControl(input)) this.setHumanControl(true);
+		if (!this.#human) return;
+		this.#humanInputAt = Date.now();
+		this.#screen?.input(input);
+	}
+
+	/** The caller talks: holding the screen, they give it back once their input has rested HAND_BACK_IDLE_MS since. Input meanwhile keeps it theirs. */
+	#callerSpoke(): void {
+		if (!this.#human) return;
+		clearTimeout(this.#handBackTimer);
+		const spokeAt = Date.now();
+		const handBack = (): void => {
+			if (this.#human && this.#humanInputAt < spokeAt) this.setHumanControl(false);
+		};
+		const rest = this.#humanInputAt + HAND_BACK_IDLE_MS - spokeAt;
+		if (rest <= 0) handBack();
+		else this.#handBackTimer = setTimeout(() => this.#guard(handBack), rest);
 	}
 
 	async #handBack(screen: ScreenShare | undefined, paused: boolean): Promise<void> {
