@@ -1261,57 +1261,45 @@ body {
 .oc-screenmap * {
   pointer-events: none;
 }
+/* The browser's own pointer, where the bot last moved it (the browser draws none of its own). */
 .oc-cursor {
   position: absolute;
   transition:
     left 80ms linear,
     top 80ms linear;
 }
-/* A trail: the cursor flies in from where it was to the spot the agent is about to click. */
-.oc-cursor[data-flying="true"] {
-  animation: oc-fly 420ms cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-@keyframes oc-fly {
-  from {
-    translate: calc(var(--oc-dx) * 100cqw) calc(var(--oc-dy) * 100cqh);
-  }
-}
-.oc-cursor[data-fade="true"] {
-  animation:
-    oc-fly 420ms cubic-bezier(0.2, 0.7, 0.2, 1),
-    oc-trail-fade 400ms 900ms ease-in forwards;
-}
 .oc-cursor svg {
   position: absolute;
   top: -1px;
   left: -1px;
-  width: 22px;
-  height: 22px;
-  fill: var(--oc-accent);
-  stroke: #fff;
-  stroke-width: 1.5px;
+  width: 18px;
+  height: 18px;
+  fill: oklch(20% 0 0 / 85%);
+  stroke: oklch(100% 0 0 / 85%);
+  stroke-width: 1.25px;
   stroke-linejoin: round;
-  filter: drop-shadow(0 2px 4px oklch(0% 0 0 / 40%));
 }
 .oc-cursor i {
   position: absolute;
-  top: -18px;
-  left: -18px;
-  width: 36px;
-  height: 36px;
-  border: 2px solid var(--oc-accent-ring);
+  top: -14px;
+  left: -14px;
+  width: 28px;
+  height: 28px;
+  border: 1.5px solid oklch(100% 0 0 / 60%);
   border-radius: 50%;
   box-sizing: border-box;
   opacity: 0;
-  animation: oc-ripple 600ms ease-out;
+  animation: oc-ripple 500ms ease-out;
 }
 @keyframes oc-ripple {
   from {
-    scale: 0.2;
-    opacity: 1;
+    scale: 0.3;
+    opacity: 0.8;
   }
 }
-/* The trail's line, drawn as the cursor flies, then fading. */
+
+/* A trail, where the agent is about to click: a small dot glides in along a hairline, then a thin ring
+   closes on the spot; all of it gone within about a second (the page drops it after TRAIL_MS). */
 .oc-trail {
   position: absolute;
   inset: 0;
@@ -1320,54 +1308,72 @@ body {
   overflow: visible;
 }
 .oc-trail line {
-  stroke: var(--oc-accent);
-  stroke-width: 4px;
+  stroke: var(--oc-mark, var(--oc-waiting));
+  stroke-width: 1px;
   stroke-linecap: round;
   stroke-dasharray: 1;
   stroke-dashoffset: 1;
-  filter: drop-shadow(0 0 4px oklch(100% 0 0 / 70%));
+  opacity: 0.45;
   animation:
-    oc-trail-draw 420ms cubic-bezier(0.2, 0.7, 0.2, 1) forwards,
-    oc-trail-fade 900ms 420ms ease-in forwards;
+    oc-trail-draw 360ms cubic-bezier(0.2, 0.7, 0.2, 1) forwards,
+    oc-fade-out 300ms 360ms ease-in forwards;
 }
 @keyframes oc-trail-draw {
   to {
     stroke-dashoffset: 0;
   }
 }
-@keyframes oc-trail-fade {
+@keyframes oc-fade-out {
   to {
     opacity: 0;
   }
 }
-/* The spot about to be clicked: a ring that closes on it twice, then fades. */
+.oc-trail-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--oc-mark, var(--oc-waiting));
+  box-shadow: 0 0 0 1.5px oklch(0% 0 0 / 35%);
+  opacity: 0.85;
+  animation:
+    oc-fly 360ms cubic-bezier(0.2, 0.7, 0.2, 1),
+    oc-fade-out 300ms 660ms ease-in forwards;
+}
+/* The dot glides in from where the pointer was, in fractions of the frame's box. */
+@keyframes oc-fly {
+  from {
+    translate: calc(var(--oc-dx) * 100cqw) calc(var(--oc-dy) * 100cqh);
+  }
+}
 .oc-aim {
   position: absolute;
-  width: 44px;
-  height: 44px;
-  margin: -22px 0 0 -22px;
-  border: 3px solid var(--oc-accent);
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  border: 1.5px solid var(--oc-mark, var(--oc-waiting));
   border-radius: 50%;
   box-sizing: border-box;
   opacity: 0;
-  animation: oc-aim 700ms 300ms ease-out 2;
+  animation: oc-aim 600ms 300ms ease-out forwards;
 }
 @keyframes oc-aim {
   from {
-    scale: 1.8;
+    scale: 1.6;
     opacity: 0;
   }
-  40% {
-    opacity: 1;
+  30% {
+    opacity: 0.7;
   }
   to {
-    scale: 0.6;
+    scale: 1;
     opacity: 0;
   }
 }
 
-/* The agent's marks over the shared screen, in its frame's pixels; amber unless the agent or the
-   caller picks a colour. */
+/* The agent's marks over the shared screen, in its frame's pixels but stroked thin in screen pixels;
+   translucent, amber unless the agent or the caller picks a colour. */
 .oc-overlays {
   position: absolute;
   inset: 0;
@@ -1377,23 +1383,82 @@ body {
   color: var(--oc-waiting);
   fill: none;
   stroke: currentColor;
-  stroke-width: 6px;
+  stroke-width: 2px;
   stroke-linecap: round;
   stroke-linejoin: round;
-  filter: drop-shadow(0 2px 6px oklch(0% 0 0 / 60%));
 }
-.oc-overlays text {
-  fill: currentColor;
-  stroke: oklch(0% 0 0 / 70%);
-  stroke-width: 8px;
-  paint-order: stroke;
-  font: 600 44px system-ui, sans-serif;
+.oc-overlays * {
+  vector-effect: non-scaling-stroke;
 }
 .oc-mark {
-  animation: oc-mark-in 220ms ease-out;
+  opacity: 0.75;
+  animation: oc-mark-in 200ms ease-out;
 }
 @keyframes oc-mark-in {
   from {
+    opacity: 0;
+  }
+}
+/* ⚡'s own marks show where its step acts, then fade: only their caption stays for the step. */
+.oc-mark[data-fleeting="true"] {
+  animation: oc-fleeting 600ms ease-out forwards;
+}
+@keyframes oc-fleeting {
+  from {
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.75;
+  }
+  to {
+    opacity: 0;
+  }
+}
+/* A mark's text: one short line in a small dark pill beside its shape, a dot of the mark's colour first. */
+.oc-pill {
+  position: absolute;
+  max-width: min(60cqw, 320px);
+  overflow: hidden;
+  padding: 0.25em 0.75em 0.25em 0.6em;
+  border-radius: 999px;
+  background: oklch(16% 0 0 / 62%);
+  box-shadow: inset 0 0 0 1px oklch(100% 0 0 / 10%);
+  backdrop-filter: blur(6px);
+  color: oklch(100% 0 0 / 90%);
+  font: 500 12px/1.35 system-ui, sans-serif;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  animation: oc-mark-in 200ms ease-out;
+}
+.oc-pill::before {
+  content: "";
+  display: inline-block;
+  width: 0.5em;
+  height: 0.5em;
+  margin-right: 0.45em;
+  border-radius: 50%;
+  background: var(--oc-mark, var(--oc-waiting));
+  vertical-align: 0.08em;
+}
+.oc-pill[data-place="below"] {
+  translate: -50% 8px;
+}
+.oc-pill[data-place="above"] {
+  translate: -50% calc(-100% - 8px);
+}
+.oc-pill[data-place="at"] {
+  translate: 0 -100%;
+}
+/* Reduced motion: no glide or pulse. The trail shows still, its dot and ring at rest, until the page
+   drops it; ⚡'s marks show only their caption. */
+@media (prefers-reduced-motion: reduce) {
+  .oc-trail line {
+    display: none;
+  }
+  .oc-aim {
+    opacity: 0.6;
+  }
+  .oc-mark[data-fleeting="true"] {
     opacity: 0;
   }
 }

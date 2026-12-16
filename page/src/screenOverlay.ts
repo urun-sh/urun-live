@@ -56,21 +56,17 @@ export function arrowPath(mark: ScreenOverlay): { x2: number; y2: number; head: 
   return { x2, y2, head: `${barb(0.5)} ${x2},${y2} ${barb(-0.5)}` };
 }
 
+/** A caption goes over its shape instead when less than this share of the frame is left under it. */
+const CAPTION_ROOM = 0.08;
+
 /**
- * Where a shape's caption goes: under the shape, centred on it, or over it when under would run off the
- * bottom of a `frameHeight` frame (an arrow's at its tail).
+ * Where a mark's caption pill goes, in frame pixels: centred under its shape's bottom edge, or over its
+ * top edge when the frame has too little room under it (an arrow's behind its tail, away from where it
+ * points); a text mark's from its point. The page sets the pill off the edge by a few screen pixels.
  */
-export function captionAnchor(
-  mark: ScreenOverlay,
-  size: number,
-  frameHeight: number,
-): { x: number; y: number; anchor: "start" | "middle" } {
-  if (mark.shape === "text") return { x: mark.x, y: mark.y, anchor: "start" };
-  if (mark.shape === "arrow") {
-    // Behind the tail, away from where the arrow points.
-    const up = (mark.h ?? 0) > 0;
-    return { x: mark.x, y: up ? mark.y - size * 0.5 : mark.y + size * 1.3, anchor: "middle" };
-  }
+export function captionAnchor(mark: ScreenOverlay, frameHeight: number): { x: number; y: number; place: "below" | "above" | "at" } {
+  if (mark.shape === "text") return { x: mark.x, y: mark.y, place: "at" };
+  if (mark.shape === "arrow") return { x: mark.x, y: mark.y, place: (mark.h ?? 0) > 0 ? "above" : "below" };
   let x: number;
   let top: number;
   let bottom: number;
@@ -85,9 +81,7 @@ export function captionAnchor(
     const ys = points.map(([, py]) => py);
     [x, top, bottom] = [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys), Math.max(...ys)];
   }
-  // Under: the baseline clears the edge by the text's ascent and a third of a line. Over: its descent and a line's half.
-  const under = bottom + size * 1.3;
-  return { x, y: under + size * 0.3 <= frameHeight ? under : top - size * 0.5, anchor: "middle" };
+  return bottom + frameHeight * CAPTION_ROOM <= frameHeight ? { x, y: bottom, place: "below" } : { x, y: top, place: "above" };
 }
 
 /** A freehand stroke as an SVG path. */

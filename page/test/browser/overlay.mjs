@@ -158,7 +158,7 @@ async function circleLandsOn(x, y, diameter) {
   near(circle.x, want.x, "circle centre x");
   near(circle.y, want.y, "circle centre y");
   near(circle.width, diameter * want.scale, "circle diameter");
-  const caption = await rectOf(".oc-mark[data-shape='circle'] text");
+  const caption = await rectOf(".oc-pill[data-shape='circle']");
   const bottom = circle.top + circle.height;
   assert.ok(caption.top > bottom - TOLERANCE_PX, `the caption (top ${caption.top.toFixed(1)}) sits under the circle (bottom ${bottom.toFixed(1)})`);
   near(caption.x, want.x, "caption centred under the circle");
@@ -173,6 +173,8 @@ async function clickThrough(at) {
   }, at);
   assert.deepEqual(under, { overlay: false, video: true }, "the top element under the mark is the video");
   await page.evaluate(() => (window.clicks.length = 0));
+  // Two presses within the stage's double-tap window (300 ms) would zoom it.
+  await page.waitForTimeout(350);
   await page.mouse.click(at.x, at.y);
   const landed = await page.evaluate(() => window.clicks.map(([type, target]) => `${type} ${target.className}`));
   assert.deepEqual(landed, ["pointerdown oc-screen", "click oc-stage oc-screenstage"], "the press reached the video, the click its stage");
@@ -184,27 +186,48 @@ describe("the agent's marks on the call page", () => {
     const at = await circleLandsOn(1440, 810, 240);
     await clickThrough(at);
 
-    // The cursor's trail flies to the spot about to be clicked.
+    // The trail: a dot glides to the spot about to be clicked, a ring closes on it, and both go.
     await page.evaluate(() => window.notice({ type: "trail", x: 0.75, y: 0.75 }));
-    await page.waitForSelector(".oc-trail line");
+    await page.waitForSelector(".oc-trail-dot");
     await page.waitForTimeout(450);
     await page.screenshot({ path: path.join(shots, "computer-circle-caption-trail.png") });
-    const cursor = await rectOf(".oc-cursor");
-    near(cursor.left, at.x, "trail cursor x");
-    near(cursor.top, at.y, "trail cursor y");
+    const dot = await rectOf(".oc-trail-dot");
+    near(dot.x, at.x, "trail dot x");
+    near(dot.y, at.y, "trail dot y");
     await clickThrough(at);
+    await page.waitForTimeout(900);
+    assert.equal(await page.locator(".oc-trail-dot, .oc-aim, .oc-trail").count(), 0, "nothing of the trail stays");
 
     // A smaller window: the video shrinks, and the mark with it.
     await page.setViewportSize({ width: 900, height: 900 });
     await page.waitForTimeout(100);
     const small = await onVideo(1440, 810);
-    assert.ok(small.scale < at.scale, "the video is smaller");
+    assert.ok(small.scale < at.scale, `the video is smaller (${small.scale} vs ${at.scale})`);
     const circle = await rectOf(".oc-mark[data-shape='circle'] circle");
     near(circle.x, small.x, "circle centre x after resize");
     near(circle.y, small.y, "circle centre y after resize");
     near(circle.width, 240 * small.scale, "circle diameter after resize");
     await page.screenshot({ path: path.join(shots, "computer-small-window.png") });
     await page.setViewportSize({ width: 1280, height: 800 });
+
+    // ⚡'s next step: a trail and a ring on the control, the "Next" pill beside it. The ring fades within
+    // 600 ms; the pill stays until the step clears it.
+    await page.evaluate(() => {
+      window.notice({ type: "overlay", id: "send", overlay: null });
+      window.notice({ type: "trail", x: 0.75, y: 0.75 });
+      window.notice({ type: "overlay", id: "fast-next", overlay: { id: "fast-next", shape: "circle", x: 1440, y: 810, w: 64, text: "Next: Send" } });
+    });
+    await page.waitForSelector(".oc-pill");
+    await page.waitForTimeout(450);
+    await page.screenshot({ path: path.join(shots, "computer-fast-next.png") });
+    const ring = await rectOf(".oc-mark[data-fleeting='true'] circle");
+    const pill = await rectOf(".oc-pill");
+    assert.ok(pill.top >= ring.top + ring.height, "the Next pill sits beside the ring, not over it");
+    await page.waitForTimeout(400);
+    const opacity = await page.evaluate(() => Number(getComputedStyle(document.querySelector(".oc-mark[data-fleeting='true']")).opacity));
+    assert.ok(opacity < 0.05, `the ring is gone within 600 ms (opacity ${opacity})`);
+    await page.evaluate(() => window.notice({ type: "overlay", id: "fast-next", overlay: null }));
+    assert.equal(await page.locator(".oc-mark, .oc-pill").count(), 0, "nothing stays after the step");
   });
 
   test("the browser shaped to the caller's phone (720x1280): the circle and caption land on the button, and clicks pass through", async () => {
@@ -220,9 +243,9 @@ describe("the agent's marks on the call page", () => {
     await page.evaluate(() =>
       window.notice({ type: "overlay", id: "low", overlay: { id: "low", shape: "circle", x: 360, y: 1210, w: 100, text: "Menu", by: "agent" } }),
     );
-    await page.waitForSelector(".oc-mark:nth-child(2) text");
+    await page.waitForSelector(".oc-pill[data-place='above']");
     const ring = await rectOf(".oc-mark:nth-child(2) circle");
-    const over = await rectOf(".oc-mark:nth-child(2) text");
+    const over = await rectOf(".oc-pill[data-place='above']");
     assert.ok(over.top + over.height <= ring.top + TOLERANCE_PX, "the caption sits over the circle");
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(shots, "browser-phone-circle-caption.png") });

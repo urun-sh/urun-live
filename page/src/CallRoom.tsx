@@ -2,6 +2,7 @@
 
 import {
   type CSSProperties,
+  Fragment,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
@@ -72,6 +73,8 @@ const LOG_LINES = 3;
 const LOG_LINE_MS = 12_000;
 /** A trail with no pointer before it starts this far (0-1 of the frame) below and left of its target. */
 const TRAIL_FROM = 0.08;
+/** A trail is gone this long after it starts (its dot and ring fade well before), reduced motion or not. */
+const TRAIL_MS = 1_200;
 
 /** The agent's pointer on the shared screen, 0-1 of its frame; `trail` is its last flight to a click. */
 type Pointer = { x: number; y: number; clicks: number; trail?: Trail };
@@ -296,13 +299,18 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
           clicks: (current?.clicks ?? 0) + (notice.click ? 1 : 0),
           trail: current?.trail,
         }));
-      case "trail":
-        return setPointer((current) => {
+      case "trail": {
+        let seq = 0;
+        setPointer((current) => {
           const fromX = current?.x ?? notice.x - TRAIL_FROM;
           const fromY = current?.y ?? notice.y + TRAIL_FROM;
-          const seq = (current?.trail?.seq ?? 0) + 1;
+          seq = (current?.trail?.seq ?? 0) + 1;
           return { x: notice.x, y: notice.y, clicks: current?.clicks ?? 0, trail: { seq, fromX, fromY, x: notice.x, y: notice.y } };
         });
+        // Nothing of a trail stays: it goes once it has shown where the click lands.
+        setTimeout(() => setPointer((current) => (current?.trail?.seq === seq ? { ...current, trail: undefined } : current)), TRAIL_MS);
+        return;
+      }
       case "tabs":
         return setTabs({ list: notice.tabs, shown: notice.shown, back: notice.back, forward: notice.forward });
       case "handoff":
@@ -557,7 +565,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   // Marks are in the frame's pixels: the video's own size once it plays.
   const frame = screenFrame ?? { width: SCREEN_W, height: SCREEN_H };
   // The browser's own pointer shows on the browser only; a trail (the agent's next click) on either screen.
-  const cursor = pointer && !driving && (browserShown || pointer.trail) ? pointer : null;
+  const cursor = pointer && !driving && browserShown ? pointer : null;
+  const trail = pointer && !driving ? pointer.trail : undefined;
   const handoffBanner = (
     <div className="oc-handoff" role="alert">
       <p>
@@ -764,65 +773,63 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
                     playsInline
                     aria-label={`${botName}'s screen`}
                   />
-                  {cursor || overlays.length > 0 ? (
+                  {cursor || trail || overlays.length > 0 ? (
                     // The shared screen is fit whole in the stage, so its frame is this box. Nothing in
                     // it takes a tap (pointer-events: none): clicks reach the stage under it.
                     <div
                       className="oc-screenmap"
                       aria-hidden="true"
-                      style={{ "--oc-sar": frame.width / frame.height } as CSSProperties}
+                      style={
+                        {
+                          "--oc-sar": frame.width / frame.height,
+                          ...(markStyle.color ? { "--oc-mark": markStyle.color } : {}),
+                        } as CSSProperties
+                      }
                     >
                       {overlays.length > 0 ? (
-                        <svg
-                          className="oc-overlays"
-                          viewBox={`0 0 ${frame.width} ${frame.height}`}
-                          preserveAspectRatio="none"
-                        >
-                          {overlays.map((mark) => (
-                            <OverlayMark key={mark.id} mark={mark} style={markStyle} frameHeight={frame.height} />
-                          ))}
-                        </svg>
-                      ) : null}
-                      {cursor?.trail ? (
                         <>
-                          <svg key={`trail-${cursor.trail.seq}`} className="oc-trail" viewBox="0 0 1 1" preserveAspectRatio="none">
+                          <svg
+                            className="oc-overlays"
+                            viewBox={`0 0 ${frame.width} ${frame.height}`}
+                            preserveAspectRatio="none"
+                          >
+                            {overlays.map((mark) => (
+                              <OverlayMark key={mark.id} mark={mark} style={markStyle} />
+                            ))}
+                          </svg>
+                          {overlays.map((mark) =>
+                            mark.text ? <MarkCaption key={mark.id} mark={mark} style={markStyle} frame={frame} /> : null,
+                          )}
+                        </>
+                      ) : null}
+                      {trail ? (
+                        <Fragment key={`trail-${trail.seq}`}>
+                          <svg className="oc-trail" viewBox="0 0 1 1" preserveAspectRatio="none">
                             <line
-                              x1={cursor.trail.fromX}
-                              y1={cursor.trail.fromY}
-                              x2={cursor.trail.x}
-                              y2={cursor.trail.y}
+                              x1={trail.fromX}
+                              y1={trail.fromY}
+                              x2={trail.x}
+                              y2={trail.y}
                               pathLength={1}
                               vectorEffect="non-scaling-stroke"
-                              style={markStyle.color ? { stroke: markStyle.color } : undefined}
                             />
                           </svg>
                           <span
-                            key={`aim-${cursor.trail.seq}`}
-                            className="oc-aim"
-                            style={{
-                              left: `${cursor.trail.x * 100}%`,
-                              top: `${cursor.trail.y * 100}%`,
-                              ...(markStyle.color ? { borderColor: markStyle.color } : {}),
-                            }}
+                            className="oc-trail-dot"
+                            style={
+                              {
+                                left: `${trail.x * 100}%`,
+                                top: `${trail.y * 100}%`,
+                                "--oc-dx": trail.fromX - trail.x,
+                                "--oc-dy": trail.fromY - trail.y,
+                              } as CSSProperties
+                            }
                           />
-                        </>
+                          <span className="oc-aim" style={{ left: `${trail.x * 100}%`, top: `${trail.y * 100}%` }} />
+                        </Fragment>
                       ) : null}
                       {cursor ? (
-                        <span
-                          key={cursor.trail?.seq ?? 0}
-                          className="oc-cursor"
-                          data-flying={cursor.trail ? "true" : undefined}
-                          // The desktop shows its own pointer: the trail's cursor goes once it lands.
-                          data-fade={browserShown ? undefined : "true"}
-                          style={
-                            {
-                              left: `${cursor.x * 100}%`,
-                              top: `${cursor.y * 100}%`,
-                              "--oc-dx": cursor.trail ? cursor.trail.fromX - cursor.trail.x : 0,
-                              "--oc-dy": cursor.trail ? cursor.trail.fromY - cursor.trail.y : 0,
-                            } as CSSProperties
-                          }
-                        >
+                        <span className="oc-cursor" style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}>
                           {cursor.clicks > 0 ? <i key={cursor.clicks} /> : null}
                           <svg viewBox="0 0 24 24">
                             <path d={CURSOR} />
@@ -1391,12 +1398,22 @@ function Control(props: {
   );
 }
 
-/** One mark, in screen-frame pixels: circle centred on (x, y), arrow to (x + w, y + h), box from its
- *  top-left, freehand through its points, text from its baseline's start; any other shape's text is
- *  its caption, under it (over it at the frame's bottom). The caller's colour, when they picked one, wins over the agent's. */
-function OverlayMark({ mark, style, frameHeight }: { mark: ScreenOverlay; style: MarkStyle; frameHeight: number }) {
-  const size = (mark.size ?? TEXT_SIZE) * style.textScale;
-  const look: CSSProperties = { color: style.color ?? mark.color, strokeWidth: mark.width };
+/** A mark's stroke is this wide at most, in screen pixels, whatever width the agent asks for. */
+const MARK_STROKE_MAX = 4;
+/** A caption pill's type at the agent's default size and the caller's M, in screen pixels; and its bounds. */
+const PILL_PX = 12;
+const PILL_MIN_PX = 11;
+const PILL_MAX_PX = 22;
+
+/** One mark's shape, in screen-frame pixels: circle centred on (x, y), arrow to (x + w, y + h), box from
+ *  its top-left, freehand through its points; a text mark has no shape, only its caption. Thin and
+ *  translucent; ⚡'s own marks (not the agent's) fade their shape within 600 ms. The caller's colour,
+ *  when they picked one, wins over the agent's. */
+function OverlayMark({ mark, style }: { mark: ScreenOverlay; style: MarkStyle }) {
+  const look: CSSProperties = {
+    color: style.color ?? mark.color,
+    strokeWidth: mark.width ? Math.min(mark.width, MARK_STROKE_MAX) : undefined,
+  };
   let shape: ReactNode = null;
   switch (mark.shape) {
     case "circle":
@@ -1419,16 +1436,34 @@ function OverlayMark({ mark, style, frameHeight }: { mark: ScreenOverlay; style:
       break;
     }
   }
-  const caption = mark.text ? captionAnchor(mark, size, frameHeight) : null;
   return (
-    <g className="oc-mark" data-shape={mark.shape} style={look}>
+    <g className="oc-mark" data-shape={mark.shape} data-fleeting={mark.by === "agent" ? undefined : "true"} style={look}>
       {shape}
-      {caption ? (
-        <text x={caption.x} y={caption.y} textAnchor={caption.anchor} style={{ fontSize: size }}>
-          {mark.text}
-        </text>
-      ) : null}
     </g>
+  );
+}
+
+/** A mark's text: one short line in a small translucent pill beside its shape (never over it), or a
+ *  text mark's at its point; sized by the agent's size and the caller's text scale. */
+function MarkCaption({ mark, style, frame }: { mark: ScreenOverlay; style: MarkStyle; frame: Shape }) {
+  const at = captionAnchor(mark, frame.height);
+  const px = (PILL_PX * (mark.size ?? TEXT_SIZE) * style.textScale) / TEXT_SIZE;
+  return (
+    <span
+      className="oc-pill"
+      data-shape={mark.shape}
+      data-place={at.place}
+      style={
+        {
+          left: `${(at.x / frame.width) * 100}%`,
+          top: `${(at.y / frame.height) * 100}%`,
+          fontSize: `${Math.round(Math.min(PILL_MAX_PX, Math.max(PILL_MIN_PX, px)))}px`,
+          ...((style.color ?? mark.color) ? { "--oc-mark": style.color ?? mark.color } : {}),
+        } as CSSProperties
+      }
+    >
+      {mark.text}
+    </span>
   );
 }
 
