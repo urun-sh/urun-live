@@ -80,6 +80,7 @@ export class FrontDoor {
 	#queue: Uint8Array[] = [];
 	#wake: (() => void) | undefined;
 	#closed = false;
+	#ready = Promise.withResolvers<void>();
 	/** The modules whose questions the session asks now; a wave older than the last change may lack some. */
 	#asked = new Set<string>();
 	/** Modules whose condition held on the last wave: they fire again only after a wave when it did not. */
@@ -152,7 +153,13 @@ export class FrontDoor {
 		for await (const wave of this.#o.sense.run()) this.#onWave(wave);
 	}
 
+	/** Resolves when Sense answered its first wave; the hub may queue the dial for a seat. */
+	get ready(): Promise<void> {
+		return this.#ready.promise;
+	}
+
 	#onWave(wave: Wave): void {
+		this.#ready.resolve();
 		const speaking = wave.has(SPEAKING) && wave.result(SPEAKING).p > FIRE_P;
 		if (speaking) {
 			this.#quiet = 0;

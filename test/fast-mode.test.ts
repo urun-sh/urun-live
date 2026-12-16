@@ -91,6 +91,7 @@ beforeAll(() => {
 				for await (const pcm of audio) fake.audio.push(pcm);
 			},
 			async *run() {
+				yield { tMs: 0, has: () => true, result: () => ({ p: 0 }) } as never;
 				for (;;) {
 					while (waves.length) yield waves.shift();
 					const { promise, resolve } = Promise.withResolvers<void>();
@@ -195,7 +196,7 @@ async function until(check: () => boolean, what: string): Promise<void> {
 /** The page's ⚡ toggle on. */
 async function fastOn(call: Call): Promise<void> {
 	call.page().onFast(true);
-	await until(() => call.controller.fast, "fast mode on");
+	await until(() => call.controller.fast && call.toPage.some(e => e.type === "fast" && e.on), "fast mode on");
 }
 
 /** The shared screen on (acts reach the recorded `ScreenShare.prototype.act`). */

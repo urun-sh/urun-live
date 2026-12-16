@@ -75,6 +75,8 @@ const BARGE_IN_MS = 1_000;
 const SHARE_IDLE_MS = 60_000;
 /** An escalation waits this long for the voice agent's module. */
 const ASK_TIMEOUT_MS = 20_000;
+/** ⚡ on waits this long for Sense's first wave; then ⚡ is on regardless and arms when it does. */
+const SENSE_LIVE_MS = 30_000;
 /** What a delegation made during an escalation is answered with: the contract again, once. */
 const ASK_NUDGE = "Do not delegate. Reply now with the module JSON only, as the fast-mode contract says.";
 
@@ -1196,6 +1198,7 @@ export class LiveController {
 
 	/** ⚡ on: opens the one Sense session and the one Dexter session, then tells the voice agent the contract. Throws when Sense does not open. */
 	async #startFast(): Promise<void> {
+		const started = Date.now();
 		const credentials = this.#credentials;
 		if (!credentials) return;
 		const { sense, sdk } = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
@@ -1222,6 +1225,12 @@ export class LiveController {
 		this.#startScreenRoom();
 		this.#holdDexter();
 		this.#appendFastPrompt();
+		const timeout = Promise.withResolvers<boolean>();
+		const timer = setTimeout(() => timeout.resolve(false), SENSE_LIVE_MS);
+		const live = await Promise.race([door.ready.then(() => true), timeout.promise]);
+		clearTimeout(timer);
+		if (live) this.#notify(`[fast] Sense answered ${Date.now() - started} ms after fast mode started`, "info");
+		else this.#notify(`[fast] Sense has not answered within ${SENSE_LIVE_MS / 1000} s (its dial is queued); fast mode is on and arms when it does`, "warning");
 	}
 
 	/** ⚡ off: stops the running module and closes the Sense and Dexter sessions; the voice agent goes back to delegating. */
