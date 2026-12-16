@@ -76,7 +76,6 @@ import {
   timelineOf,
 } from "./create/createTimeline";
 import { joinSessionRoom, type SessionRoom } from "./sessionRoom";
-import type { ScreenOverlay } from "./screenOverlay";
 
 const UNREACHABLE = "Could not reach the call host.";
 /** The bot looks at one camera still every 3 s, so a small, slow stream is plenty. */
@@ -123,6 +122,20 @@ export type CallVoice = { id: string; label: string; hint?: string };
 export type BrowserTab = { id: string; title: string; url: string };
 
 export type AgentState = "idle" | "working" | "paused";
+
+/** A mark fast mode draws on the shared screen; points are pixels of its 1920x1080 frame. */
+export type ScreenOverlay = {
+  id: string;
+  shape: "circle" | "arrow" | "box" | "text";
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  text?: string;
+  color?: string;
+  /** Text size in px of the 1920x1080 frame (the bot's `style.size`). */
+  size?: number;
+};
 
 export type CallNotice =
   | { type: "ready"; sessionId?: string }

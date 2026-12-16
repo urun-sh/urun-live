@@ -28,9 +28,11 @@ import {
   type CallVoice,
   type HostCall,
   type CallNotice,
+  type ScreenOverlay,
 } from "./callHost";
 import type { DesktopBridge, DesktopCommand } from "./desktop";
-import { arrowPath, BOX_H, BOX_W, CIRCLE_D, CURSOR, SCREEN_H, SCREEN_W, type ScreenOverlay } from "./screenOverlay";
+import { ScreenMarks } from "./screenMarks";
+import { ScreenMirror } from "./screenMirror";
 
 type Phase = "connecting" | "live" | "ended";
 type Line = { who: "you" | "bot"; text: string };
@@ -55,8 +57,6 @@ const CAPTION_LINES = 2;
 /** The action log shows this many lines, each for this long. */
 const LOG_LINES = 3;
 const LOG_LINE_MS = 12_000;
-/** No marks, as one array, so the desktop app hears of a change only when there is one. */
-const NO_MARKS: ScreenOverlay[] = [];
 
 type Shape = { width: number; height: number };
 type PickOption = { id: string; label: string; hint?: string };
@@ -170,6 +170,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const [screenShape, setScreenShape] = useState<Shape | null>(null);
   /** The shared screen video's frame size, once it plays. */
   const [screenFrame, setScreenFrame] = useState<Shape | null>(null);
+  /** The caller closed the desktop app's mirror of the shared screen: it stays shut until the next share. */
+  const [mirrorClosed, setMirrorClosed] = useState(false);
   const aspectWrap = useRef<HTMLDivElement | null>(null);
   const selfDrag = useCornerDrag();
   const presentMain = useRef<HTMLDivElement | null>(null);
@@ -471,6 +473,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const sendInput = useCallback((input: HostInput) => call.current?.sendInput(input), []);
   const typing = useCallback(() => typingField.current, []);
   useControlKeyboard(driving, sendInput, typing);
+  useEffect(() => {
+    if (!presenting) setMirrorClosed(false);
+  }, [presenting]);
   // The browser's toolbar is input like any other: using it takes control first.
   const browse = (input: HostInput) => {
     if (!driving) call.current?.setControl(true);
@@ -499,12 +504,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   );
   const shownTab = tabs.list.find((tab) => tab.id === tabs.shown);
   const browserShown = screen.source === "browser";
-  // The desktop app draws the same marks and pointer in its overlay window.
-  const overlayMarks = presenting && fast ? overlays : NO_MARKS;
-  const overlayPointer = presenting && browserShown && !driving ? pointer : null;
-  useEffect(() => {
-    desktop?.showOverlay({ marks: overlayMarks, pointer: overlayPointer });
-  }, [desktop, overlayMarks, overlayPointer]);
+  // The agent's pointer shows on the shared browser only, ⚡'s marks in fast mode only.
+  const screenPointer = browserShown && !driving ? pointer : null;
+  const screenMarks = fast ? overlays : [];
   const handoffBanner = (
     <div className="oc-handoff" role="alert">
       <p>
@@ -711,34 +713,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
                     playsInline
                     aria-label={`${botName}'s screen`}
                   />
-                  {browserShown && pointer && !driving ? (
-                    // The shared browser is fit whole in the stage, so its page is this box.
-                    <div
-                      className="oc-screenmap"
-                      aria-hidden="true"
-                      style={screenFrame ? ({ "--oc-sar": screenFrame.width / screenFrame.height } as CSSProperties) : undefined}
-                    >
-                      <span className="oc-cursor" style={{ left: `${pointer.x * 100}%`, top: `${pointer.y * 100}%` }}>
-                        {pointer.clicks > 0 ? <i key={pointer.clicks} /> : null}
-                        <svg viewBox="0 0 24 24">
-                          <path d={CURSOR} />
-                        </svg>
-                      </span>
-                    </div>
-                  ) : null}
-                  {fast && overlays.length > 0 ? (
-                    <div
-                      className="oc-screenmap"
-                      aria-hidden="true"
-                      style={screenFrame ? ({ "--oc-sar": screenFrame.width / screenFrame.height } as CSSProperties) : undefined}
-                    >
-                      <svg className="oc-overlays" viewBox={`0 0 ${SCREEN_W} ${SCREEN_H}`} preserveAspectRatio="none">
-                        {overlays.map((mark) => (
-                          <OverlayMark key={mark.id} mark={mark} />
-                        ))}
-                      </svg>
-                    </div>
-                  ) : null}
+                  <ScreenMarks frame={screenFrame} pointer={screenPointer} marks={screenMarks} />
                 </>
               }
             >
@@ -1003,6 +978,17 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
           onClose={() => toggleChat(false)}
         />
       ) : null}
+
+      {desktop && presenting && screenStream && !mirrorClosed ? (
+        <ScreenMirror
+          title={`${botName}'s screen`}
+          stream={screenStream}
+          frame={screenFrame}
+          pointer={screenPointer}
+          marks={screenMarks}
+          onClose={() => setMirrorClosed(true)}
+        />
+      ) : null}
     </main>
   );
 }
@@ -1243,33 +1229,6 @@ function Control(props: {
       ) : null}
     </button>
   );
-}
-
-/** One fast-mode mark, in screen-frame pixels: circle centred on (x, y), arrow to (x + w, y + h),
- *  box from its top-left, text from its baseline's start. */
-function OverlayMark({ mark }: { mark: ScreenOverlay }) {
-  const style = mark.color || mark.size ? { color: mark.color, fontSize: mark.size } : undefined;
-  switch (mark.shape) {
-    case "circle":
-      return <circle style={style} cx={mark.x} cy={mark.y} r={(mark.w ?? CIRCLE_D) / 2} />;
-    case "box":
-      return <rect style={style} x={mark.x} y={mark.y} width={mark.w ?? BOX_W} height={mark.h ?? BOX_H} rx={8} />;
-    case "text":
-      return (
-        <text style={style} x={mark.x} y={mark.y}>
-          {mark.text}
-        </text>
-      );
-    case "arrow": {
-      const { x2, y2, head } = arrowPath(mark);
-      return (
-        <g style={style}>
-          <line x1={mark.x} y1={mark.y} x2={x2} y2={y2} />
-          <polyline points={head} />
-        </g>
-      );
-    }
-  }
 }
 
 /**

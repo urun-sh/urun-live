@@ -42,15 +42,13 @@ Three more shortcuts work from any app, and each has an item in the Call menu:
 
 Stop does not use Esc, as Skydive's double Esc does. A global Esc would stop every other app from getting Esc. If the page comes from an omp you started yourself, or from `URUN_LIVE_PAGE_URL`, the app cannot reach that agent. Stop then tells you to stop it where it runs.
 
-## Overlay
+## Screen mirror
 
-In ⚡ fast mode the agent draws marks (box, circle, arrow, text) on the shared screen, and its pointer moves on the shared browser. The call page draws both on its stage. When the call window is hidden, minimized or behind another app, the app draws them in an overlay window instead. That window is transparent, ignores the mouse, stays above every other window (full-screen apps included), and appears on every desktop. It covers the display the call window is on. The shared screen's 16:9 frame is fit whole into it, as on the stage. It disappears when there is nothing to draw or when the call window comes to the front.
+While the bot shares a screen (its browser or the call's own desktop) and the call window is hidden, minimized or behind another app, a small mirror of that screen stays on top of your other apps. It is on every desktop, full-screen apps included. It shows the agent's pointer on the browser and, in ⚡ fast mode, the agent's marks (box, circle, arrow, text). The marks land on what they point at because they are drawn on the screen's own picture.
 
-The shared screen is the bot's browser or the call's own desktop, not yours. So a mark shows where it falls on that screen, not on the app under it.
+The agent's screen is never your display, so the app never draws marks over your apps. The mirror hides when the call window comes to the front, where the stage shows the same screen. You can move it and resize it. Once you close it, it stays closed until the next share.
 
-The path: `CallRoom` → `window.urunDesktop.showOverlay` (preload) → the main process (`app/src/overlay.ts`) → the overlay window (`overlay.html`, `overlay-view.ts`). Both renderers share the geometry in `page/src/screenOverlay.ts`.
-
-On Linux the overlay needs a compositing window manager; without one it paints black. `"overlay": false` in `settings.json` turns it off.
+The page renders the mirror into a same-origin popup (`page/src/screenMirror.tsx`), so the stream plays there just as it does on the stage. The app lets that one popup through by its name (`MIRROR_WINDOW`), then places it and shows or hides it (`app/src/mirror.ts`).
 
 ## Shortcut settings
 
