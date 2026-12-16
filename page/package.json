@@ -12,6 +12,7 @@
 	},
 	"scripts": {
 		"test": "vitest run",
+		"test:browser": "node test/browser/overlay.mjs",
 		"typecheck": "tsc --noEmit",
 		"build": "node build.mjs",
 		"build:check": "node build.mjs --check"
@@ -27,6 +28,7 @@
 		"@urun-sh/openai": "0.6.98",
 		"esbuild": "0.28.2",
 		"happy-dom": "21.0.4",
+		"playwright-core": "1.57.0",
 		"react": "19.2.7",
 		"react-dom": "19.2.7",
 		"typescript": "5.9.3",

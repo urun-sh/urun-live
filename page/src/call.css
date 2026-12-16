@@ -857,10 +857,12 @@ body {
   .oc-stop-share,
   .oc-take-control,
   .oc-keyboard,
+  .oc-mark-style,
   .oc-fullscreen {
     min-height: 40px;
   }
   .oc-keyboard,
+  .oc-mark-style,
   .oc-fullscreen {
     min-width: 40px;
   }
@@ -981,6 +983,7 @@ body {
 .oc-stop-share,
 .oc-take-control,
 .oc-keyboard,
+.oc-mark-style,
 .oc-fullscreen {
   padding: 7px 14px;
   border: 0;
@@ -1242,8 +1245,9 @@ body {
   top: 128px;
 }
 
-/* The agent's pointer on the shared browser, over the screen's letterboxed box (its frame's shape,
-   `--oc-sar`, follows the call's); it never takes a tap. */
+/* What the page draws over the shared screen: the screen's letterboxed box (its frame's shape,
+   `--oc-sar`, follows the call's), so it scales and moves with the video. It never takes a tap:
+   clicks reach the stage under it. */
 .oc-screenmap {
   position: absolute;
   inset: 0;
@@ -1251,12 +1255,31 @@ body {
   height: min(100cqh, 100cqw / var(--oc-sar, 16 / 9));
   margin: auto;
   pointer-events: none;
+  /* A trail's flight is in fractions of this box. */
+  container-type: size;
+}
+.oc-screenmap * {
+  pointer-events: none;
 }
 .oc-cursor {
   position: absolute;
   transition:
     left 80ms linear,
     top 80ms linear;
+}
+/* A trail: the cursor flies in from where it was to the spot the agent is about to click. */
+.oc-cursor[data-flying="true"] {
+  animation: oc-fly 420ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+@keyframes oc-fly {
+  from {
+    translate: calc(var(--oc-dx) * 100cqw) calc(var(--oc-dy) * 100cqh);
+  }
+}
+.oc-cursor[data-fade="true"] {
+  animation:
+    oc-fly 420ms cubic-bezier(0.2, 0.7, 0.2, 1),
+    oc-trail-fade 400ms 900ms ease-in forwards;
 }
 .oc-cursor svg {
   position: absolute;
@@ -1288,9 +1311,66 @@ body {
     opacity: 1;
   }
 }
+/* The trail's line, drawn as the cursor flies, then fading. */
+.oc-trail {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.oc-trail line {
+  stroke: var(--oc-accent);
+  stroke-width: 4px;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  filter: drop-shadow(0 0 4px oklch(100% 0 0 / 70%));
+  animation:
+    oc-trail-draw 420ms cubic-bezier(0.2, 0.7, 0.2, 1) forwards,
+    oc-trail-fade 900ms 420ms ease-in forwards;
+}
+@keyframes oc-trail-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes oc-trail-fade {
+  to {
+    opacity: 0;
+  }
+}
+/* The spot about to be clicked: a ring that closes on it twice, then fades. */
+.oc-aim {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border: 3px solid var(--oc-accent);
+  border-radius: 50%;
+  box-sizing: border-box;
+  opacity: 0;
+  animation: oc-aim 700ms 300ms ease-out 2;
+}
+@keyframes oc-aim {
+  from {
+    scale: 1.8;
+    opacity: 0;
+  }
+  40% {
+    opacity: 1;
+  }
+  to {
+    scale: 0.6;
+    opacity: 0;
+  }
+}
 
-/* ⚡ fast mode's marks over the shared screen, in its frame's pixels; amber unless the bot picks a colour. */
+/* The agent's marks over the shared screen, in its frame's pixels; amber unless the agent or the
+   caller picks a colour. */
 .oc-overlays {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   overflow: visible;
@@ -1308,6 +1388,101 @@ body {
   stroke-width: 8px;
   paint-order: stroke;
   font: 600 44px system-ui, sans-serif;
+}
+.oc-mark {
+  animation: oc-mark-in 220ms ease-out;
+}
+@keyframes oc-mark-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The caller's mark style: a colour over the agent's and a text size, from the stage's palette button. */
+.oc-markwrap {
+  position: relative;
+}
+.oc-mark-style {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px;
+  background: var(--oc-glass-strong);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  color: var(--oc-text);
+}
+.oc-mark-style svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+.oc-markmenu {
+  position: absolute;
+  top: calc(100% + 8px);
+  /* The palette leads the stage's buttons, so the menu opens rightward, over them: on a phone a
+     right-aligned menu would run off the screen's left edge. */
+  left: 0;
+  z-index: 5;
+  width: 232px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--oc-glass-strong);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  color: var(--oc-text);
+  font-size: 12px;
+}
+.oc-markmenu p {
+  margin: 0 0 8px;
+  color: var(--oc-text-sub);
+}
+.oc-markmenu p + div {
+  margin-bottom: 12px;
+}
+.oc-markmenu div:last-child {
+  margin-bottom: 0;
+}
+.oc-swatches,
+.oc-textsizes {
+  display: flex;
+  gap: 6px;
+}
+.oc-swatch {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--oc-swatch);
+  box-shadow: inset 0 0 0 1px oklch(0% 0 0 / 30%);
+  cursor: pointer;
+}
+/* "Agent's colours": half amber, half accent, for "whatever the agent picks". */
+.oc-swatch[data-auto="true"] {
+  background: linear-gradient(135deg, var(--oc-waiting) 50%, var(--oc-accent) 50%);
+}
+.oc-swatch[aria-pressed="true"] {
+  box-shadow:
+    0 0 0 2px var(--oc-glass-strong),
+    0 0 0 4px var(--oc-text);
+}
+.oc-textsizes button {
+  flex: 1;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: oklch(100% 0 0 / 8%);
+  color: var(--oc-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.oc-textsizes button[aria-pressed="true"] {
+  background: var(--oc-accent);
+  color: #fff;
 }
 
 /* The shared browser's tabs, and a toolbar with its address bar, above the screen. */
