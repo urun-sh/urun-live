@@ -144,7 +144,7 @@ pacman -S --noconfirm --needed make diffutils mingw-w64-x86_64-gcc mingw-w64-x86
 mkdir -p "$(cygpath -u "$UNPACKED")"
 tar -xf "$(cygpath -u "$TARBALL")" -C "$(cygpath -u "$UNPACKED")"
 cd "$(cygpath -u "$SRC")"
-./configure --prefix="$(cygpath -u "$PREFIX")" ${COMMON.join(" ")} --enable-mediafoundation --disable-pthreads --enable-w32threads --extra-ldflags=-static-libgcc
+./configure --prefix="$(cygpath -u "$PREFIX")" ${COMMON.join(" ")} --enable-mediafoundation --enable-d3d11va --disable-pthreads --enable-w32threads --extra-ldflags=-static-libgcc
 make -j"$JOBS"
 make install
 `;

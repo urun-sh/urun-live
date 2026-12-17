@@ -197,7 +197,8 @@ export interface OmpServer {
 }
 
 const DIALOGS: Record<string, true> = { select: true, confirm: true, input: true, editor: true, ask: true, form: true };
-const PAGE_TIMEOUT_MS = 10_000;
+// The first start of a bundled omp on a cold machine (Gatekeeper and virus scanning a 100 MB binary, an Intel Mac) took 12 s on CI, twice.
+const PAGE_TIMEOUT_MS = 30_000;
 /** The id of the `/urun-live page` prompt; omp's `prompt_result` for it says the command finished. */
 const PAGE_PROMPT = "page";
 
