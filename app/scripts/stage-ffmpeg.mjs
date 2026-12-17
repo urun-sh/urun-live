@@ -92,12 +92,11 @@ async function fetchVerified(url, expected) {
 	return file;
 }
 
-/** Unpacks a .tar.xz into `into`. Windows' own bsdtar: the `tar` on PATH there may be Git's. */
+/** Unpacks a .tar.xz into `into` (not on Windows: see build). */
 function extract(archive, into) {
 	fs.rmSync(into, { recursive: true, force: true });
 	fs.mkdirSync(into, { recursive: true });
-	const tar = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
-	execFileSync(tar, ["-xf", archive, "-C", into], { stdio: "inherit" });
+	execFileSync("tar", ["-xf", archive, "-C", into], { stdio: "inherit" });
 }
 
 /** Copies `from` to `to`, a symlink as the file it points to (the loader asks for a library by its soname), executable. */
@@ -142,6 +141,8 @@ async function buildLoader(work) {
 /** What MSYS2's shell is told, as the one script a Windows build runs. */
 const WINDOWS_BUILD = `set -euxo pipefail
 pacman -S --noconfirm --needed make diffutils mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm
+mkdir -p "$(cygpath -u "$UNPACKED")"
+tar -xf "$(cygpath -u "$TARBALL")" -C "$(cygpath -u "$UNPACKED")"
 cd "$(cygpath -u "$SRC")"
 ./configure --prefix="$(cygpath -u "$PREFIX")" ${COMMON.join(" ")} --enable-mediafoundation --disable-pthreads --enable-w32threads --extra-ldflags=-static-libgcc
 make -j"$JOBS"
@@ -154,14 +155,17 @@ async function build(platform, arch, work) {
 	const loader = platform === "linux" ? await buildLoader(work) : undefined;
 	if (fs.existsSync(path.join(prefix, "bin", ffmpegName(platform)))) return prefix;
 	const unpacked = path.join(work, "src");
-	extract(await fetchVerified(SOURCE.url, SOURCE.sha256), unpacked);
+	const tarball = await fetchVerified(SOURCE.url, SOURCE.sha256);
+	// Windows' own tar.exe waits forever for an xz program it does not have: MSYS2's tar unpacks it there.
+	if (platform !== "win32") extract(tarball, unpacked);
 	const source = path.join(unpacked, `ffmpeg-${FFMPEG_VERSION}`);
 	const jobs = String(os.availableParallelism());
 	if (platform === "win32") {
 		const msys = process.env.MSYS2_ROOT || "C:\\msys64";
 		execFileSync(path.join(msys, "usr", "bin", "bash.exe"), ["-lc", WINDOWS_BUILD], {
 			stdio: "inherit",
-			env: { ...process.env, MSYSTEM: "MINGW64", CHERE_INVOKING: "1", SRC: source, PREFIX: prefix, JOBS: jobs },
+			env: { ...process.env, MSYSTEM: "MINGW64", CHERE_INVOKING: "1", TARBALL: tarball, UNPACKED: unpacked, SRC: source, PREFIX: prefix, JOBS: jobs },
+			timeout: 40 * 60_000,
 		});
 	} else {
 		const env = { ...process.env };
