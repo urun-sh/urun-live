@@ -37,6 +37,10 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
+      # The fast-mode test shares the call's Chromium through ffmpeg (src/screen.ts screenShareProblem).
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Test
         run: bun run test
 
