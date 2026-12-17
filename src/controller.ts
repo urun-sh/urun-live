@@ -86,8 +86,8 @@ const SHARE_IDLE_MS = 60_000;
 const HAND_BACK_IDLE_MS = 3_000;
 /** The first ⚡ on waits this long for an s2s-fastmode seat; then ⚡ is unavailable and the call stays where it is. */
 const FAST_SEAT_MS = 10_000;
-/** ⚡ fast mode's Sense: one yes/no question about a still of the shown screen (`/v1/systemone`). */
-const SENSE_MODEL = "sense-latest";
+/** ⚡ fast mode's Sense: one yes/no question about a still of the shown screen (`/v1/systemone`). `URUN_LIVE_SENSE_MODEL` picks another Sense release. */
+const SENSE_MODEL = process.env.URUN_LIVE_SENSE_MODEL?.trim() || "sense-latest";
 /** Planner audio after this long a gap is a new turn the front door handed it: it opens with the wall clock. */
 const PLANNER_TURN_GAP_MS = 1_000;
 /** ⚡ A delegation this soon after a module fired is the request that module does. */
