@@ -13,8 +13,9 @@
 		"build": "node scripts/build.mjs",
 		"typecheck": "tsc --noEmit",
 		"test": "node --test \"test/*.test.ts\"",
-		"start": "npm run build && electron .",
+		"start": "npm run build && npm run stage:omp && electron .",
 		"stage:extension": "node scripts/stage-extension.mjs",
+		"stage:omp": "node scripts/stage-omp.mjs",
 		"package": "npm run build && npm run stage:extension && electron-builder --dir --publish never",
 		"dist": "npm run build && npm run stage:extension && electron-builder --publish never",
 		"smoke": "node scripts/smoke-test-packaged-app.mjs"
@@ -48,7 +49,7 @@
 			"identity": "-",
 			"hardenedRuntime": false,
 			"entitlements": "build/entitlements.mac.plist",
-			"entitlementsInherit": "build/entitlements.mac.plist",
+			"entitlementsInherit": "build/entitlements.mac.inherit.plist",
 			"category": "public.app-category.productivity",
 			"extendInfo": {
 				"NSMicrophoneUsageDescription": "uRun Live listens to you on a call with your agent.",

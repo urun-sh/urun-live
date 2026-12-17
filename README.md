@@ -39,7 +39,7 @@ cd urun-live/video && npm ci --omit=optional
 
 To try it without installing, run `omp -e ./urun-live/src/index.ts`.
 
-For a window of its own instead of a browser tab, build the desktop app in `app/` (macOS, Windows, Linux). It shows the same call page and starts omp for you, or attaches to an omp that already serves the page. See [docs/desktop-app.md](docs/desktop-app.md).
+For a window of its own instead of a browser tab, build the desktop app in `app/` (macOS, Windows, Linux). It shows the same call page and starts the omp bundled with it, so it needs no omp installed, or attaches to an omp that already serves the page. See [docs/desktop-app.md](docs/desktop-app.md).
 
 ## Configure
 

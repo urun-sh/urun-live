@@ -3,15 +3,15 @@
  *
  * The page comes from, in order: `URUN_LIVE_PAGE_URL`; an omp the caller started that already
  * serves it (its link in `urun-live-page.json` in the agent dir); or an omp this app starts in RPC
- * mode, in the folder the caller picks, with the app's own copy of the urun-live extension. The
- * window only ever shows that page's origin: other links open in the browser, and the page gets the
- * microphone and camera, nothing else.
+ * mode, in the folder the caller picks, with the app's own copy of the urun-live extension: the omp
+ * bundled with the app, or one the caller configured. The window only ever shows that page's
+ * origin: other links open in the browser, and the page gets the microphone and camera, nothing else.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { app, BrowserWindow, dialog, Menu, type MenuItemConstructorOptions, session, shell } from "electron";
 
-import { attachablePage, defaultAgentDir, findOmp, loginShellPath, type OmpServer, startOmp } from "./omp";
+import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, startOmp } from "./omp";
 
 const TITLE = "uRun Live";
 /** Permissions the call page may have: the mic and camera, and fullscreen for the shared screen. */
@@ -25,6 +25,8 @@ let pageOrigin: string | undefined;
 interface Settings {
 	/** The folder the coding agent works in. */
 	workspace?: string;
+	/** An omp of the caller's to start instead of the bundled one (`URUN_LIVE_OMP` wins over it). */
+	omp?: string;
 }
 
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
@@ -49,6 +51,12 @@ function extensionEntry(): string {
 	return app.isPackaged ? path.join(process.resourcesPath, "urun-live", "src", "index.ts") : path.join(app.getAppPath(), "..", "src", "index.ts");
 }
 
+/** The omp shipped in the app's resources (scripts/stage-omp.mjs), or staged in build/omp in development. */
+function bundledOmp(): string {
+	const name = process.platform === "win32" ? "omp.exe" : "omp";
+	return app.isPackaged ? path.join(process.resourcesPath, "omp", name) : path.join(app.getAppPath(), "build", "omp", name);
+}
+
 async function pickWorkspace(current?: string): Promise<string | undefined> {
 	const result = await dialog.showOpenDialog({
 		title: "Choose the folder your agent works in",
@@ -70,27 +78,30 @@ async function workspace(): Promise<string | undefined> {
 }
 
 /** The call page's link: given, attached to, or served by an omp this app starts. */
-async function pageUrl(): Promise<string> {
+async function pageUrl(log: (line: string) => void): Promise<string> {
 	const given = process.env.URUN_LIVE_PAGE_URL?.trim();
 	if (given) return given;
 	const attached = await attachablePage(path.join(defaultAgentDir(), "urun-live-page.json"));
-	if (attached) return attached;
-
-	const env: NodeJS.ProcessEnv = { ...process.env };
-	const shellPath = loginShellPath(env);
-	if (shellPath) env.PATH = shellPath;
-	const ompPath = findOmp(env);
-	if (!ompPath) {
-		throw new Error(
-			"omp is not installed (or not on your PATH). Install it from https://github.com/can1357/oh-my-pi, or set URUN_LIVE_OMP to its path, then reopen uRun Live.",
-		);
+	if (attached) {
+		log("attached to the call page of an omp already running");
+		return attached;
 	}
+
+	const settings = readSettings();
+	const chosen = chooseOmp(process.env.URUN_LIVE_OMP?.trim() || settings.omp?.trim() || undefined, bundledOmp());
+	log(`omp: ${chosen.path} (${chosen.bundled ? "bundled" : "configured"})`);
+	await showMessage("Starting uRun Live…", "Reading your shell's environment.");
+	const shellEnv = await loginShellEnv(process.env);
+	log(shellEnv ? "using the login shell's environment" : "no login shell environment (none on Windows, or no answer within 5 s); using the app's own");
+	const env: NodeJS.ProcessEnv = { ...process.env, ...shellEnv };
 	const cwd = await workspace();
 	if (!cwd) throw new Error("uRun Live needs a folder for your agent to work in. Reopen it and pick one.");
+	log(`agent folder: ${cwd}`);
+	await showMessage("Starting uRun Live…", "Starting omp.");
 	// agentHome is unset: omp uses the caller's own agent dir (~/.omp/agent), its models, keys and
 	// sessions. An agent home of the app's own (memory, skills, sessions) goes under
 	// app.getPath("userData") and is passed here.
-	omp = startOmp({ omp: ompPath, extension: extensionEntry(), cwd, env });
+	omp = startOmp({ omp: chosen.path, extension: extensionEntry(), cwd, env, log });
 	omp.child.once("exit", () => {
 		omp = undefined;
 		if (pageOrigin) void showMessage("omp stopped", "The omp behind this call stopped. Reopen uRun Live to start it again.");
@@ -183,13 +194,19 @@ async function main(): Promise<void> {
 	guardSession();
 	buildMenu();
 	window = createWindow();
-	await showMessage("Starting uRun Live…", "Connecting to omp.");
+	await showMessage("Starting uRun Live…", "Looking for omp.");
+	const logFile = path.join(app.getPath("logs"), "omp.log");
+	const log = openLog(logFile);
+	console.log(`uRun Live log: ${logFile}`);
+	log(`uRun Live ${app.getVersion()} on ${process.platform}-${process.arch}`);
 	try {
-		const url = await pageUrl();
+		const url = await pageUrl(log);
 		pageOrigin = new URL(url).origin;
 		await window?.loadURL(url);
 	} catch (error) {
-		await showMessage("uRun Live could not start", error instanceof Error ? error.message : String(error));
+		const message = error instanceof Error ? error.message : String(error);
+		log(`could not start: ${message}`);
+		await showMessage("uRun Live could not start", `${message}\n\nLog: ${logFile}`);
 	}
 }
 

@@ -6,11 +6,15 @@
 
 1. `URUN_LIVE_PAGE_URL`, if set.
 2. An omp you started that already serves the page. `/urun-live page` writes its link to `urun-live-page.json` in the agent dir (owner-only, removed when that omp exits).
-3. Otherwise the app starts its own omp: `omp --mode rpc --no-extensions -e <app>/urun-live/src/index.ts --cwd <folder>`, and sends it `/urun-live page`. The app sets `URUN_LIVE_PAGE_FILE`, so that omp writes the link there and opens no browser. The app answers omp's dialogs with "cancelled" and shows omp's warnings if no page comes.
+3. Otherwise the app starts an omp: `omp --mode rpc --no-extensions -e <app>/urun-live/src/index.ts --cwd <folder>`, and sends it `/urun-live page`. The app sets `URUN_LIVE_PAGE_FILE`, so that omp writes the link there and opens no browser. The app answers omp's dialogs with "cancelled". If omp exits, finishes `/urun-live page` without a page (no uRun API key, for one), or serves none within 10 s, the window shows why, with what omp said and the path of the app's log.
 
 The app ships its own copy of the extension (`src/`, `page/dist`, `video/` and their production dependencies). The page and the extension it talks to therefore always come from one commit. `--no-extensions` keeps an installed urun-live plugin from registering `/urun-live` twice.
 
-omp itself is not bundled. The app looks for it on the login shell's PATH, because an app opened from Finder only gets launchd's PATH. `URUN_LIVE_OMP` overrides the path. The folder the agent works in is picked on first launch (File > Change Agent Folder…, or `URUN_LIVE_WORKSPACE`). omp uses your own agent dir (`~/.omp/agent`), so its models, keys and sessions are yours, and so is the agent's home (`<agent dir>/urun-live/home`, see the README): the app's omp and yours share memory and skills, and the app's call resumes the Home Chat. `OmpOptions.agentHome` in `app/src/omp.ts` is where an agent dir of the app's own would be passed.
+The app bundles omp: a pinned release (`OMP_VERSION` in `app/scripts/stage-omp.mjs`, checked against the SHA-256 pinned there) in `Resources/omp/`, signed with the rest of the app. It needs no omp installed. It starts a system omp only when you configure one: `URUN_LIVE_OMP`, or `"omp": "<path>"` in `settings.json` in the app's user data folder (`~/Library/Application Support/uRun Live/` on macOS).
+
+An app opened from Finder only gets launchd's environment, so the app takes the environment of your login shell (`$SHELL -ilc`), killed after 5 s if it does not answer: a `URUN_API_KEY` or model key exported in `~/.zshrc` reaches its omp, and so does the PATH with sox and ffmpeg. The folder the agent works in is picked on first launch (File > Change Agent Folder…, or `URUN_LIVE_WORKSPACE`). omp uses your own agent dir (`~/.omp/agent`), so its models, keys and sessions are yours, and so is the agent's home (`<agent dir>/urun-live/home`, see the README): the app's omp and yours share memory and skills, and the app's call resumes the Home Chat. omp still needs a model it can use: a login in that agent dir, or a provider's key in the environment. `OmpOptions.agentHome` in `app/src/omp.ts` is where an agent dir of the app's own would be passed.
+
+The app logs how it started omp and what omp said to `omp.log` in its logs folder (`~/Library/Logs/uRun Live/` on macOS), rewritten at each launch. The page's code is not logged.
 
 The window shows only the page's origin. Other links open in your browser. The page gets the microphone, the camera, fullscreen and clipboard writes, and no other permission.
 
@@ -22,12 +26,14 @@ Builds and tests run in a uRun sandbox or in CI, not on shared machines.
 cd app
 npm ci
 npm run typecheck && npm test
-npm run package          # release/<platform>-unpacked
+npm run package          # release/<platform>-unpacked; downloads the pinned omp for the target into build/omp-cache
 npm run dist             # dmg + zip (macOS), AppImage + deb (Linux), nsis (Windows)
-node scripts/smoke-test-packaged-app.mjs <packaged binary> [--omp]
+node scripts/smoke-test-packaged-app.mjs <packaged binary> [--call]
 ```
 
-The smoke test launches the packaged app and asks its window over the DevTools protocol whether the call page is rendered. By default it serves `page/dist` itself. With `--omp`, the app starts omp as it would for a user.
+`npm start` runs the app from this checkout, with omp staged in `build/omp` by `npm run stage:omp`.
+
+The smoke test launches the packaged app as on a clean machine (a fresh home, no omp configured) and asks its window over the DevTools protocol whether the call page is rendered, and the app's log whether the bundled omp served it. Without `--call`, stand-in keys let omp start and serve the page; with `--call` and a real `URUN_API_KEY` it waits for the call to connect. On macOS it also re-signs a copy of the bundled omp ad hoc with the hardened runtime and `build/entitlements.mac.inherit.plist`, as a Developer ID build signs it, and proves that copy serves the page.
 
 ## CI
 
@@ -51,7 +57,7 @@ The workflow signs and notarizes once these repository secrets exist:
 | `APPLE_API_ISSUER` | The issuer ID from App Store Connect > Users and Access > Integrations |
 | `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` | Optional: a Windows code-signing certificate (.pfx) and its password |
 
-Signed builds turn on the hardened runtime with `app/build/entitlements.mac.plist` (JIT, microphone, camera).
+Signed builds turn on the hardened runtime with `app/build/entitlements.mac.plist` (JIT, microphone, camera) for the app, and `app/build/entitlements.mac.inherit.plist` for every other executable in it: Electron's helpers and the bundled omp. omp is a Bun executable that JITs and loads the native addon it extracts to `~/.omp/natives`, so that file adds `disable-executable-page-protection` and `disable-library-validation`. electron-builder signs `Resources/omp/omp` with the rest of the bundle, and notarization covers it.
 
 ## Updates
 
