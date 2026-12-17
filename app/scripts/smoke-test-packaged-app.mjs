@@ -13,7 +13,11 @@
 // entitlements a Developer ID build gives it (build/entitlements.mac.inherit.plist), and proves
 // that omp serves the page too.
 //
-// Usage: node scripts/smoke-test-packaged-app.mjs <app-binary> [--call] [--timeout-ms N]
+// First launch: with no flag it first launches the app again on a clean home with no key (--first-run),
+// and requires the window to ask for the uRun API key, not for a folder, and to take a pasted key
+// through the form. uRun is made unreachable, so the page must answer that it could not check the key.
+//
+// Usage: node scripts/smoke-test-packaged-app.mjs <app-binary> [--call | --first-run] [--timeout-ms N]
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -28,6 +32,11 @@ if (!binary) {
 	process.exit(2);
 }
 const withCall = args.includes("--call");
+const firstRun = args.includes("--first-run");
+if (!withCall && !firstRun) {
+	const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), binary, "--first-run", ...(args.includes("--timeout-ms") ? ["--timeout-ms", args[args.indexOf("--timeout-ms") + 1]] : [])], { stdio: "inherit" });
+	if (result.status !== 0) process.exit(result.status ?? 1);
+}
 const timeoutMs = Number(args[args.indexOf("--timeout-ms") + 1]) || 120_000;
 const appDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -47,6 +56,13 @@ const env = {
 	ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY || "smoke",
 };
 for (const name of ["URUN_LIVE_PAGE_URL", "URUN_LIVE_OMP", "URUN_LIVE_EXTENSION", "PI_CODING_AGENT_DIR"]) delete env[name];
+if (firstRun) {
+	// Nothing configured: no key, no folder, and a uRun nobody can reach, so the key form is the only way on.
+	for (const name of ["URUN_LIVE_WORKSPACE", "URUN_API_KEY", "ANTHROPIC_API_KEY", "URUN_LIVE_KEY_FILE"]) delete env[name];
+	env.URUN_BASE_URL = "http://127.0.0.1:9";
+	// A login shell on a developer's machine may export a key; the first run must not see one.
+	env.SHELL = "/bin/sh";
+}
 const ompOnPath = (env.PATH ?? "")
 	.split(path.delimiter)
 	.flatMap(dir => ["omp", "omp.exe", "omp.cmd"].map(name => path.join(dir, name)))
@@ -84,6 +100,7 @@ async function evaluate(target, expression) {
 
 let verdict;
 let shown;
+let pasted = false;
 const deadline = Date.now() + timeoutMs;
 while (Date.now() < deadline && !exited && !verdict) {
 	await sleep(500);
@@ -96,6 +113,15 @@ while (Date.now() < deadline && !exited && !verdict) {
 	const pageTarget = targets.find(target => target.type === "page");
 	// The app's own message (starting, or why it could not), for the failure report.
 	if (pageTarget?.url.startsWith("data:")) shown = await evaluate(pageTarget, "document.body?.innerText").catch(() => shown);
+	if (firstRun) {
+		if (!pageTarget || !shown) continue;
+		if (/Could not reach uRun to check the key/.test(shown)) verdict = { text: shown };
+		else if (!pasted && /Connect uRun Live to your uRun account/.test(shown) && (await evaluate(pageTarget, "!!document.querySelector('form input[type=password][name=key]') && [...document.links].some(a => a.href.includes('console.urun.sh'))"))) {
+			pasted = true;
+			await evaluate(pageTarget, "document.querySelector('input[name=key]').value = 'urun_sk_smoke'; document.querySelector('form').requestSubmit(); true");
+		}
+		continue;
+	}
 	// The page drops its code from the address bar once it has read it.
 	const page = targets.find(target => target.type === "page" && /^http:\/\/127\.0\.0\.1:\d+\/call$/.test(target.url));
 	if (!page) continue;
@@ -125,7 +151,18 @@ const finish = code => {
 	setTimeout(() => process.exit(code), 10_000).unref();
 };
 
-if (!verdict || ompLine?.[2] !== "bundled") {
+if (firstRun) {
+	if (!verdict) {
+		console.error(output.slice(-4000));
+		console.error(`first run: the window shows: ${shown ?? "nothing"}${pasted ? " (after the key was pasted)" : ""}`);
+		if (log) console.error(`app log (${logFile}):\n${log.slice(-4000)}`);
+		console.error(exited ? `app exited early: ${JSON.stringify(exited)}` : `first run: no key page, or the pasted key was not taken, within ${timeoutMs} ms`);
+		finish(1);
+	} else {
+		console.log(`smoke ok: first run on a clean home asked for the API key (no folder, nothing about omp), took the pasted key, and said: ${verdict.text.replace(/\s+/g, " ").trim()}`);
+		finish(0);
+	}
+} else if (!verdict || ompLine?.[2] !== "bundled") {
 	console.error(output.slice(-4000));
 	if (shown) console.error(`the window shows: ${shown}`);
 	if (log) console.error(`app log (${logFile}):\n${log.slice(-4000)}`);

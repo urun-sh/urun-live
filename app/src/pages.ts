@@ -1,0 +1,49 @@
+/**
+ * The app's own pages, shown in the window while the call page is not: starting up, a failure, and
+ * the one question a fresh install has to ask (the uRun API key). Plain strings, no Electron, so
+ * they run under `node --test`. The buttons are links to `urun-live://` addresses the window
+ * intercepts (src/main.ts); nothing here talks to the network.
+ */
+
+/** Where a caller creates an API key (the CLI's `urun login` opens the same page). */
+export const API_KEYS_URL = "https://console.urun.sh/settings/api-keys";
+export const RETRY_URL = "urun-live://retry";
+/** The key form's address: the key arrives as its `key` query, and is never navigated to. */
+export const KEY_URL = "urun-live://key";
+
+export const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+const SHELL = (body: string): string => `<!doctype html><meta charset="utf-8"><title>uRun Live</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0d12;color:#e8eaf0;font:15px/1.5 system-ui,sans-serif}
+main{width:min(560px,100vw - 48px);padding:24px}h1{font-size:20px;font-weight:600;margin:0 0 12px}p{margin:0 0 16px;color:#c3c7d4}
+a{color:#8ab4ff}.button,button{display:inline-block;padding:8px 16px;border:0;border-radius:8px;background:#3b6cf6;color:#fff;font:inherit;cursor:pointer;text-decoration:none}
+input{box-sizing:border-box;width:100%;margin:4px 0 16px;padding:8px 10px;border:1px solid #394055;border-radius:8px;background:#141824;color:inherit;font:inherit}
+.error{color:#ff9b9b}details{margin-top:24px;color:#8b90a0}pre{white-space:pre-wrap;word-break:break-word;font:12px/1.5 ui-monospace,monospace}
+</style><body><main>${body}</main></body>`;
+
+/** Starting up: a heading and one line. */
+export function messagePage(heading: string, body: string): string {
+	return SHELL(`<h1>${escapeHtml(heading)}</h1><p>${escapeHtml(body)}</p>`);
+}
+
+/** A failure in plain words with a Retry; the technical account and the log's path are behind Details. */
+export function errorPage(heading: string, summary: string, details: string): string {
+	return SHELL(
+		`<h1>${escapeHtml(heading)}</h1><p>${escapeHtml(summary)}</p><a class="button" href="${RETRY_URL}">Retry</a>` +
+			`<details><summary>Details</summary><pre>${escapeHtml(details)}</pre></details>`,
+	);
+}
+
+/** The first-run page: a masked field for the API key, and where to get one. `problem` is why the last try failed. */
+export function keyPage(problem?: string): string {
+	return SHELL(
+		`<h1>Connect uRun Live to your uRun account</h1>` +
+			`<p>uRun Live needs your uRun API key. <a href="${API_KEYS_URL}">Get your API key</a> in the uRun console, then paste it here. It is kept in your Mac's Keychain.</p>` +
+			(problem ? `<p class="error" role="alert">${escapeHtml(problem)}</p>` : "") +
+			`<form action="${KEY_URL}" method="get" autocomplete="off"><label>API key<input type="password" name="key" autofocus required spellcheck="false" autocomplete="off"></label>` +
+			`<button type="submit">Continue</button></form>`,
+	);
+}
+
+export const pageUrl = (html: string): string => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
