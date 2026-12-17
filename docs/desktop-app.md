@@ -37,7 +37,7 @@ The smoke test launches the packaged app as on a clean machine (a fresh home, no
 
 ## CI
 
-`.github/workflows/desktop-app.yml` builds macOS arm64 and x64, Linux x64 and Windows x64 on pull requests that touch `app/` or the workflow, on `app-v*` tags and on demand. `docs/patches/desktop-app.yml` is where the bot proposes changes to it, since it cannot push workflows. Each job type-checks, tests, packages, smoke-tests the packaged app, checks the macOS signature, and uploads the installers with their update metadata (`latest-<os>-<arch>.yml`) and `SHA256SUMS`.
+`.github/workflows/desktop-app.yml` builds macOS arm64 and x64, Linux x64 and Windows x64 on pull requests that touch `app/` or the workflow, on `app-v*` tags and on demand. `docs/patches/desktop-app.yml` is where the bot proposes changes to it, since it cannot push workflows. Each job type-checks, tests, packages, smoke-tests the packaged app, checks the macOS signature, and uploads the installers with their update metadata (`latest-<os>-<arch>.yml`) and `SHA256SUMS`. Pushing an `app-v<version>` tag also stamps that version on the app and, once all four jobs pass, publishes a GitHub release titled `uRun Live <version>` with the macOS arm64 and x64 `.dmg` and their `SHA256SUMS` attached (the other platforms' installers stay workflow artifacts, kept 14 days). Re-running the tag's workflow replaces the release's files.
 
 `docs/patches/test.yml` is the workflow for `.github/workflows/test.yml`. It runs on every pull request and every push to main, with no path filter, so its jobs can be required checks. `Test extension` runs `bun run typecheck` and `bun run test` at the root. `Test page` and `Test app` run `npm run typecheck` and `npm test` in `page/` and `app/`.
 
