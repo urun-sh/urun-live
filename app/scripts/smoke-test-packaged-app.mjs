@@ -81,7 +81,7 @@ if (!firstRun) {
 		console.error(`the app has no ffmpeg of its own (looked in ${path.dirname(binary)}/resources/ffmpeg and ../Resources/ffmpeg)`);
 		process.exit(1);
 	}
-	const encode = spawnSync(ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15", "-t", "1", "-c:v", "libx264", "-profile:v", "baseline", "-tune", "zerolatency", "-f", "null", "-"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" }, timeout: 60_000 });
+	const encode = spawnSync(ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15", "-t", "1", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-profile:v", "baseline", "-tune", "zerolatency", "-f", "null", "-"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" }, timeout: 60_000 });
 	if (encode.status !== 0) {
 		console.error(`the app's ffmpeg (${ffmpeg}) could not encode H.264 with libx264: ${encode.error ?? encode.stderr}`);
 		process.exit(1);

@@ -6,9 +6,11 @@
 
 1. `URUN_LIVE_PAGE_URL`, if set.
 2. An omp you started that already serves the page. `/urun-live page` writes its link to `urun-live-page.json` in the agent dir (owner-only, removed when that omp exits).
-3. Otherwise the app starts an omp: `omp --mode rpc --no-extensions -e <app>/urun-live/src/index.ts --cwd <folder>`, and sends it `/urun-live page`. The app sets `URUN_LIVE_PAGE_FILE`, so that omp writes the link there and opens no browser. The app answers omp's dialogs with "cancelled". If omp exits, finishes `/urun-live page` without a page, or serves none within 10 s, the window says in plain words that uRun Live could not start, with a Retry button. What omp said and the path of the app's log are behind its Details. Nothing the window says to a caller mentions omp.
+3. Otherwise the app starts an omp: `omp --mode rpc --no-extensions -e <app>/urun-live/src/index.ts -e <app>/urun-models/index.ts --model urun/<model> --cwd <folder>`, and sends it `/urun-live page`. The app sets `URUN_LIVE_PAGE_FILE`, so that omp writes the link there and opens no browser. The app answers omp's dialogs with "cancelled". If omp exits, finishes `/urun-live page` without a page, or serves none within 10 s, the window says in plain words that uRun Live could not start, with a Retry button. What omp said and the path of the app's log are behind its Details. Nothing the window says to a caller mentions omp.
 
 A first launch asks for nothing but the uRun API key. With no `URUN_API_KEY` (the app's or the login shell's) and no key file, the window shows a page with a masked field and a link to the console's API keys (`https://console.urun.sh/settings/api-keys`, the page `urun login` opens). The pasted key is checked with one `GET /v1/models`, kept encrypted with the operating system's store (the macOS Keychain, through Electron's `safeStorage`; where there is none the key is not saved and is asked for again next time), and passed to omp as `URUN_API_KEY`. It is never written to a file in plain text nor to the log.
+
+The agent's model needs no second login: the uRun key is the login. The app's own omp extension (`app/urun-models/index.ts`, shipped as `Resources/urun-models/`) registers uRun's inference endpoint (`https://inference.urun.sh/v1`, OpenAI-compatible chat completions; `URUN_BASE_URL` overrides) as the provider `urun`, with the key read from `URUN_API_KEY`. Its models are the text models of the key's own `GET /v1/models` with a context window of at least 32768 (speech and perception models are left out), those serving now first, and reasoning is passed as uRun accepts it (`low`, `medium`, `xhigh`). At each start the app asks that listing once (4 s) and starts omp with `--model urun/<first model>`; `URUN_LIVE_MODEL` names another (`urun/<id>`). If uRun does not answer, the app starts omp without `--model` and omp picks for itself. The app never reads or edits `~/.omp/agent/models.yml`.
 
 The app ships its own copy of the extension (`src/`, `page/dist`, `video/` and their production dependencies). The page and the extension it talks to therefore always come from one commit. `--no-extensions` keeps an installed urun-live plugin from registering `/urun-live` twice.
 
@@ -16,9 +18,11 @@ The app bundles omp: a pinned release (`OMP_VERSION` in `app/scripts/stage-omp.m
 
 An app opened from Finder only gets launchd's environment, so the app takes the environment of your login shell (`$SHELL -ilc`), killed after 5 s if it does not answer: a `URUN_API_KEY` or model key exported in `~/.zshrc` reaches its omp, and so does the PATH with sox and ffmpeg. The folder the agent works in is the app's own `workspace` folder in its user data (`~/Library/Application Support/uRun Live/workspace` on macOS), created on first launch; File > Choose Agent Folder… (or `URUN_LIVE_WORKSPACE`) picks another, and File > Use the Default Agent Folder goes back. omp uses your own agent dir (`~/.omp/agent`), so its models, keys and sessions are yours, and so is the agent's home (`<agent dir>/urun-live/home`, see the README): the app's omp and yours share memory and skills, and the app's call resumes the Home Chat. omp still needs a model it can use: a login in that agent dir, or a provider's key in the environment. `OmpOptions.agentHome` in `app/src/omp.ts` is where an agent dir of the app's own would be passed.
 
+The app also bundles ffmpeg (`FFMPEG_RELEASE` in `app/scripts/stage-ffmpeg.mjs`: the static builds of [eugeneware/ffmpeg-static](https://github.com/eugeneware/ffmpeg-static), with libx264, each checked against the SHA-256 pinned there) in `Resources/ffmpeg/`, with the build's LICENSE and README. The extension runs `ffmpeg` from PATH for screen share, the camera's stills and clips and the recorder, so the app puts that folder first on its omp's PATH (`app/src/ffmpeg.ts`): nothing needs to be installed. These are GPL builds (libx264); the README beside each binary says where its source is. sox is not bundled.
+
 The app logs how it started omp and what omp said to `omp.log` in its logs folder (`~/Library/Logs/uRun Live/` on macOS), rewritten at each launch. The page's code is not logged.
 
-The window shows only the page's origin. Other links open in your browser. The page gets the microphone, the camera, fullscreen and clipboard writes, and no other permission.
+The window shows only the page's origin. Other links open in your browser. The page gets the microphone, the camera, fullscreen and clipboard writes, and no other permission. On macOS, before the system asks for the microphone or the camera, a plain dialog says what it is for and that the Mac will ask next (Continue / Not now); if the caller has refused before, it says so and opens the Privacy pane in System Settings. The words are in `app/src/consent.ts`. Screen Recording has the same step in the handler for `getDisplayMedia`; the page does not call it today, since the screen the agent sees is the agent's own, so the app asks the Mac for Screen Recording only if that changes. Windows and Linux show nothing of their own.
 
 ## Build
 
@@ -28,14 +32,14 @@ Builds and tests run in a uRun sandbox or in CI, not on shared machines.
 cd app
 npm ci
 npm run typecheck && npm test
-npm run package          # release/<platform>-unpacked; downloads the pinned omp for the target into build/omp-cache
+npm run package          # release/<platform>-unpacked; downloads the pinned omp and ffmpeg for the target into build/omp-cache and build/ffmpeg-cache
 npm run dist             # dmg + zip (macOS), AppImage + deb (Linux), nsis (Windows)
 node scripts/smoke-test-packaged-app.mjs <packaged binary> [--call]
 ```
 
-`npm start` runs the app from this checkout, with omp staged in `build/omp` by `npm run stage:omp`.
+`npm start` runs the app from this checkout, with omp staged in `build/omp` by `npm run stage:omp` and ffmpeg in `build/ffmpeg` by `npm run stage:ffmpeg`.
 
-The smoke test launches the packaged app as on a clean machine (a fresh home, no omp configured) and asks its window over the DevTools protocol whether the call page is rendered, and the app's log whether the bundled omp served it. Without `--call`, stand-in keys let omp start and serve the page; with `--call` and a real `URUN_API_KEY` it waits for the call to connect. On macOS it also re-signs a copy of the bundled omp ad hoc with the hardened runtime and `build/entitlements.mac.inherit.plist`, as a Developer ID build signs it, and proves that copy serves the page.
+The smoke test launches the packaged app as on a clean machine (a fresh home, no omp configured) and asks its window over the DevTools protocol whether the call page is rendered, and the app's log whether the bundled omp served it. It also runs the ffmpeg in the app's resources, with only the system's PATH, and has it encode H.264 with libx264. Without `--call`, stand-in keys let omp start and serve the page; with `--call` and a real `URUN_API_KEY` it waits for the call to connect. On macOS it also re-signs a copy of the bundled omp ad hoc with the hardened runtime and `build/entitlements.mac.inherit.plist`, as a Developer ID build signs it, and proves that copy serves the page.
 
 ## CI
 
