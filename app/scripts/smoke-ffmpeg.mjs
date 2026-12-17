@@ -101,7 +101,17 @@ export async function checkBundledFfmpeg(binary) {
 		if (share.status !== 0) throw new Error(`the screen share's ffmpeg command failed with ${encoder}: ${text(share)}`);
 		const stream = describeStream(share.stdout);
 		if (stream.accessUnits < 50 || stream.delimiters !== stream.accessUnits || stream.keyframes < 2 || stream.keyframesWithParameterSets !== stream.keyframes) {
-			throw new Error(`${encoder}'s stream is not what the call's splitter reads: ${JSON.stringify(stream)}`);
+			// What the stream looks like, and what other bitstream filter chains would make of the same encoder: NAL types in order ("s" is a 3-byte start code).
+			const shape = bytes => nalUnits(bytes).slice(0, 24).map(unit => `${unit.type}${unit.fourByte ? "" : "s"}`).join(" ");
+			const variants = [];
+			for (const filter of [undefined, "dump_extra=freq=keyframe", "h264_metadata=aud=insert", "h264_metadata=aud=remove,h264_metadata=aud=insert", "dump_extra=freq=keyframe,h264_metadata=aud=remove,h264_metadata=aud=insert"]) {
+				const args = screenEncoderArgs({ width: 640, height: 360, fps: 15, kbps: 1000, maxKbps: 1500, gop: 30, encoder });
+				const at = args.indexOf("-bsf:v");
+				const changed = filter ? [...args.slice(0, at + 1), filter, ...args.slice(at + 2)] : [...args.slice(0, at), ...args.slice(at + 2)];
+				const out = run(changed, frames.stdout);
+				variants.push(`  [${filter ?? "no bsf"}] exit ${out.status}: ${JSON.stringify(describeStream(out.stdout))} ${shape(out.stdout)}`);
+			}
+			throw new Error(`${encoder}'s stream is not what the call's splitter reads: ${JSON.stringify(stream)}\n  [as used] ${shape(share.stdout)}\n${variants.join("\n")}`);
 		}
 
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "urun-live-smoke-clip-"));
