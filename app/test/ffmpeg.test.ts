@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 
-import { ffmpegName, h264EncoderFor, withBundledFfmpeg } from "../src/ffmpeg.ts";
+import { ffmpegName, withBundledFfmpeg } from "../src/ffmpeg.ts";
 
 const rootWith = (platform: NodeJS.Platform, present: boolean) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "urun-live-ffmpeg-"));
@@ -20,17 +20,9 @@ test("the bundled ffmpeg's bin goes first on PATH, so the extension finds it bef
 	assert.equal(env.HOME, "/h");
 });
 
-test("the extension is told the H.264 encoder an LGPL build has: VideoToolbox on a Mac, OpenH264 elsewhere", () => {
-	assert.equal(h264EncoderFor("darwin"), "h264_videotoolbox");
-	assert.equal(h264EncoderFor("win32"), "libopenh264");
-	assert.equal(h264EncoderFor("linux"), "libopenh264");
-	assert.equal(withBundledFfmpeg({}, rootWith("darwin", true), "darwin").URUN_LIVE_H264_ENCODER, "h264_videotoolbox");
-	assert.equal(withBundledFfmpeg({}, rootWith("linux", true), "linux").URUN_LIVE_H264_ENCODER, "libopenh264");
-});
-
-test("an encoder the caller named is kept", () => {
-	const env = withBundledFfmpeg({ URUN_LIVE_H264_ENCODER: "libx264" }, rootWith("linux", true), "linux");
-	assert.equal(env.URUN_LIVE_H264_ENCODER, "libx264");
+test("the encoder is the extension's to pick from what the bundled ffmpeg has, so the environment gets only the PATH", () => {
+	const env = withBundledFfmpeg({ PATH: "/usr/bin" }, rootWith("linux", true), "linux");
+	assert.deepEqual(Object.keys(env), ["PATH"]);
 });
 
 test("Windows spells the variable Path, and the program ffmpeg.exe", () => {

@@ -5,19 +5,37 @@ import { clipCodecArgs, h264Encoder, screenEncoderArgs, streamCodecArgs } from "
 import { encoderArgs, SCREEN_FPS } from "../src/screen";
 
 describe("h264Encoder", () => {
-	it("is libx264 unless the environment names another, and refuses a name it does not know", () => {
-		expect(h264Encoder({})).toBe("libx264");
-		expect(h264Encoder({ URUN_LIVE_H264_ENCODER: " h264_videotoolbox " })).toBe("h264_videotoolbox");
-		expect(h264Encoder({ URUN_LIVE_H264_ENCODER: "libopenh264" })).toBe("libopenh264");
-		expect(() => h264Encoder({ URUN_LIVE_H264_ENCODER: "h265" })).toThrow(/URUN_LIVE_H264_ENCODER/);
+	const has = (...names: string[]) => () => new Set(names);
+
+	it("takes the one the environment names, and refuses a name it does not know", () => {
+		expect(h264Encoder({ URUN_LIVE_H264_ENCODER: " h264_videotoolbox " }, "linux", has("libx264"))).toBe("h264_videotoolbox");
+		expect(h264Encoder({ URUN_LIVE_H264_ENCODER: "libopenh264" }, "darwin", has())).toBe("libopenh264");
+		expect(() => h264Encoder({ URUN_LIVE_H264_ENCODER: "h265" }, "linux", has())).toThrow(/URUN_LIVE_H264_ENCODER/);
+	});
+
+	it("is libx264 when the ffmpeg has it, on any system", () => {
+		for (const platform of ["darwin", "win32", "linux"] as const) {
+			expect(h264Encoder({}, platform, has("libx264", "h264_videotoolbox", "h264_mf", "libopenh264"))).toBe("libx264");
+		}
+	});
+
+	it("is the operating system's encoder when the ffmpeg has no libx264, as the app's does", () => {
+		expect(h264Encoder({}, "darwin", has("h264_videotoolbox", "libopenh264", "h264_mf"))).toBe("h264_videotoolbox");
+		expect(h264Encoder({}, "win32", has("h264_mf", "libopenh264"))).toBe("h264_mf");
+		expect(h264Encoder({}, "linux", has("libopenh264", "h264_videotoolbox"))).toBe("libopenh264");
+		// An ffmpeg that lacks the system's own still gets one it has; with none, libx264, which ffmpeg then names as missing.
+		expect(h264Encoder({}, "linux", has("h264_mf"))).toBe("h264_mf");
+		expect(h264Encoder({}, "linux", has())).toBe("libx264");
 	});
 });
 
 describe("the screen share's ffmpeg command", () => {
 	const rates = { kbps: 4000, maxKbps: 6000, gop: 30 };
 
-	it("is the libx264 command it always was by default", () => {
+	it("is the libx264 command it always was when that is the encoder", () => {
+		process.env.URUN_LIVE_H264_ENCODER = "libx264";
 		const args = encoderArgs();
+		delete process.env.URUN_LIVE_H264_ENCODER;
 		expect(args.slice(args.indexOf("-c:v", args.indexOf("-vf")))).toEqual([
 			"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "baseline", "-level", "4.1",
 			"-threads", "2", "-b:v", "4000k", "-maxrate", "6000k", "-bufsize", "6000k",
@@ -27,7 +45,7 @@ describe("the screen share's ffmpeg command", () => {
 	});
 
 	it("gives the other encoders what x264 writes itself: parameter sets at every keyframe, a delimiter before every access unit", () => {
-		for (const encoder of ["h264_videotoolbox", "libopenh264"] as const) {
+		for (const encoder of ["h264_videotoolbox", "h264_mf", "libopenh264"] as const) {
 			const args = streamCodecArgs(encoder, rates);
 			expect(args).toContain(encoder);
 			expect(args).not.toContain("libx264");
@@ -52,7 +70,7 @@ describe("the screen share's ffmpeg command", () => {
 describe("Create mode's clips", () => {
 	it("keep libx264's quality setting, and ask the others for a bitrate", () => {
 		expect(clipCodecArgs("libx264", "30")).toEqual(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "30", "-pix_fmt", "yuv420p"]);
-		for (const encoder of ["h264_videotoolbox", "libopenh264"] as const) {
+		for (const encoder of ["h264_videotoolbox", "h264_mf", "libopenh264"] as const) {
 			const args = clipCodecArgs(encoder, "30");
 			expect(args.slice(0, 2)).toEqual(["-c:v", encoder]);
 			expect(args).toContain("8M");

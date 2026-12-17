@@ -1,3 +1,5 @@
 src/home/ adapts code from Orca (https://github.com/urun-sh/orca, commit da73acc), MIT License, Copyright (c) 2026 Lovecast Inc.
 
 The desktop app (app/) bundles FFmpeg (https://ffmpeg.org) under the GNU Lesser General Public License, an LGPL build with no GPL or non-free part and dynamically linked. The app's Help menu opens its notice, which has the license, where its source is, and the offer of it; app/scripts/stage-ffmpeg.mjs pins the exact build.
+
+On Linux the desktop app can download Cisco's OpenH264 binary (https://www.openh264.org) at the user's request, and uses it through a loader of its own (app/scripts/openh264-loader.c). OpenH264 Video Codec provided by Cisco Systems, Inc. Cisco's licence for its binary, with the AVC/H.264 Patent Portfolio License Notice, is app/scripts/OPENH264-BINARY-LICENSE.txt and the Linux app's ffmpeg notice.

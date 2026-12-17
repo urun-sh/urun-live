@@ -15,7 +15,8 @@ import { app, BrowserWindow, desktopCapturer, dialog, Menu, type MenuItemConstru
 
 import { baseUrlFor, checkApiKey, chooseModel, cleanApiKey, findApiKey } from "./credentials.ts";
 import { type Device, decide, explanation } from "./consent.ts";
-import { withBundledFfmpeg } from "./ffmpeg.ts";
+import { ffmpegName, withBundledFfmpeg } from "./ffmpeg.ts";
+import { install as installOpenH264, linkPath, OPENH264_CREDIT, setEnabled as setOpenH264Enabled } from "./openh264.ts";
 import { loadKey, storeKey } from "./keychain";
 import { errorPage, KEY_URL, keyPage, messagePage, pageUrl as dataUrl, RETRY_URL } from "./pages.ts";
 import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, StartError, startOmp } from "./omp";
@@ -41,6 +42,8 @@ interface Settings {
 	workspace?: string;
 	/** An omp of the caller's to start instead of the bundled one (`URUN_LIVE_OMP` wins over it). */
 	omp?: string;
+	/** Linux: whether the user has OpenH264, Cisco's H.264 binary, downloaded and on. Unset until they have been asked. */
+	openh264?: boolean;
 }
 
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
@@ -73,6 +76,55 @@ function modelsEntry(): string {
 /** Where the ffmpeg shipped in the app's resources (scripts/stage-ffmpeg.mjs) is, or staged in build/ffmpeg in development. */
 function bundledFfmpegDir(): string {
 	return app.isPackaged ? path.join(process.resourcesPath, "ffmpeg") : path.join(app.getAppPath(), "build", "ffmpeg");
+}
+
+/** Where Cisco's OpenH264 binary is downloaded to (Linux), and the link the app's ffmpeg opens it by. */
+const openh264Dir = () => path.join(app.getPath("userData"), "openh264");
+
+/** Turns Cisco's OpenH264 on (downloading and verifying it) or off, and remembers the choice. Throws if it cannot download. */
+async function setOpenH264(on: boolean): Promise<void> {
+	if (on) await installOpenH264(openh264Dir(), process.arch);
+	setOpenH264Enabled(openh264Dir(), process.arch, on);
+	writeSettings({ ...readSettings(), openh264: on });
+}
+
+/**
+ * Linux: the app's ffmpeg has no H.264 encoder of its own (LGPL, no libx264); it encodes with Cisco's
+ * OpenH264, which Cisco's patent licence allows only when the app downloads it to the user's device and
+ * the user controls it (src/openh264.ts). The first start asks; Help has the switch. `URUN_LIVE_OPENH264`
+ * = on or off answers for a script, without asking or remembering.
+ */
+async function prepareOpenH264(env: NodeJS.ProcessEnv): Promise<void> {
+	if (process.platform !== "linux" || !fs.existsSync(path.join(bundledFfmpegDir(), "bin", ffmpegName(process.platform)))) return;
+	env.URUN_OPENH264_LIBRARY = linkPath(openh264Dir());
+	const scripted = { on: true, off: false }[env.URUN_LIVE_OPENH264?.trim().toLowerCase() as "on" | "off"];
+	let wanted = scripted ?? readSettings().openh264;
+	try {
+		if (wanted === undefined) {
+			const { response } = await dialog.showMessageBox({
+				type: "question",
+				title: "Video codec",
+				message: "uRun Live needs a video codec to show your agent's screen.",
+				detail: `${OPENH264_CREDIT}\n\nIt is a separate download from Cisco, about 0.6 MB. You can turn it off and on again in the Help menu.`,
+				buttons: ["Download", "Not now"],
+				defaultId: 0,
+				cancelId: 1,
+			});
+			wanted = response === 0;
+		}
+		if (scripted === undefined) {
+			// The user's own choice, asked now or earlier: remembered, and the file checked against the pinned one each start.
+			await setOpenH264(wanted);
+		} else {
+			if (scripted) await installOpenH264(openh264Dir(), process.arch);
+			setOpenH264Enabled(openh264Dir(), process.arch, scripted);
+		}
+		log(`OpenH264: ${wanted ? "on" : "off"}`);
+	} catch (cause) {
+		// Offline, or Cisco's file is not the pinned one: the call goes on without video from the agent's screen.
+		setOpenH264Enabled(openh264Dir(), process.arch, false);
+		log(`OpenH264: could not be downloaded (${cause instanceof Error ? cause.message : String(cause)}); it is off`);
+	}
 }
 
 /** The omp shipped in the app's resources (scripts/stage-omp.mjs), or staged in build/omp in development. */
@@ -172,8 +224,9 @@ async function pageUrl(log: (line: string) => void): Promise<string> {
 	// agentHome is unset: omp uses the caller's own agent dir (~/.omp/agent), its models, keys and
 	// sessions. An agent home of the app's own (memory, skills, sessions) goes under
 	// app.getPath("userData") and is passed here.
+	await prepareOpenH264(env);
 	const ompEnv = withBundledFfmpeg(env, bundledFfmpegDir());
-	log(ompEnv === env ? "ffmpeg: none bundled; the system's, if any" : `ffmpeg: ${bundledFfmpegDir()} (bundled), H.264 by ${ompEnv.URUN_LIVE_H264_ENCODER}`);
+	log(ompEnv === env ? "ffmpeg: none bundled; the system's, if any" : `ffmpeg: ${bundledFfmpegDir()} (bundled)`);
 	const started = startOmp({
 		omp: chosen.path,
 		ompArgs: model ? ["--model", model] : [],
@@ -325,6 +378,20 @@ function buildMenu(): void {
 			app.quit();
 		},
 	};
+	// Where the user controls Cisco's binary, with the line Cisco's licence asks to be shown there.
+	const openh264Switch: MenuItemConstructorOptions = {
+		label: OPENH264_CREDIT,
+		type: "checkbox",
+		checked: readSettings().openh264 === true,
+		click: async item => {
+			try {
+				await setOpenH264(item.checked);
+			} catch (cause) {
+				dialog.showErrorBox("OpenH264 could not be downloaded", cause instanceof Error ? cause.message : String(cause));
+			}
+			buildMenu();
+		},
+	};
 	const template: MenuItemConstructorOptions[] = [
 		...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
 		{ label: "File", submenu: [changeFolder, useDefaultFolder, { type: "separator" }, process.platform === "darwin" ? { role: "close" } : { role: "quit" }] },
@@ -335,10 +402,11 @@ function buildMenu(): void {
 			role: "help",
 			submenu: [
 				{
-					// FFmpeg is LGPL: its notice, source and the offer of it travel with the app.
-					label: "FFmpeg Notice and Source…",
+					// FFmpeg is LGPL: its notice, source and the offer of it travel with the app (and Cisco's licence text on Linux).
+					label: process.platform === "linux" ? "FFmpeg and OpenH264 Notices…" : "FFmpeg Notice and Source…",
 					click: () => void shell.openPath(path.join(bundledFfmpegDir(), "NOTICE.txt")),
 				},
+				...(process.platform === "linux" ? [openh264Switch] : []),
 			],
 		},
 	];

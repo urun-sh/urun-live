@@ -1,24 +1,30 @@
 #!/usr/bin/env node
-// The ffmpeg the app ships, so screen share and the camera work on a Mac with nothing installed.
-// It is an LGPL build: no libx264 or any other GPL or non-free part, because the app is MIT and
-// ships to the public. It is dynamically linked, so a recipient can replace the libraries with a
-// build of their own. H.264 is encoded by VideoToolbox on macOS (the system's encoder) and by
-// OpenH264 on Linux and Windows (src/h264-encoder.ts picks them through URUN_LIVE_H264_ENCODER).
+// The ffmpeg the app ships, so screen share and the camera work on a machine with nothing installed.
+// It is an LGPL build: no libx264 or any other GPL or non-free part, because the app is MIT and ships
+// to the public, and no H.264 encoder compiled in from a third party's source: the encoder is the
+// operating system's.
 //
-//   Linux, Windows  a pinned BtbN/FFmpeg-Builds "lgpl-shared" archive (their month-end releases are
-//                   kept), checked against the SHA-256 pinned here.
-//   macOS           FFmpeg's own release tarball (pinned SHA-256), configured and built here for
-//                   the target arch with `--enable-shared` and no GPL parts: nobody publishes an
-//                   LGPL macOS build.
+//   macOS    h264_videotoolbox, Apple's.
+//   Windows  h264_mf, Media Foundation's: the encoder Windows itself has.
+//   Linux    libopenh264, which is OpenH264 as Cisco publishes it as a binary: Cisco covers that
+//            binary's H.264 patent licence only when the app downloads it to the user's device (app/src/openh264.ts
+//            does, and checks its SHA-256), so it is not in the app. What is in the app is scripts/openh264-loader.c,
+//            built under the name and soname of OpenH264's library (libopenh264.so.8), which ffmpeg links to
+//            and which opens Cisco's binary from URUN_OPENH264_LIBRARY when an encoder is made.
+//
+// All three are FFmpeg's own release tarball (pinned SHA-256), configured and built here for the target
+// with `--enable-shared` and no GPL part: nobody publishes an LGPL build without a compiled-in OpenH264
+// for these systems. Linux needs gcc, make and pkg-config, macOS the Xcode tools, Windows MSYS2 (which GitHub's
+// Windows runners have; its gcc, make and nasm are installed with pacman if need be).
 //
 // Layout under `dir`, which src/main.ts puts `bin/` of first on the agent's PATH:
 //   bin/ffmpeg[.exe]   (+ the DLLs on Windows)
-//   lib/               the shared libraries (Linux, macOS)
+//   lib/               the shared libraries (Linux, macOS), and on Linux the loader
 //   LICENSE.txt        the LGPL
-//   NOTICE.txt         what this is, where its source is, and the offer of it
+//   NOTICE.txt         what this is, where its source is, the offer of it, and on Linux Cisco's licence text
 //
 // `node scripts/stage-ffmpeg.mjs` stages this machine's build in build/ffmpeg, for `npm start`.
-// Downloads and the macOS build are cached under build/ffmpeg-cache.
+// Downloads and builds are cached under build/ffmpeg-cache.
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -30,28 +36,35 @@ import { fileURLToPath } from "node:url";
 
 export const FFMPEG_VERSION = "8.1.3";
 
-/** FFmpeg's release tarball: the macOS build's source, and the source offered for every platform's. */
+/** FFmpeg's release tarball: what every platform's build is made from, and the source offered. */
 const SOURCE = {
 	url: `https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz`,
 	sha256: "7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3",
 };
 
-/** github.com/BtbN/FFmpeg-Builds, the release `tag` (a month-end one, which they keep) built from FFmpeg `commit`. */
-const BTBN = {
-	tag: "autobuild-2026-11-30-12-45",
-	commit: "945159fc5b",
-	builds: {
-		"linux-x64": { asset: "ffmpeg-n8.1.3-1018-g945159fc5b-linux64-lgpl-shared-8.1.tar.xz", sha256: "179ac9ed630bb93420b17fd21a4c790cf32e10e6a171ea40decff096d103f727" },
-		"linux-arm64": { asset: "ffmpeg-n8.1.3-1018-g945159fc5b-linuxarm64-lgpl-shared-8.1.tar.xz", sha256: "beee96a1bfa055d68367d582e1d260b81c74ae3b9cdc2685d97f47df89e50cc9" },
-		"win32-x64": { asset: "ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-shared-8.1.zip", sha256: "ee25bbe9f737686b2184ff119cada3f3db3371e73d9a5839c63feaee84537d4e" },
+/**
+ * OpenH264's API headers (BSD-2-Clause), for building the loader and ffmpeg's libopenh264 encoder against it: the
+ * types and the three entry points, nothing of the codec. The version is that of the binary src/openh264.ts downloads.
+ */
+const OPENH264_HEADERS = {
+	version: "2.6.0",
+	base: "https://raw.githubusercontent.com/cisco/openh264/v2.6.0/codec/api/wels/",
+	files: {
+		"codec_api.h": "21f29b20c24f7c7946f2e243d0bc2532fb3542f6c28af338209477e70d9036c9",
+		"codec_app_def.h": "a40581a24263866dca19911928f7bc4eb354ff78d9dd56dbf0f55fc4fd923726",
+		"codec_def.h": "f974d269b5935e8dc7265b8bfc02f60e5185b4d6165d30541d2758a4506f1979",
+		"codec_ver.h": "9a241e20b7c9221a5786cccd9eae3afed91afba3525b5b9b16c2101976516f94",
 	},
 };
+
+/** What Cisco's licence has the app show where the user controls its binary (app/src/openh264.ts). */
+const OPENH264_CREDIT = "OpenH264 Video Codec provided by Cisco Systems, Inc.";
 
 const app = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cache = path.join(app, "build", "ffmpeg-cache");
 
-/** The H.264 encoder of this platform's build (URUN_LIVE_H264_ENCODER; app/src/ffmpeg.ts has the same table). */
-export const encoderFor = platform => (platform === "darwin" ? "h264_videotoolbox" : "libopenh264");
+/** The H.264 encoder of this platform's build (src/h264-encoder.ts picks it from what ffmpeg lists). */
+export const encoderFor = platform => ({ darwin: "h264_videotoolbox", win32: "h264_mf", linux: "libopenh264" })[platform];
 
 const ffmpegName = platform => (platform === "win32" ? "ffmpeg.exe" : "ffmpeg");
 
@@ -79,7 +92,7 @@ async function fetchVerified(url, expected) {
 	return file;
 }
 
-/** Unpacks a .tar.xz or .zip into `into`. Windows' own bsdtar: the `tar` on PATH there may be Git's, which cannot read zip. */
+/** Unpacks a .tar.xz into `into`. Windows' own bsdtar: the `tar` on PATH there may be Git's. */
 function extract(archive, into) {
 	fs.rmSync(into, { recursive: true, force: true });
 	fs.mkdirSync(into, { recursive: true });
@@ -100,105 +113,173 @@ function stageSharedLibraries(libDir, to) {
 	for (const name of fs.readdirSync(libDir)) if (SHARED_LIBRARY.test(name)) copyFile(path.join(libDir, name), path.join(to, name));
 }
 
-function stageFromBtbN(target, platform, dir) {
-	const build = BTBN.builds[target];
-	return async () => {
-		const url = `https://github.com/BtbN/FFmpeg-Builds/releases/download/${BTBN.tag}/${build.asset}`;
-		const archive = await fetchVerified(url, build.sha256);
-		const unpacked = path.join(cache, `unpacked-${target}`);
-		extract(archive, unpacked);
-		const [root] = fs.readdirSync(unpacked);
-		const from = path.join(unpacked, root);
-		fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
-		copyFile(path.join(from, "bin", ffmpegName(platform)), path.join(dir, "bin", ffmpegName(platform)));
-		if (platform === "win32") {
-			for (const name of fs.readdirSync(path.join(from, "bin"))) if (name.endsWith(".dll")) copyFile(path.join(from, "bin", name), path.join(dir, "bin", name));
-		} else {
-			stageSharedLibraries(path.join(from, "lib"), path.join(dir, "lib"));
-		}
-		copyFile(path.join(from, "LICENSE.txt"), path.join(dir, "LICENSE.txt"));
-		fs.rmSync(unpacked, { recursive: true, force: true });
-		return { how: `BtbN/FFmpeg-Builds release ${BTBN.tag}, ${build.asset} (FFmpeg git ${BTBN.commit})`, license: "the GNU Lesser General Public License, version 3" };
-	};
+const has = (command, args) => spawnSync(command, args, { stdio: "ignore" }).status === 0;
+const hasNasm = () => has("nasm", ["-v"]);
+const FFMPEG_LIBRARIES = ["avcodec", "avdevice", "avfilter", "avformat", "avutil", "swresample", "swscale"];
+
+/** The options every build has: LGPL, shared, and only what the app needs, nothing a package on the machine could add. */
+const COMMON = ["--enable-shared", "--disable-static", "--disable-gpl", "--disable-nonfree", "--disable-doc", "--disable-debug", "--disable-ffplay", "--disable-ffprobe", "--disable-autodetect"];
+
+/**
+ * Linux: the loader built under OpenH264's name and soname, with the pkg-config file ffmpeg's configure
+ * finds it by. Returns the directory of that file, and notes the loader's file in `<work>/loader-library` to stage in lib/.
+ */
+async function buildLoader(work) {
+	const headers = path.join(work, "openh264-include", "wels");
+	fs.mkdirSync(headers, { recursive: true });
+	for (const [name, hash] of Object.entries(OPENH264_HEADERS.files)) fs.copyFileSync(await fetchVerified(OPENH264_HEADERS.base + name, hash), path.join(headers, name));
+	const loaderDir = path.join(work, "openh264-loader");
+	fs.mkdirSync(loaderDir, { recursive: true });
+	const soname = "libopenh264.so.8";
+	execFileSync(process.env.CC || "cc", ["-shared", "-fPIC", "-O2", "-Wall", "-I", path.join(work, "openh264-include"), `-Wl,-soname,${soname}`, "-o", path.join(loaderDir, soname), path.join(app, "scripts", "openh264-loader.c"), "-ldl", "-lpthread"], { stdio: "inherit" });
+	fs.rmSync(path.join(loaderDir, "libopenh264.so"), { force: true });
+	fs.symlinkSync(soname, path.join(loaderDir, "libopenh264.so"));
+	fs.writeFileSync(path.join(loaderDir, "openh264.pc"), `Name: openh264\nDescription: OpenH264's entry points, opened from Cisco's binary at run time\nVersion: ${OPENH264_HEADERS.version}\nLibs: -L${loaderDir} -lopenh264\nCflags: -I${path.join(work, "openh264-include")}\n`);
+	fs.writeFileSync(path.join(work, "loader-library"), path.join(loaderDir, soname));
+	return { pkgConfigPath: loaderDir };
 }
 
-const hasNasm = () => spawnSync("nasm", ["-v"], { stdio: "ignore" }).status === 0;
+/** What MSYS2's shell is told, as the one script a Windows build runs. */
+const WINDOWS_BUILD = `set -euxo pipefail
+pacman -S --noconfirm --needed make diffutils mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm
+cd "$(cygpath -u "$SRC")"
+./configure --prefix="$(cygpath -u "$PREFIX")" ${COMMON.join(" ")} --enable-mediafoundation --disable-pthreads --enable-w32threads --extra-ldflags=-static-libgcc
+make -j"$JOBS"
+make install
+`;
 
-/** FFmpeg's tarball configured for the LGPL, shared, and built for `arch` (the machine's own: no cross build). */
-async function buildOnMac(arch, dir) {
-	if (arch !== process.arch) throw new Error(`the macOS ffmpeg is built on a Mac of its own arch: this is ${process.arch}, the target ${arch}`);
-	const tarball = await fetchVerified(SOURCE.url, SOURCE.sha256);
-	const work = path.join(cache, `build-${FFMPEG_VERSION}-${arch}`);
+/** FFmpeg's tarball configured for the LGPL, shared, built for `platform`/`arch` (the machine's own: no cross build), and installed under `<work>/prefix`. */
+async function build(platform, arch, work) {
 	const prefix = path.join(work, "prefix");
-	if (!fs.existsSync(path.join(prefix, "bin", "ffmpeg"))) {
-		extract(tarball, work);
-		const source = path.join(work, `ffmpeg-${FFMPEG_VERSION}`);
-		const configure = [
-			"--prefix=" + prefix,
-			"--enable-shared", "--disable-static",
-			// The libraries find each other next to the program, wherever the app is.
-			"--install-name-dir=@loader_path/../lib",
-			"--extra-cflags=-mmacosx-version-min=11.0", "--extra-ldflags=-mmacosx-version-min=11.0",
-			"--disable-gpl", "--disable-nonfree", "--disable-doc", "--disable-debug", "--disable-ffplay", "--disable-ffprobe",
-			// Only what the app needs, and nothing a Homebrew on the machine could add.
-			"--disable-autodetect", "--enable-videotoolbox", "--enable-audiotoolbox", "--enable-avfoundation", "--enable-zlib",
-			...(arch === "x64" && !hasNasm() ? ["--disable-x86asm"] : []),
-		];
-		execFileSync("./configure", configure, { cwd: source, stdio: "inherit" });
-		execFileSync("make", ["-j", String(os.availableParallelism())], { cwd: source, stdio: "inherit" });
-		execFileSync("make", ["install"], { cwd: source, stdio: "inherit" });
-		fs.copyFileSync(path.join(source, "COPYING.LGPLv2.1"), path.join(prefix, "LICENSE.txt"));
+	const loader = platform === "linux" ? await buildLoader(work) : undefined;
+	if (fs.existsSync(path.join(prefix, "bin", ffmpegName(platform)))) return prefix;
+	const unpacked = path.join(work, "src");
+	extract(await fetchVerified(SOURCE.url, SOURCE.sha256), unpacked);
+	const source = path.join(unpacked, `ffmpeg-${FFMPEG_VERSION}`);
+	const jobs = String(os.availableParallelism());
+	if (platform === "win32") {
+		const msys = process.env.MSYS2_ROOT || "C:\\msys64";
+		execFileSync(path.join(msys, "usr", "bin", "bash.exe"), ["-lc", WINDOWS_BUILD], {
+			stdio: "inherit",
+			env: { ...process.env, MSYSTEM: "MINGW64", CHERE_INVOKING: "1", SRC: source, PREFIX: prefix, JOBS: jobs },
+		});
+	} else {
+		const env = { ...process.env };
+		const asm = arch === "x64" && !hasNasm() ? ["--disable-x86asm"] : [];
+		let configure;
+		const makeVars = [];
+		if (platform === "darwin") {
+			configure = [
+				...COMMON,
+				// The libraries find each other next to the program, wherever the app is.
+				"--install-name-dir=@loader_path/../lib",
+				"--extra-cflags=-mmacosx-version-min=11.0", "--extra-ldflags=-mmacosx-version-min=11.0",
+				"--enable-videotoolbox", "--enable-audiotoolbox", "--enable-avfoundation", "--enable-zlib", ...asm,
+			];
+		} else if (platform === "linux") {
+			if (!has("pkg-config", ["--version"])) throw new Error("pkg-config is needed to build ffmpeg on Linux (apt install pkg-config)");
+			env.PKG_CONFIG_PATH = [loader.pkgConfigPath, process.env.PKG_CONFIG_PATH].filter(Boolean).join(":");
+			configure = [
+				...COMMON,
+				// The encoder is Cisco's, opened by the loader. ffmpeg's own decoder reads H.264; OpenH264's decoder is left out (the loader has no decoder).
+				"--enable-libopenh264", "--disable-decoder=libopenh264",
+				...(has("pkg-config", ["--exists", "zlib"]) ? ["--enable-zlib"] : []),
+				// x11grab, for a desktop the agent has: only if the machine that builds has libxcb's headers.
+				...(["xcb", "xcb-shm", "xcb-xfixes", "xcb-shape"].every(name => has("pkg-config", ["--exists", name])) ? ["--enable-libxcb"] : []),
+				...asm,
+			];
+		} else {
+			throw new Error(`no ffmpeg build for ${platform}`);
+		}
+		execFileSync("./configure", [`--prefix=${prefix}`, ...configure], { cwd: source, stdio: "inherit", env });
+		if (platform === "linux") {
+			// The program and the libraries find the libraries next to them (bin/../lib, and their own directory), wherever the app is. The flag
+			// goes to the linker as $ORIGIN, so it is quoted for the shell make runs it in, and Makefile's own -L flags are repeated since a
+			// variable given to make replaces the Makefile's.
+			const configured = fs.readFileSync(path.join(source, "ffbuild", "config.mak"), "utf8").match(/^LDFLAGS=(.*)$/m)?.[1] ?? "";
+			const own = FFMPEG_LIBRARIES.map(name => `-Llib${name}`).join(" ");
+			makeVars.push(`LDFLAGS=${own} ${configured} -Wl,-rpath,'$$ORIGIN/../lib' -Wl,-rpath,'$$ORIGIN'`);
+		}
+		execFileSync("make", ["-j", jobs, ...makeVars], { cwd: source, stdio: "inherit", env });
+		execFileSync("make", ["install", ...makeVars], { cwd: source, stdio: "inherit", env });
 	}
-	fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
-	copyFile(path.join(prefix, "bin", "ffmpeg"), path.join(dir, "bin", "ffmpeg"));
-	stageSharedLibraries(path.join(prefix, "lib"), path.join(dir, "lib"));
-	copyFile(path.join(prefix, "LICENSE.txt"), path.join(dir, "LICENSE.txt"));
-	return { how: `FFmpeg ${FFMPEG_VERSION}, built from its release tarball for macOS ${arch}`, license: "the GNU Lesser General Public License, version 2.1 or later" };
+	fs.copyFileSync(path.join(source, "COPYING.LGPLv2.1"), path.join(prefix, "LICENSE.txt"));
+	fs.rmSync(unpacked, { recursive: true, force: true });
+	return prefix;
 }
 
-function notice(platform, arch, { how, license }) {
+const LICENSE = "the GNU Lesser General Public License, version 2.1 or later";
+
+const H264_NOTES = {
+	darwin: "h264_videotoolbox (Apple VideoToolbox, the encoder macOS has)",
+	win32: "h264_mf (Media Foundation, the H.264 encoder Windows has)",
+	linux: `libopenh264: ffmpeg's encoder for OpenH264. The OpenH264 binary is not in this app. uRun Live downloads it from Cisco (https://ciscobinary.openh264.org) when you agree to,
+              checks it against a SHA-256 built into the app, and ffmpeg opens it through lib/libopenh264.so.8, a loader of uRun's (scripts/openh264-loader.c in the source below)
+              that has the name of OpenH264's library and none of its code. Help > "OpenH264 Video Codec provided by Cisco Systems, Inc." turns it on and off.`,
+};
+
+function notice(platform, arch) {
 	const encoder = encoderFor(platform);
+	const linux = platform === "linux";
 	return `FFmpeg in uRun Live
 ===================
 
-uRun Live includes FFmpeg (https://ffmpeg.org), Copyright (c) the FFmpeg developers, under ${license}. The text is in LICENSE.txt.
-This build has no GPL or non-free part: it has no libx264 and was not configured with --enable-gpl or --enable-nonfree.
+uRun Live includes FFmpeg (https://ffmpeg.org), Copyright (c) the FFmpeg developers, under ${LICENSE}. The text is in LICENSE.txt.
+This build has no GPL or non-free part: it has no libx264 and was not configured with --enable-gpl or --enable-nonfree.${linux ? "" : "\nIt has no OpenH264 either: its H.264 encoder is the operating system's."}
 
-What it is:   ${how}
-Target:       ${platform} ${arch}
-H.264:        ${encoder}${encoder === "libopenh264" ? " (OpenH264, BSD-2-Clause licensed, compiled into FFmpeg's libavcodec by the build's maintainer)" : " (Apple VideoToolbox, the system's encoder)"}
+What it is:   FFmpeg ${FFMPEG_VERSION}, built from its release tarball for ${platform} ${arch} (the options are in scripts/stage-ffmpeg.mjs; \`ffmpeg -version\` prints them)
+H.264:        ${H264_NOTES[platform]}
 
 It is linked dynamically. The program is bin/ffmpeg${platform === "win32" ? ".exe" : ""} and it loads the FFmpeg libraries ${platform === "win32" ? "(the DLLs) beside it in bin/" : "in lib/"}. You may replace them with libraries built from the same or a modified FFmpeg source and run uRun Live with them.
 
 Source code
 -----------
 FFmpeg ${FFMPEG_VERSION}:  ${SOURCE.url}  (SHA-256 ${SOURCE.sha256})
-${platform === "darwin" ? "" : `This build:  https://github.com/BtbN/FFmpeg-Builds/tree/${BTBN.tag}  (its scripts and patches), FFmpeg git commit ${BTBN.commit} at https://git.ffmpeg.org/ffmpeg.git\n`}${platform === "darwin" ? "Configure options: see scripts/stage-ffmpeg.mjs in https://github.com/urun-sh/urun-live (app/scripts).\n" : ""}
+How it is configured and built: app/scripts/stage-ffmpeg.mjs in https://github.com/urun-sh/urun-live${linux ? "\nThe loader: app/scripts/openh264-loader.c in the same repository (MIT-licensed; it includes OpenH264's BSD-2-Clause API headers)." : ""}
+
 Written offer: for three years from the date you received this app, uRun will send the complete corresponding source of the FFmpeg in it, and of any other LGPL component, to anyone who asks in an issue at https://github.com/urun-sh/urun-live/issues, for no more than the cost of sending it.
-`;
+${linux ? `
+OpenH264
+========
+
+${OPENH264_CREDIT}
+
+The text below is Cisco's licence for its binary of OpenH264 (https://www.openh264.org/BINARY_LICENSE.txt), reproduced as it asks.
+
+${fs.readFileSync(path.join(app, "scripts", "OPENH264-BINARY-LICENSE.txt"), "utf8")}` : ""}`;
 }
 
 /** Stages the LGPL ffmpeg for `platform`/`arch` (Node's names) into `dir`, replacing what is there. */
 export async function stageFfmpeg(platform, arch, dir) {
-	const target = `${platform}-${arch}`;
-	if (platform !== "darwin" && !BTBN.builds[target]) throw new Error(`no pinned LGPL ffmpeg build for ${target}`);
-	if (platform === "darwin" && !["arm64", "x64"].includes(arch)) throw new Error(`no ffmpeg build for ${target}`);
+	if (!encoderFor(platform) || !["arm64", "x64"].includes(arch)) throw new Error(`no ffmpeg build for ${platform}-${arch}`);
+	if (platform !== process.platform || arch !== process.arch) throw new Error(`the ffmpeg is built on a machine of its own kind: this is ${process.platform}-${process.arch}, the target ${platform}-${arch}`);
+	const work = path.join(cache, `build-${FFMPEG_VERSION}-${platform}-${arch}`);
+	fs.mkdirSync(work, { recursive: true });
+	const prefix = await build(platform, arch, work);
 	fs.rmSync(dir, { recursive: true, force: true });
-	fs.mkdirSync(dir, { recursive: true });
-	const details = platform === "darwin" ? await buildOnMac(arch, dir) : await stageFromBtbN(target, platform, dir)();
-	fs.writeFileSync(path.join(dir, "NOTICE.txt"), notice(platform, arch, details));
-	if (platform === process.platform && arch === process.arch) verify(platform, dir);
+	fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
+	copyFile(path.join(prefix, "bin", ffmpegName(platform)), path.join(dir, "bin", ffmpegName(platform)));
+	if (platform === "win32") {
+		for (const name of fs.readdirSync(path.join(prefix, "bin"))) if (name.endsWith(".dll")) copyFile(path.join(prefix, "bin", name), path.join(dir, "bin", name));
+	} else {
+		stageSharedLibraries(path.join(prefix, "lib"), path.join(dir, "lib"));
+		if (platform === "linux") copyFile(fs.readFileSync(path.join(work, "loader-library"), "utf8"), path.join(dir, "lib", "libopenh264.so.8"));
+	}
+	copyFile(path.join(prefix, "LICENSE.txt"), path.join(dir, "LICENSE.txt"));
+	fs.writeFileSync(path.join(dir, "NOTICE.txt"), notice(platform, arch));
+	verify(platform, dir);
 }
 
-/** What the staged program says about itself: not GPL, and it has the H.264 encoder and the MJPEG decoder the call needs. */
+/** What the staged program says about itself: not GPL, the operating system's H.264 encoder and no other, and the MJPEG decoder the call needs. */
 function verify(platform, dir) {
 	const ffmpeg = path.join(dir, "bin", ffmpegName(platform));
 	const run = args => execFileSync(ffmpeg, ["-hide_banner", ...args], { encoding: "utf8" });
-	const version = execFileSync(ffmpeg, ["-version"], { encoding: "utf8" });
+	const version = run(["-version"]);
 	if (/--enable-(gpl|nonfree|libx264|libx265|libxvid)\b/.test(version)) throw new Error(`the staged ffmpeg is not LGPL: ${version.match(/configuration:.*/)?.[0]}`);
 	const encoders = run(["-encoders"]);
 	if (!encoders.includes(encoderFor(platform))) throw new Error(`the staged ffmpeg has no ${encoderFor(platform)} encoder`);
 	if (/\blibx264\b/.test(encoders)) throw new Error("the staged ffmpeg has libx264");
+	if (platform !== "linux" && /\blibopenh264\b/.test(encoders)) throw new Error("the staged ffmpeg has OpenH264 compiled in");
 	if (!/\bmjpeg\b/.test(run(["-decoders"]))) throw new Error("the staged ffmpeg cannot decode MJPEG");
 }
 

@@ -63,6 +63,8 @@ const env = {
 	...(withCall ? {} : { URUN_BASE_URL: "http://127.0.0.1:9" }),
 	ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY || "smoke",
 };
+// Linux asks the user before it downloads Cisco's OpenH264; a script answers for them, and the app downloads, verifies and links it.
+env.URUN_LIVE_OPENH264 = "on";
 for (const name of ["URUN_LIVE_PAGE_URL", "URUN_LIVE_OMP", "URUN_LIVE_EXTENSION", "PI_CODING_AGENT_DIR"]) delete env[name];
 if (firstRun) {
 	// Nothing configured: no key, no folder, and a uRun nobody can reach, so the key form is the only way on.
@@ -79,7 +81,7 @@ console.log(`omp on PATH: ${ompOnPath ?? "none"}; home: ${home} (fresh)`);
 
 if (!firstRun) {
 	try {
-		console.log(checkBundledFfmpeg(binary));
+		console.log(await checkBundledFfmpeg(binary));
 	} catch (cause) {
 		console.error(cause instanceof Error ? cause.message : String(cause));
 		process.exit(1);
@@ -189,11 +191,16 @@ if (!verdict || ompLine?.[2] !== "bundled") {
 	finish(0);
 } else {
 	console.log(`app log (${logFile}):\n${log.trimEnd()}`);
-	console.log(
-		`smoke ok: the window shows ${verdict.url} ("${verdict.title}"), rendered, served by the bundled omp ${ompLine[1]}${withCall ? `; call ${verdict.phase}: ${verdict.status}` : ""}`,
-	);
-	if (process.platform === "darwin") await hardenedOmp(ompLine[1]);
-	finish(process.exitCode ?? 0);
+	if (process.platform === "linux" && !/OpenH264: on/.test(log)) {
+		console.error("the app did not download and turn on Cisco's OpenH264 (no 'OpenH264: on' in its log)");
+		finish(1);
+	} else {
+		console.log(
+			`smoke ok: the window shows ${verdict.url} ("${verdict.title}"), rendered, served by the bundled omp ${ompLine[1]}${withCall ? `; call ${verdict.phase}: ${verdict.status}` : ""}`,
+		);
+		if (process.platform === "darwin") await hardenedOmp(ompLine[1]);
+		finish(process.exitCode ?? 0);
+	}
 }
 
 /** The bundled omp, re-signed ad hoc with the hardened runtime and the bundle's entitlements, serves the page. */
