@@ -1,0 +1,85 @@
+/**
+ * Which ffmpeg H.264 encoder the call's video uses, and the options each one takes. No imports, so the
+ * desktop app's smoke test runs the same command line the call does.
+ *
+ * Default `libx264`: what a system ffmpeg usually has. The desktop app ships an LGPL ffmpeg, which has no
+ * libx264 (GPL), and sets `URUN_LIVE_H264_ENCODER`: `h264_videotoolbox` on macOS, `libopenh264` elsewhere.
+ * The screen share needs access-unit delimiters and the SPS/PPS before every keyframe in the stream (the
+ * splitter in screen.ts cuts at the delimiters, and a late joiner starts at a keyframe); only x264 writes
+ * those itself, so for the others bitstream filters add them.
+ */
+
+export const H264_ENCODERS = ["libx264", "h264_videotoolbox", "libopenh264"] as const;
+export type H264Encoder = (typeof H264_ENCODERS)[number];
+
+/** The encoder `URUN_LIVE_H264_ENCODER` names, `libx264` when unset. */
+export function h264Encoder(env: Record<string, string | undefined> = process.env): H264Encoder {
+	const named = env.URUN_LIVE_H264_ENCODER?.trim();
+	if (!named) return "libx264";
+	const known = H264_ENCODERS.find(encoder => encoder === named);
+	if (!known) throw new Error(`URUN_LIVE_H264_ENCODER must be one of ${H264_ENCODERS.join(", ")}; got ${JSON.stringify(named)}`);
+	return known;
+}
+
+/** Parameter sets repeated at every keyframe, then a delimiter opening every access unit. */
+const ANNEX_B_STREAM = ["-bsf:v", "dump_extra=freq=keyframe,h264_metadata=aud=insert"];
+
+export interface StreamRates {
+	kbps: number;
+	maxKbps: number;
+	/** Frames between keyframes. */
+	gop: number;
+}
+
+/** Output options for a live Annex B stream, low latency, no B-frames. */
+export function streamCodecArgs(encoder: H264Encoder, { kbps, maxKbps, gop }: StreamRates): string[] {
+	const rates = ["-b:v", `${kbps}k`, "-maxrate", `${maxKbps}k`, "-g", String(gop), "-bf", "0"];
+	switch (encoder) {
+		case "libx264":
+			return [
+				"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "baseline", "-level", "4.1",
+				"-threads", "2", "-b:v", `${kbps}k`, "-maxrate", `${maxKbps}k`, "-bufsize", `${maxKbps}k`,
+				"-g", String(gop), "-bf", "0", "-x264-params", "aud=1:repeat-headers=1",
+			];
+		case "h264_videotoolbox":
+			// allow_sw: a Mac or a VM without the hardware encoder still encodes.
+			return ["-c:v", "h264_videotoolbox", "-realtime", "1", "-allow_sw", "1", "-profile:v", "baseline", "-level", "4.1", ...rates, ...ANNEX_B_STREAM];
+		case "libopenh264":
+			return ["-c:v", "libopenh264", "-profile:v", "constrained_baseline", ...rates, ...ANNEX_B_STREAM];
+	}
+}
+
+/** Output options for a finished clip (Create mode), good quality, with a keyframe every `gop` frames. */
+export function clipCodecArgs(encoder: H264Encoder, gop: string): string[] {
+	switch (encoder) {
+		case "libx264":
+			return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", gop, "-pix_fmt", "yuv420p"];
+		case "h264_videotoolbox":
+			return ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "8M", "-g", gop, "-pix_fmt", "yuv420p"];
+		case "libopenh264":
+			return ["-c:v", "libopenh264", "-b:v", "8M", "-g", gop, "-pix_fmt", "yuv420p"];
+	}
+}
+
+export interface ScreenEncode extends StreamRates {
+	width: number;
+	height: number;
+	fps: number;
+	/** An X display to grab; else MJPEG frames arrive on stdin. */
+	display?: string;
+	encoder?: H264Encoder;
+}
+
+/** ffmpeg arguments: MJPEG frames in at `fps` (or X display `display` grabbed), H.264 access units out on stdout. */
+export function screenEncoderArgs({ width, height, fps, display, encoder = h264Encoder(), ...rates }: ScreenEncode): string[] {
+	// No probing: the input is known, and probing would hold the first frames for seconds.
+	const source = display
+		? ["-f", "x11grab", "-draw_mouse", "1", "-framerate", String(fps), "-video_size", `${width}x${height}`, "-i", display]
+		: ["-f", "image2pipe", "-c:v", "mjpeg", "-framerate", String(fps), "-i", "-"];
+	return [
+		"-loglevel", "error", "-probesize", "32", "-analyzeduration", "0", "-fflags", "nobuffer", ...source,
+		"-vf", `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,format=yuv420p`,
+		...streamCodecArgs(encoder, rates),
+		"-flush_packets", "1", "-f", "h264", "pipe:1",
+	];
+}

@@ -1,1 +1,3 @@
 src/home/ adapts code from Orca (https://github.com/urun-sh/orca, commit da73acc), MIT License, Copyright (c) 2026 Lovecast Inc.
+
+The desktop app (app/) bundles FFmpeg (https://ffmpeg.org) under the GNU Lesser General Public License, an LGPL build with no GPL or non-free part and dynamically linked. The app's Help menu opens its notice, which has the license, where its source is, and the offer of it; app/scripts/stage-ffmpeg.mjs pins the exact build.

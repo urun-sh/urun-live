@@ -9,8 +9,9 @@
 // without --call the test never starts a call or a turn, so stand-ins do. With --call it needs a
 // real URUN_API_KEY and waits for the page's call to connect.
 //
-// The packaged app carries its own ffmpeg (no system one is needed): the test runs the one in its
-// resources and has it encode H.264 with libx264, as the screen share does.
+// The packaged app carries its own LGPL ffmpeg (no system one is needed, and no GPL part): the test
+// runs the one in its resources through the commands of the screen share and of Create mode, with
+// the H.264 encoder the app names for this OS (smoke-ffmpeg.mjs).
 //
 // On macOS it also starts a copy of the bundled omp signed with the hardened runtime and the
 // entitlements a Developer ID build gives it (build/entitlements.mac.inherit.plist), and proves
@@ -27,6 +28,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { checkBundledFfmpeg } from "./smoke-ffmpeg.mjs";
 
 const args = process.argv.slice(2);
 const binary = args.find(arg => !arg.startsWith("--"));
@@ -75,18 +78,12 @@ const ompOnPath = (env.PATH ?? "")
 console.log(`omp on PATH: ${ompOnPath ?? "none"}; home: ${home} (fresh)`);
 
 if (!firstRun) {
-	const resources = [path.join(path.dirname(binary), "resources"), path.join(path.dirname(binary), "..", "Resources")].find(dir => fs.existsSync(path.join(dir, "ffmpeg")));
-	const ffmpeg = resources && path.join(resources, "ffmpeg", process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg");
-	if (!ffmpeg || !fs.existsSync(ffmpeg)) {
-		console.error(`the app has no ffmpeg of its own (looked in ${path.dirname(binary)}/resources/ffmpeg and ../Resources/ffmpeg)`);
+	try {
+		console.log(checkBundledFfmpeg(binary));
+	} catch (cause) {
+		console.error(cause instanceof Error ? cause.message : String(cause));
 		process.exit(1);
 	}
-	const encode = spawnSync(ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15", "-t", "1", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-profile:v", "baseline", "-tune", "zerolatency", "-f", "null", "-"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" }, timeout: 60_000 });
-	if (encode.status !== 0) {
-		console.error(`the app's ffmpeg (${ffmpeg}) could not encode H.264 with libx264: ${encode.error ?? encode.stderr}`);
-		process.exit(1);
-	}
-	console.log(`smoke ok: the app's own ffmpeg (${ffmpeg}) encodes H.264 with libx264`);
 }
 
 const debugPort = 20000 + Math.floor(Math.random() * 20000);

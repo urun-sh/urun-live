@@ -15,7 +15,7 @@ import { app, BrowserWindow, desktopCapturer, dialog, Menu, type MenuItemConstru
 
 import { baseUrlFor, checkApiKey, chooseModel, cleanApiKey, findApiKey } from "./credentials.ts";
 import { type Device, decide, explanation } from "./consent.ts";
-import { withFfmpegOnPath } from "./ffmpeg.ts";
+import { withBundledFfmpeg } from "./ffmpeg.ts";
 import { loadKey, storeKey } from "./keychain";
 import { errorPage, KEY_URL, keyPage, messagePage, pageUrl as dataUrl, RETRY_URL } from "./pages.ts";
 import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, StartError, startOmp } from "./omp";
@@ -172,8 +172,8 @@ async function pageUrl(log: (line: string) => void): Promise<string> {
 	// agentHome is unset: omp uses the caller's own agent dir (~/.omp/agent), its models, keys and
 	// sessions. An agent home of the app's own (memory, skills, sessions) goes under
 	// app.getPath("userData") and is passed here.
-	const ompEnv = withFfmpegOnPath(env, bundledFfmpegDir());
-	log(ompEnv === env ? "ffmpeg: none bundled; the system's, if any" : `ffmpeg: ${bundledFfmpegDir()} (bundled)`);
+	const ompEnv = withBundledFfmpeg(env, bundledFfmpegDir());
+	log(ompEnv === env ? "ffmpeg: none bundled; the system's, if any" : `ffmpeg: ${bundledFfmpegDir()} (bundled), H.264 by ${ompEnv.URUN_LIVE_H264_ENCODER}`);
 	const started = startOmp({
 		omp: chosen.path,
 		ompArgs: model ? ["--model", model] : [],
@@ -331,6 +331,16 @@ function buildMenu(): void {
 		{ role: "editMenu" },
 		{ role: "viewMenu" },
 		{ role: "windowMenu" },
+		{
+			role: "help",
+			submenu: [
+				{
+					// FFmpeg is LGPL: its notice, source and the offer of it travel with the app.
+					label: "FFmpeg Notice and Source…",
+					click: () => void shell.openPath(path.join(bundledFfmpegDir(), "NOTICE.txt")),
+				},
+			],
+		},
 	];
 	Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
