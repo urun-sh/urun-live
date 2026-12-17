@@ -87,7 +87,9 @@ const HAND_BACK_IDLE_MS = 3_000;
 /** The first ⚡ on waits this long for an s2s-fastmode seat; then ⚡ is unavailable and the call stays where it is. */
 const FAST_SEAT_MS = 10_000;
 /** ⚡ fast mode's Sense: one yes/no question about a still of the shown screen (`/v1/systemone`). `URUN_LIVE_SENSE_MODEL` picks another Sense release. */
-const SENSE_MODEL = process.env.URUN_LIVE_SENSE_MODEL?.trim() || "sense-latest";
+const SENSE_MODEL = process.env.URUN_LIVE_SENSE_MODEL?.trim() || "sense-try-4227";
+/** ⚡ The base Sense release, asked when {@link SENSE_MODEL} does not answer. */
+const SENSE_FALLBACK_MODEL = "sense-latest";
 /** Planner audio after this long a gap is a new turn the front door handed it: it opens with the wall clock. */
 const PLANNER_TURN_GAP_MS = 1_000;
 /** ⚡ A delegation this soon after a module fired is the request that module does. */
@@ -1653,16 +1655,18 @@ export class LiveController {
 		const credentials = this.#credentials;
 		const jpeg = await this.#screen?.snapshot();
 		if (!credentials || !jpeg) return false;
-		const response = await fetch(`${normalizeBaseUrl(credentials.baseUrl)}/v1/systemone`, {
-			method: "POST",
-			headers: { authorization: `Bearer ${credentials.apiKey}`, "content-type": "application/json" },
-			body: JSON.stringify({
-				model: SENSE_MODEL,
-				state: "",
-				questions: { q: { type: "noul", instructions: until } },
-				media: [{ type: "image", data: `data:image/jpeg;base64,${jpeg}` }],
-			}),
-		});
+		const ask = (model: string) =>
+			fetch(`${normalizeBaseUrl(credentials.baseUrl)}/v1/systemone`, {
+				method: "POST",
+				headers: { authorization: `Bearer ${credentials.apiKey}`, "content-type": "application/json" },
+				body: JSON.stringify({
+					model,
+					state: "",
+					questions: { q: { type: "noul", instructions: until } },
+					media: [{ type: "image", data: `data:image/jpeg;base64,${jpeg}` }],
+				}),
+			});
+		const response = await ask(SENSE_MODEL).then(r => (r.ok ? r : ask(SENSE_FALLBACK_MODEL)));
 		if (!response.ok) throw new Error(`Sense answered ${response.status}`);
 		const body = (await response.json()) as { answers?: { q?: { choice?: unknown } } };
 		return body.answers?.q?.choice === "true";

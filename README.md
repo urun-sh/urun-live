@@ -91,7 +91,7 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `URUN_LIVE_DESKTOP_SESSION` | `urun-desktop-session` on `PATH` | The desktop session started on the shared desktop |
 | `URUN_LIVE_NODE` | `node` | The Node.js binary that runs avatar video |
 | `URUN_LIVE_HOME` | `<agent dir>/urun-live/home` | The agent's home: `SOUL.md`, `MEMORY.md`, `memory/`, `skills/` |
-| `URUN_LIVE_SENSE_MODEL` | `sense-latest` | The Sense model ⚡ fast mode asks about the shown screen (`/v1/systemone`) |
+| `URUN_LIVE_SENSE_MODEL` | `sense-try-4227` | The Sense model ⚡ fast mode asks about the shown screen (`/v1/systemone`); `sense-latest` answers when it does not |
 
 ## How it works
 
