@@ -14,6 +14,9 @@ function available(): boolean {
 }
 
 export function loadKey(file: string): string | undefined {
+	// No file, no key: and no reason to touch the store, which on macOS is a Keychain call that can
+	// block (a locked keychain, a runner with none) before the first run has even asked for anything.
+	if (!fs.existsSync(file)) return undefined;
 	try {
 		return available() ? safeStorage.decryptString(fs.readFileSync(file)) || undefined : undefined;
 	} catch {
