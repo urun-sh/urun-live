@@ -39,6 +39,8 @@ The smoke test launches the packaged app as on a clean machine (a fresh home, no
 
 ## CI
 
+The app's version is `app/package.json`'s, except on a build of an `app-vX.Y.Z` tag, where it is `X.Y.Z` (`app/scripts/tag-version.mjs`, an electron-builder parent config reading `GITHUB_REF_TYPE` and `GITHUB_REF_NAME`). Installers, update metadata and the app's own version all follow it, so `app-v0.1.2` ships `urun-live-0.1.2-*`. Keep `package.json` at the latest tag's version.
+
 `.github/workflows/desktop-app.yml` builds macOS arm64 and x64, Linux x64 and Windows x64 on pull requests that touch `app/` or the workflow, on `app-v*` tags and on demand. `docs/patches/desktop-app.yml` is where the bot proposes changes to it, since it cannot push workflows. Each job type-checks, tests, packages, smoke-tests the packaged app, checks the macOS signature, and uploads the installers with their update metadata (`latest-<os>-<arch>.yml`) and `SHA256SUMS`.
 
 `docs/patches/test.yml` is the workflow for `.github/workflows/test.yml`. It runs on every pull request and every push to main, with no path filter, so its jobs can be required checks. `Test extension` runs `bun run typecheck` and `bun run test` at the root. `Test page` and `Test app` run `npm run typecheck` and `npm test` in `page/` and `app/`.

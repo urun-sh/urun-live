@@ -1,7 +1,7 @@
 {
 	"name": "urun-live-app",
 	"productName": "uRun Live",
-	"version": "0.1.0",
+	"version": "0.1.2",
 	"private": true,
 	"description": "uRun Live desktop app: the local omp call page in its own window.",
 	"author": "uRun <noreply@urun.sh>",
@@ -28,6 +28,7 @@
 		"typescript": "5.9.3"
 	},
 	"build": {
+		"extends": "file:scripts/tag-version.mjs",
 		"appId": "sh.urun.live",
 		"productName": "uRun Live",
 		"executableName": "urun-live",
