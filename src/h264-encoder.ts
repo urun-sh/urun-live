@@ -22,7 +22,8 @@ const OS_ENCODER: Partial<Record<NodeJS.Platform, H264Encoder>> = { darwin: "h26
 /** libx264 when `available` has it; else the operating system's encoder, or any other it has; else libx264, so ffmpeg names what is missing. */
 export function defaultEncoder(platform: NodeJS.Platform, available: ReadonlySet<string>): H264Encoder {
 	const os = OS_ENCODER[platform];
-	return ["libx264", ...(os ? [os] : []), ...H264_ENCODERS].find(encoder => available.has(encoder)) ?? "libx264";
+	const preferred: H264Encoder[] = ["libx264", ...(os ? [os] : []), ...H264_ENCODERS];
+	return preferred.find(encoder => available.has(encoder)) ?? "libx264";
 }
 
 type Env = Record<string, string | undefined>;

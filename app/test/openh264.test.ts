@@ -22,7 +22,8 @@ describe("install", () => {
 		await install(dir, "x64", async url => (urls.push(url), new Uint8Array(ARCHIVE)), builds);
 		assert.deepEqual(urls, ["https://ciscobinary.openh264.org/libopenh264-test.8.so.bz2"]);
 		assert.deepEqual(fs.readdirSync(dir), ["libopenh264-test.8.so"]);
-		assert.equal(fs.statSync(path.join(dir, "libopenh264-test.8.so")).mode & 0o777, 0o755);
+		// Windows has no execute bit; the app only installs this on Linux.
+		if (process.platform !== "win32") assert.equal(fs.statSync(path.join(dir, "libopenh264-test.8.so")).mode & 0o777, 0o755);
 		assert.ok(isInstalled(dir, "x64", builds));
 	});
 
