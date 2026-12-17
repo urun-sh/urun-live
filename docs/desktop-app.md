@@ -43,6 +43,12 @@ The smoke test launches the packaged app as on a clean machine (a fresh home, no
 
 ## Signing
 
+On a Mac with `gh` signed in as a repo admin, one command makes the certificate and the Team Key and sets all six secrets below (it opens the two Apple pages and waits for your downloads):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/urun-sh/urun-live/main/scripts/mac-signing-setup.sh | bash
+```
+
 Without secrets, macOS builds are ad-hoc signed, the minimum arm64 macOS launches. Gatekeeper asks the user to allow the app once: Privacy & Security > Open Anyway. Windows builds are unsigned.
 
 The workflow signs and notarizes once these repository secrets exist:
