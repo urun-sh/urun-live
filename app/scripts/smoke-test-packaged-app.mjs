@@ -171,18 +171,9 @@ const finish = code => {
 	setTimeout(() => process.exit(code), 10_000).unref();
 };
 
-if (firstRun) {
-	if (!verdict) {
-		console.error(output.slice(-4000));
-		console.error(`first run: the window shows: ${shown ?? "nothing"}${pasted ? " (after the key was pasted)" : ""}`);
-		if (log) console.error(`app log (${logFile}):\n${log.slice(-4000)}`);
-		console.error(exited ? `app exited early: ${JSON.stringify(exited)}` : `first run: no key page, or the pasted key was not taken, within ${timeoutMs} ms`);
-		finish(1);
-	} else {
-		console.log(`smoke ok: first run on a clean home asked for the API key (no folder, nothing about omp), took the pasted key, and said: ${verdict.text.replace(/\s+/g, " ").trim()}`);
-		finish(0);
-	}
-} else if (!verdict || ompLine?.[2] !== "bundled") {
+// The app logs which omp it chose before it asks for a key, so a first run proves the bundled omp is
+// the one it would start, though it starts none until a key is pasted: the condition is the same.
+if (!verdict || ompLine?.[2] !== "bundled") {
 	console.error(output.slice(-4000));
 	if (shown) console.error(`the window shows: ${shown}`);
 	if (log) console.error(`app log (${logFile}):\n${log.slice(-4000)}`);
@@ -190,10 +181,15 @@ if (firstRun) {
 		exited
 			? `app exited early: ${JSON.stringify(exited)}`
 			: !verdict
-				? `the call page did not ${withCall ? "connect" : "render"} within ${timeoutMs} ms`
-				: `the page was not served by the bundled omp (log: ${ompLine?.[0] ?? "no omp line"})`,
+				? firstRun
+					? `first run: no key page, or the pasted key was not taken${pasted ? "" : " (it was never shown)"}, within ${timeoutMs} ms`
+					: `the call page did not ${withCall ? "connect" : "render"} within ${timeoutMs} ms`
+				: `${firstRun ? "the app did not choose" : "the page was not served by"} the bundled omp (log: ${ompLine?.[0] ?? "no omp line"})`,
 	);
 	finish(1);
+} else if (firstRun) {
+	console.log(`smoke ok: first run on a clean home chose the bundled omp ${ompLine[1]}, asked for the API key (no folder, nothing about omp), took the pasted key, and said: ${verdict.text.replace(/\s+/g, " ").trim()}`);
+	finish(0);
 } else {
 	console.log(`app log (${logFile}):\n${log.trimEnd()}`);
 	console.log(
