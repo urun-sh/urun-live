@@ -5,6 +5,10 @@
 // twice, a fraction of a second apart (the echo on the owner's call, 2026-12-16), and muting the element no longer mutes
 // the voice. So a direct-out voice gets the context the SDK plays into (`audioPlayout.audioContext`), whose destination
 // is a gain stage: `setOn` mutes that.
+//
+// Echo: on iOS Safari and Android Chrome the browser's echo canceller takes its reference only from media elements and
+// WebRTC remote tracks, not from WebAudio output. So that gain stage never reaches the speakers itself: it feeds a
+// MediaStreamAudioDestinationNode whose stream an <audio> element plays (owner on speaker, 2026-12-17).
 
 export type RoomVoice = {
   /** The context a room's QUIC audio lane plays into, for `audioPlayout.audioContext`; null for a WebRTC-only room. */
@@ -24,16 +28,22 @@ export type RoomVoice = {
 const QUIC_AUDIO_RATE = 48_000;
 
 /**
- * An AudioContext whose `destination` is a gain in front of the speakers. The SDK's QUIC playout connects its player to
- * `context.destination` (wt-audio-lane.ts) and offers no mute of its own; the gate is that mute.
+ * An AudioContext whose `destination` is a gain in front of a media element's stream. The SDK's QUIC playout connects its
+ * player to `context.destination` (wt-audio-lane.ts) and offers no mute of its own; the gate is that mute.
  */
-function gatedContext(): { context: AudioContext; gate: GainNode } | null {
+function gatedContext(): { context: AudioContext; gate: GainNode; element: HTMLAudioElement } | null {
   if (typeof AudioContext !== "function") return null;
   const context = new AudioContext({ sampleRate: QUIC_AUDIO_RATE });
   const gate = context.createGain();
-  gate.connect(context.destination);
+  // Not `context.destination`: the speakers behind it are outside the browser's echo cancellation.
+  const sink = context.createMediaStreamDestination();
+  gate.connect(sink);
   Object.defineProperty(context, "destination", { value: gate });
-  return { context, gate };
+  const element = new Audio();
+  element.autoplay = true;
+  element.setAttribute("playsinline", "");
+  element.srcObject = sink.stream;
+  return { context, gate, element };
 }
 
 /** `direct`: the room may play over QUIC, so the voice owns the context its audio lane plays into. */
@@ -67,6 +77,7 @@ export function roomVoice(on: boolean, direct = false): RoomVoice {
       element.srcObject = track ? new MediaStream([track]) : null;
       if (!track) return;
       element.play().catch(onBlocked);
+      if (directOut) output?.element.play().catch(onBlocked);
       if (typeof AudioContext === "function") {
         context = new AudioContext();
         analyser = context.createAnalyser();
@@ -85,10 +96,11 @@ export function roomVoice(on: boolean, direct = false): RoomVoice {
       for (const sample of samples) sum += sample * sample;
       return sum / samples.length;
     },
-    resume: () => Promise.all([element.play(), output?.context.resume()]).then(() => undefined),
+    resume: () => Promise.all([element.play(), output?.element.play(), output?.context.resume()]).then(() => undefined),
     close() {
       stopAnalyser();
       element.srcObject = null;
+      if (output) output.element.srcObject = null;
       output?.context.close().catch(() => undefined);
     },
   };

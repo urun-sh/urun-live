@@ -720,7 +720,7 @@ export function startCall(options: CallHostOptions): HostCall {
 
   async function startMic() {
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
     if (ended) return end("Call ended.");
     attachMic();
