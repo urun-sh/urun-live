@@ -196,9 +196,11 @@ async function build(platform, arch, work) {
 			// The program and the libraries find the libraries next to them (bin/../lib, and their own directory), wherever the app is. The flag
 			// goes to the linker as $ORIGIN, so it is quoted for the shell make runs it in, and Makefile's own -L flags are repeated since a
 			// variable given to make replaces the Makefile's.
-			const configured = fs.readFileSync(path.join(source, "ffbuild", "config.mak"), "utf8").match(/^LDFLAGS=(.*)$/m)?.[1] ?? "";
+			const config = fs.readFileSync(path.join(source, "ffbuild", "config.mak"), "utf8");
+			const configured = name => config.match(new RegExp(`^${name}=(.*)$`, "m"))?.[1] ?? "";
 			const own = FFMPEG_LIBRARIES.map(name => `-Llib${name}`).join(" ");
-			makeVars.push(`LDFLAGS=${own} ${configured} -Wl,-rpath,'$$ORIGIN/../lib' -Wl,-rpath,'$$ORIGIN'`);
+			// The libraries need the rpath of their own: a RUNPATH (GNU ld's default) is not read for the libraries' dependencies by the program that loads them.
+			makeVars.push(`LDFLAGS=${own} ${configured("LDFLAGS")} -Wl,--enable-new-dtags -Wl,-rpath,'$$ORIGIN/../lib' -Wl,-rpath,'$$ORIGIN'`, `LDSOFLAGS=${configured("LDSOFLAGS")} -Wl,--enable-new-dtags -Wl,-rpath,'$$ORIGIN'`);
 		}
 		execFileSync("make", ["-j", jobs, ...makeVars], { cwd: source, stdio: "inherit", env });
 		execFileSync("make", ["install", ...makeVars], { cwd: source, stdio: "inherit", env });
