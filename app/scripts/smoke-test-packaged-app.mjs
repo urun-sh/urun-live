@@ -149,6 +149,14 @@ if (!verdict || ompLine?.[2] !== "bundled") {
 /** The bundled omp, re-signed ad hoc with the hardened runtime and the bundle's entitlements, serves the page. */
 async function hardenedOmp(bundled) {
 	const { startOmp } = await import("../src/omp.ts");
+	// How electron-builder signed the omp in the bundle, next to how the app itself is signed.
+	const signature = file =>
+		spawnSync("codesign", ["-dv", file], { encoding: "utf8" })
+			.stderr.split("\n")
+			.filter(line => /^(Identifier|CodeDirectory|Signature|Authority|TeamIdentifier)/.test(line))
+			.join("; ");
+	console.log(`bundled omp signature: ${signature(bundled)}`);
+	console.log(`app signature: ${signature(path.join(path.dirname(bundled), "..", "..", ".."))}`);
 	const copy = path.join(temp("urun-live-smoke-omp-"), "omp");
 	fs.copyFileSync(bundled, copy);
 	execFileSync("codesign", ["--force", "--sign", "-", "--options", "runtime", "--entitlements", path.join(appDir, "build", "entitlements.mac.inherit.plist"), copy]);
