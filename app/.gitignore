@@ -4,3 +4,5 @@ release/
 build/extension/
 build/omp/
 build/omp-cache/
+build/ffmpeg/
+build/ffmpeg-cache/

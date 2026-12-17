@@ -11,9 +11,11 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { app, BrowserWindow, dialog, Menu, type MenuItemConstructorOptions, session, shell } from "electron";
+import { app, BrowserWindow, desktopCapturer, dialog, Menu, type MenuItemConstructorOptions, session, shell, systemPreferences } from "electron";
 
-import { checkApiKey, cleanApiKey, hasApiKey } from "./credentials.ts";
+import { baseUrlFor, checkApiKey, chooseModel, cleanApiKey, findApiKey } from "./credentials.ts";
+import { type Device, decide, explanation } from "./consent.ts";
+import { withFfmpegOnPath } from "./ffmpeg.ts";
 import { loadKey, storeKey } from "./keychain";
 import { errorPage, KEY_URL, keyPage, messagePage, pageUrl as dataUrl, RETRY_URL } from "./pages.ts";
 import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, StartError, startOmp } from "./omp";
@@ -63,6 +65,16 @@ function extensionEntry(): string {
 	return app.isPackaged ? path.join(process.resourcesPath, "urun-live", "src", "index.ts") : path.join(app.getAppPath(), "..", "src", "index.ts");
 }
 
+/** The extension that makes the uRun key the agent's model login (urun-models/index.ts). */
+function modelsEntry(): string {
+	return app.isPackaged ? path.join(process.resourcesPath, "urun-models", "index.ts") : path.join(app.getAppPath(), "urun-models", "index.ts");
+}
+
+/** Where the ffmpeg shipped in the app's resources (scripts/stage-ffmpeg.mjs) is, or staged in build/ffmpeg in development. */
+function bundledFfmpegDir(): string {
+	return app.isPackaged ? path.join(process.resourcesPath, "ffmpeg") : path.join(app.getAppPath(), "build", "ffmpeg");
+}
+
 /** The omp shipped in the app's resources (scripts/stage-omp.mjs), or staged in build/omp in development. */
 function bundledOmp(): string {
 	const name = process.platform === "win32" ? "omp.exe" : "omp";
@@ -90,10 +102,9 @@ function workspace(): string {
 
 const keyFile = () => path.join(app.getPath("userData"), "api-key.enc");
 
-/** The key the omp needs in its environment, or none when it finds one itself (the environment, the key file). */
-async function ensureKey(env: NodeJS.ProcessEnv): Promise<string | undefined> {
-	if (hasApiKey(env)) return undefined;
-	const stored = memoryKey ?? loadKey(keyFile());
+/** The caller's uRun key: from the environment or the key file, else the Keychain, else asked for in the window. */
+async function ensureKey(env: NodeJS.ProcessEnv): Promise<string> {
+	const stored = findApiKey(env) ?? memoryKey ?? loadKey(keyFile());
 	if (stored) return stored;
 	let problem: string | undefined;
 	for (;;) {
@@ -144,8 +155,12 @@ async function pageUrl(log: (line: string) => void): Promise<string> {
 	const shellEnv = await loginShellEnv(process.env);
 	log(shellEnv ? "using the login shell's environment" : "no login shell environment (none on Windows, or no answer within 5 s); using the app's own");
 	const env: NodeJS.ProcessEnv = { ...process.env, ...shellEnv };
+	// The one key is also the agent's model login (urun-models/index.ts) and the call's.
 	const key = await ensureKey(env);
-	if (key) env.URUN_API_KEY = key;
+	env.URUN_API_KEY = key;
+	env.URUN_BASE_URL = baseUrlFor(env);
+	const model = await chooseModel(env, key);
+	log(model ? `agent model: ${model}` : "agent model: none chosen (uRun did not list one); omp picks");
 	let cwd: string;
 	try {
 		cwd = workspace();
@@ -157,7 +172,16 @@ async function pageUrl(log: (line: string) => void): Promise<string> {
 	// agentHome is unset: omp uses the caller's own agent dir (~/.omp/agent), its models, keys and
 	// sessions. An agent home of the app's own (memory, skills, sessions) goes under
 	// app.getPath("userData") and is passed here.
-	const started = startOmp({ omp: chosen.path, extension: extensionEntry(), cwd, env, log });
+	const ompEnv = withFfmpegOnPath(env, bundledFfmpegDir());
+	log(ompEnv === env ? "ffmpeg: none bundled; the system's, if any" : `ffmpeg: ${bundledFfmpegDir()} (bundled)`);
+	const started = startOmp({
+		omp: chosen.path,
+		ompArgs: model ? ["--model", model] : [],
+		extensions: [extensionEntry(), modelsEntry()],
+		cwd,
+		env: ompEnv,
+		log,
+	});
 	omp = started;
 	started.child.once("exit", () => {
 		// A retry has already replaced this one.
@@ -196,10 +220,50 @@ function sameOrigin(url: string): boolean {
 	}
 }
 
+/**
+ * Says what a device is for before macOS asks for it (src/consent.ts), then lets the system ask.
+ * True when the app may use it. A caller who said no, or turned it off before, is shown where to turn it on.
+ */
+async function deviceAllowed(device: Device): Promise<boolean> {
+	const status = systemPreferences.getMediaAccessStatus?.(device) ?? "unknown";
+	const decision = decide(process.platform, status);
+	if (decision === "allow") return true;
+	const kind = decision === "ask" ? "ask" : "settings";
+	const text = explanation(device, kind);
+	const options = { type: "info" as const, message: text.title, detail: text.detail, buttons: [text.button, "Not now"], defaultId: 0, cancelId: 1 };
+	const { response } = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
+	if (response !== 0) return false;
+	if (kind === "settings") {
+		void shell.openExternal(text.pane);
+		return false;
+	}
+	// The screen cannot be asked for outright: listing its sources is what makes macOS ask.
+	if (device === "screen") {
+		await desktopCapturer.getSources({ types: ["screen"] }).catch(() => []);
+		return systemPreferences.getMediaAccessStatus("screen") === "granted";
+	}
+	return systemPreferences.askForMediaAccess(device);
+}
+
 function guardSession(): void {
-	session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
-		callback(sameOrigin(details.requestingUrl) && PAGE_PERMISSIONS[permission] === true),
-	);
+	session.defaultSession.setPermissionRequestHandler(async (_contents, permission, callback, details) => {
+		if (!sameOrigin(details.requestingUrl) || PAGE_PERMISSIONS[permission] !== true) return callback(false);
+		if (permission !== "media") return callback(true);
+		const wanted: Device[] = [];
+		const types = "mediaTypes" in details ? details.mediaTypes ?? [] : [];
+		if (types.includes("audio")) wanted.push("microphone");
+		if (types.includes("video")) wanted.push("camera");
+		for (const device of wanted) {
+			if (!(await deviceAllowed(device))) return callback(false);
+		}
+		callback(true);
+	});
+	// The window shares its screen only after the caller has been told why, and only to the call page.
+	session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+		if (!sameOrigin(request.securityOrigin) || !(await deviceAllowed("screen"))) return callback({});
+		const [source] = await desktopCapturer.getSources({ types: ["screen"] }).catch(() => []);
+		callback(source ? { video: source } : {});
+	});
 	session.defaultSession.setPermissionCheckHandler((_contents, permission, origin) => sameOrigin(origin) && PAGE_PERMISSIONS[permission] === true);
 }
 

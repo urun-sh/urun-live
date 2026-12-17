@@ -13,9 +13,10 @@
 		"build": "node scripts/build.mjs",
 		"typecheck": "tsc --noEmit",
 		"test": "node --test \"test/*.test.ts\"",
-		"start": "npm run build && npm run stage:omp && electron .",
+		"start": "npm run build && npm run stage:omp && npm run stage:ffmpeg && electron .",
 		"stage:extension": "node scripts/stage-extension.mjs",
 		"stage:omp": "node scripts/stage-omp.mjs",
+		"stage:ffmpeg": "node scripts/stage-ffmpeg.mjs",
 		"package": "npm run build && npm run stage:extension && electron-builder --dir --publish never",
 		"dist": "npm run build && npm run stage:extension && electron-builder --publish never",
 		"smoke": "node scripts/smoke-test-packaged-app.mjs"

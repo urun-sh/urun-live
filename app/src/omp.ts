@@ -173,8 +173,8 @@ export interface OmpOptions {
 	omp: string;
 	/** Arguments before omp's own: a script, when `omp` is the runtime that runs it (the tests' fake omp under node). */
 	ompArgs?: readonly string[];
-	/** The urun-live extension's entry (`src/index.ts`). */
-	extension: string;
+	/** The extensions omp loads, as entry files: urun-live's (`src/index.ts`) first. */
+	extensions: string[];
 	/** The folder the coding agent works in. */
 	cwd: string;
 	env: NodeJS.ProcessEnv;
@@ -210,7 +210,7 @@ export function startOmp(options: OmpOptions): OmpServer {
 	const env: NodeJS.ProcessEnv = { ...options.env, URUN_LIVE_PAGE_FILE: linkFile };
 	if (options.agentHome) env.PI_CODING_AGENT_DIR = options.agentHome;
 	// Only this app's copy of urun-live: an installed plugin would register the same command twice.
-	const args = [...(options.ompArgs ?? []), "--mode", "rpc", "--no-extensions", "-e", options.extension, "--cwd", options.cwd];
+	const args = [...(options.ompArgs ?? []), "--mode", "rpc", "--no-extensions", ...options.extensions.flatMap(extension => ["-e", extension]), "--cwd", options.cwd];
 	log(`starting ${options.omp} ${args.join(" ")}`);
 	const child = spawn(options.omp, args, {
 		cwd: options.cwd,

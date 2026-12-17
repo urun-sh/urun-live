@@ -9,6 +9,9 @@
 // without --call the test never starts a call or a turn, so stand-ins do. With --call it needs a
 // real URUN_API_KEY and waits for the page's call to connect.
 //
+// The packaged app carries its own ffmpeg (no system one is needed): the test runs the one in its
+// resources and has it encode H.264 with libx264, as the screen share does.
+//
 // On macOS it also starts a copy of the bundled omp signed with the hardened runtime and the
 // entitlements a Developer ID build gives it (build/entitlements.mac.inherit.plist), and proves
 // that omp serves the page too.
@@ -53,6 +56,8 @@ const env = {
 	USERPROFILE: home,
 	URUN_LIVE_WORKSPACE: temp("urun-live-smoke-ws-"),
 	URUN_API_KEY: process.env.URUN_API_KEY || "urun_sk_smoke",
+	// The app asks uRun which model the agent runs on: not the real uRun, unless a real call is tested.
+	...(withCall ? {} : { URUN_BASE_URL: "http://127.0.0.1:9" }),
 	ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY || "smoke",
 };
 for (const name of ["URUN_LIVE_PAGE_URL", "URUN_LIVE_OMP", "URUN_LIVE_EXTENSION", "PI_CODING_AGENT_DIR"]) delete env[name];
@@ -68,6 +73,21 @@ const ompOnPath = (env.PATH ?? "")
 	.flatMap(dir => ["omp", "omp.exe", "omp.cmd"].map(name => path.join(dir, name)))
 	.find(file => fs.existsSync(file));
 console.log(`omp on PATH: ${ompOnPath ?? "none"}; home: ${home} (fresh)`);
+
+if (!firstRun) {
+	const resources = [path.join(path.dirname(binary), "resources"), path.join(path.dirname(binary), "..", "Resources")].find(dir => fs.existsSync(path.join(dir, "ffmpeg")));
+	const ffmpeg = resources && path.join(resources, "ffmpeg", process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg");
+	if (!ffmpeg || !fs.existsSync(ffmpeg)) {
+		console.error(`the app has no ffmpeg of its own (looked in ${path.dirname(binary)}/resources/ffmpeg and ../Resources/ffmpeg)`);
+		process.exit(1);
+	}
+	const encode = spawnSync(ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15", "-t", "1", "-c:v", "libx264", "-profile:v", "baseline", "-tune", "zerolatency", "-f", "null", "-"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" }, timeout: 60_000 });
+	if (encode.status !== 0) {
+		console.error(`the app's ffmpeg (${ffmpeg}) could not encode H.264 with libx264: ${encode.error ?? encode.stderr}`);
+		process.exit(1);
+	}
+	console.log(`smoke ok: the app's own ffmpeg (${ffmpeg}) encodes H.264 with libx264`);
+}
 
 const debugPort = 20000 + Math.floor(Math.random() * 20000);
 const childArgs = [`--remote-debugging-port=${debugPort}`, `--user-data-dir=${temp("urun-live-smoke-profile-")}`];
@@ -199,7 +219,7 @@ async function hardenedOmp(bundled) {
 	execFileSync("codesign", ["--force", "--sign", "-", "--options", "runtime", "--entitlements", path.join(appDir, "build", "entitlements.mac.inherit.plist"), copy]);
 	console.log(`re-signed ${copy}: ${/flags=\S+/.exec(spawnSync("codesign", ["-dv", copy], { encoding: "utf8" }).stderr)?.[0]}`);
 	const extension = path.join(path.dirname(bundled), "..", "urun-live", "src", "index.ts");
-	const server = startOmp({ omp: copy, extension, cwd: env.URUN_LIVE_WORKSPACE, env: { ...env, HOME: temp("urun-live-smoke-home-") }, timeoutMs: 30_000 });
+	const server = startOmp({ omp: copy, extensions: [extension], cwd: env.URUN_LIVE_WORKSPACE, env: { ...env, HOME: temp("urun-live-smoke-home-") }, timeoutMs: 30_000 });
 	try {
 		console.log(`smoke ok: the bundled omp under the hardened runtime serves ${(await server.page).replace(/#.*/, "")}`);
 	} catch (error) {
