@@ -422,7 +422,8 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		expect(click).toMatchObject({ ok: true });
 		expect(typeof click.ms).toBe("number");
 		expect(await tab.evaluate("window.clicks")).toBe(1);
-		expect(await page.next(frame => frame.type === "pointer", clickFrom)).toEqual({ type: "pointer", x: button.x / 1920, y: button.y / 1080, click: true });
+		// The previous test's last click is still being reported by Chromium: match this act's frame by its point.
+		expect(await page.next(frame => frame.type === "pointer" && frame.x === button.x / 1920, clickFrom)).toEqual({ type: "pointer", x: button.x / 1920, y: button.y / 1080, click: true });
 
 		expect(await call("act", { kind: "click", ...button, target: { css: "#missing" } })).toMatchObject({ ok: true });
 		expect(await tab.evaluate("window.clicks")).toBe(2);
