@@ -3,15 +3,21 @@
  *
  * The page comes from, in order: `URUN_LIVE_PAGE_URL`; an omp the caller started that already
  * serves it (its link in `urun-live-page.json` in the agent dir); or an omp this app starts in RPC
- * mode, in the folder the caller picks, with the app's own copy of the urun-live extension: the omp
- * bundled with the app, or one the caller configured. The window only ever shows that page's
+ * mode, in the app's own workspace folder (the caller may pick another), with the app's own copy of
+ * the urun-live extension: the omp bundled with the app, or one the caller configured. A caller with
+ * no uRun API key is asked for one first, in the window. Nothing the caller reads says omp, and
+ * nothing asks them to do anything but paste that key. The window only ever shows that page's
  * origin: other links open in the browser, and the page gets the microphone and camera, nothing else.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { app, BrowserWindow, dialog, Menu, type MenuItemConstructorOptions, session, shell } from "electron";
 
-import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, startOmp } from "./omp";
+import { checkApiKey, cleanApiKey, hasApiKey } from "./credentials.ts";
+import { loadKey, storeKey } from "./keychain";
+import { errorPage, KEY_URL, keyPage, messagePage, pageUrl as dataUrl, RETRY_URL } from "./pages.ts";
+import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, StartError, startOmp } from "./omp";
+import { resolveWorkspace } from "./workspace.ts";
 
 const TITLE = "uRun Live";
 /** Permissions the call page may have: the mic and camera, and fullscreen for the shared screen. */
@@ -21,6 +27,12 @@ let window: BrowserWindow | undefined;
 let omp: OmpServer | undefined;
 /** The page's origin, once it is known; the window never navigates elsewhere. */
 let pageOrigin: string | undefined;
+/** Waiting for the caller to submit the key form; the window's navigation to KEY_URL resolves it. */
+let keySubmitted: ((key: string) => void) | undefined;
+/** A key the Keychain could not keep: used for this run only. */
+let memoryKey: string | undefined;
+let logFile = "";
+let log: (line: string) => void = () => {};
 
 interface Settings {
 	/** The folder the coding agent works in. */
@@ -67,14 +79,52 @@ async function pickWorkspace(current?: string): Promise<string | undefined> {
 	return result.canceled ? undefined : result.filePaths[0];
 }
 
-async function workspace(): Promise<string | undefined> {
-	const fromEnv = process.env.URUN_LIVE_WORKSPACE?.trim();
-	if (fromEnv) return fromEnv;
-	const settings = readSettings();
-	if (settings.workspace && fs.existsSync(settings.workspace)) return settings.workspace;
-	const picked = await pickWorkspace();
-	if (picked) writeSettings({ ...settings, workspace: picked });
-	return picked;
+/** The agent's folder: the caller's choice, else the app's own, which is created. The caller is never asked. */
+function workspace(): string {
+	return resolveWorkspace({
+		fromEnv: process.env.URUN_LIVE_WORKSPACE,
+		saved: readSettings().workspace,
+		defaultDir: path.join(app.getPath("userData"), "workspace"),
+	});
+}
+
+const keyFile = () => path.join(app.getPath("userData"), "api-key.enc");
+
+/** The key the omp needs in its environment, or none when it finds one itself (the environment, the key file). */
+async function ensureKey(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+	if (hasApiKey(env)) return undefined;
+	const stored = memoryKey ?? loadKey(keyFile());
+	if (stored) return stored;
+	let problem: string | undefined;
+	for (;;) {
+		const typed = await askForKey(problem);
+		const key = cleanApiKey(typed);
+		if (!key) {
+			problem = "That does not look like an API key. Copy the whole key and paste it again.";
+			continue;
+		}
+		await showMessage("Starting uRun Live…", "Checking your key.");
+		const check = await checkApiKey(env, key);
+		if (check === "rejected") {
+			problem = "uRun did not accept that key. Check that you copied all of it, or create a new one.";
+			continue;
+		}
+		if (check === "unreachable") {
+			problem = "Could not reach uRun to check the key. Check your connection and try again.";
+			continue;
+		}
+		if (!storeKey(keyFile(), key)) memoryKey = key;
+		log("uRun API key accepted");
+		return key;
+	}
+}
+
+function askForKey(problem?: string): Promise<string> {
+	const { promise, resolve } = Promise.withResolvers<string>();
+	keySubmitted = resolve;
+	pageOrigin = undefined;
+	void window?.loadURL(dataUrl(keyPage(problem)));
+	return promise;
 }
 
 /** The call page's link: given, attached to, or served by an omp this app starts. */
@@ -90,37 +140,52 @@ async function pageUrl(log: (line: string) => void): Promise<string> {
 	const settings = readSettings();
 	const chosen = chooseOmp(process.env.URUN_LIVE_OMP?.trim() || settings.omp?.trim() || undefined, bundledOmp());
 	log(`omp: ${chosen.path} (${chosen.bundled ? "bundled" : "configured"})`);
-	await showMessage("Starting uRun Live…", "Reading your shell's environment.");
+	await showMessage("Starting uRun Live…", "Getting ready.");
 	const shellEnv = await loginShellEnv(process.env);
 	log(shellEnv ? "using the login shell's environment" : "no login shell environment (none on Windows, or no answer within 5 s); using the app's own");
 	const env: NodeJS.ProcessEnv = { ...process.env, ...shellEnv };
-	const cwd = await workspace();
-	if (!cwd) throw new Error("uRun Live needs a folder for your agent to work in. Reopen it and pick one.");
+	const key = await ensureKey(env);
+	if (key) env.URUN_API_KEY = key;
+	let cwd: string;
+	try {
+		cwd = workspace();
+	} catch (cause) {
+		throw new StartError("uRun Live could not create its working folder.", cause instanceof Error ? cause.message : String(cause));
+	}
 	log(`agent folder: ${cwd}`);
-	await showMessage("Starting uRun Live…", "Starting omp.");
+	await showMessage("Starting uRun Live…", "Starting the call page.");
 	// agentHome is unset: omp uses the caller's own agent dir (~/.omp/agent), its models, keys and
 	// sessions. An agent home of the app's own (memory, skills, sessions) goes under
 	// app.getPath("userData") and is passed here.
-	omp = startOmp({ omp: chosen.path, extension: extensionEntry(), cwd, env, log });
-	omp.child.once("exit", () => {
+	const started = startOmp({ omp: chosen.path, extension: extensionEntry(), cwd, env, log });
+	omp = started;
+	started.child.once("exit", () => {
+		// A retry has already replaced this one.
+		if (omp !== started) return;
 		omp = undefined;
-		if (pageOrigin) void showMessage("omp stopped", "The omp behind this call stopped. Reopen uRun Live to start it again.");
+		if (pageOrigin) showFailure("uRun Live stopped", "uRun Live's background service stopped unexpectedly.", "omp exited after serving the call page.");
 	});
-	return omp.page;
+	return started.page;
 }
 
-function escapeHtml(text: string): string {
-	return text.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
-}
-
-/** A plain page in the window for starting up and for errors. */
+/** A plain page in the window while starting up. */
 function showMessage(heading: string, body: string): Promise<void> {
 	pageOrigin = undefined;
-	const html = `<!doctype html><meta charset="utf-8"><title>${TITLE}</title>
-<body style="margin:0;height:100vh;display:grid;place-items:center;background:#0b0d12;color:#e8eaf0;font:15px/1.5 system-ui,sans-serif">
-<main style="max-width:560px;padding:24px"><h1 style="font-size:20px;font-weight:600">${escapeHtml(heading)}</h1>
-<pre style="white-space:pre-wrap;font:inherit;color:#aab">${escapeHtml(body)}</pre></main></body>`;
-	return window?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`) ?? Promise.resolve();
+	return window?.loadURL(dataUrl(messagePage(heading, body))) ?? Promise.resolve();
+}
+
+/** A failure in plain words with Retry; the technical account and the log's path are behind Details. */
+function showFailure(heading: string, summary: string, detail: string): void {
+	pageOrigin = undefined;
+	void window?.loadURL(dataUrl(errorPage(heading, summary, `${detail}\n\nLog: ${logFile}`)));
+}
+
+/** Starts again after a failure: the service that stopped is stopped, and the whole start-up runs once more. */
+function retry(): void {
+	const old = omp;
+	omp = undefined;
+	old?.stop();
+	void start();
 }
 
 function sameOrigin(url: string): boolean {
@@ -159,6 +224,14 @@ function createWindow(): BrowserWindow {
 	win.webContents.on("will-navigate", (event, url) => {
 		if (sameOrigin(url)) return;
 		event.preventDefault();
+		// The app's own buttons. The key is read from the address and goes nowhere else: not logged, not opened.
+		if (url === RETRY_URL) return retry();
+		if (url.startsWith(`${KEY_URL}?`)) {
+			const submit = keySubmitted;
+			keySubmitted = undefined;
+			submit?.(new URL(url).searchParams.get("key") ?? "");
+			return;
+		}
 		openExternal(url);
 	});
 	win.on("closed", () => {
@@ -169,7 +242,7 @@ function createWindow(): BrowserWindow {
 
 function buildMenu(): void {
 	const changeFolder: MenuItemConstructorOptions = {
-		label: "Change Agent Folder…",
+		label: "Choose Agent Folder…",
 		click: async () => {
 			const settings = readSettings();
 			const picked = await pickWorkspace(settings.workspace);
@@ -179,9 +252,18 @@ function buildMenu(): void {
 			app.quit();
 		},
 	};
+	const useDefaultFolder: MenuItemConstructorOptions = {
+		label: "Use the Default Agent Folder",
+		click: () => {
+			const { workspace: _chosen, ...settings } = readSettings();
+			writeSettings(settings);
+			app.relaunch();
+			app.quit();
+		},
+	};
 	const template: MenuItemConstructorOptions[] = [
 		...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
-		{ label: "File", submenu: [changeFolder, { type: "separator" }, process.platform === "darwin" ? { role: "close" } : { role: "quit" }] },
+		{ label: "File", submenu: [changeFolder, useDefaultFolder, { type: "separator" }, process.platform === "darwin" ? { role: "close" } : { role: "quit" }] },
 		{ role: "editMenu" },
 		{ role: "viewMenu" },
 		{ role: "windowMenu" },
@@ -189,25 +271,29 @@ function buildMenu(): void {
 	Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-async function main(): Promise<void> {
-	await app.whenReady();
-	guardSession();
-	buildMenu();
-	window = createWindow();
-	await showMessage("Starting uRun Live…", "Looking for omp.");
-	const logFile = path.join(app.getPath("logs"), "omp.log");
-	const log = openLog(logFile);
-	console.log(`uRun Live log: ${logFile}`);
-	log(`uRun Live ${app.getVersion()} on ${process.platform}-${process.arch}`);
+async function start(): Promise<void> {
+	await showMessage("Starting uRun Live…", "Getting ready.");
 	try {
 		const url = await pageUrl(log);
 		pageOrigin = new URL(url).origin;
 		await window?.loadURL(url);
 	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		log(`could not start: ${message}`);
-		await showMessage("uRun Live could not start", `${message}\n\nLog: ${logFile}`);
+		const detail = error instanceof Error ? error.message : String(error);
+		log(`could not start: ${detail}`);
+		showFailure("uRun Live could not start", error instanceof StartError ? error.summary : "Something went wrong while starting uRun Live.", detail);
 	}
+}
+
+async function main(): Promise<void> {
+	await app.whenReady();
+	guardSession();
+	buildMenu();
+	window = createWindow();
+	logFile = path.join(app.getPath("logs"), "omp.log");
+	log = openLog(logFile);
+	console.log(`uRun Live log: ${logFile}`);
+	log(`uRun Live ${app.getVersion()} on ${process.platform}-${process.arch}`);
+	await start();
 }
 
 if (!app.requestSingleInstanceLock()) {

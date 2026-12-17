@@ -12,6 +12,20 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+/**
+ * A start-up failure. `summary` is what the caller reads: plain words, no mention of omp. The
+ * message is the technical account, for the log and the window's Details.
+ */
+export class StartError extends Error {
+	readonly summary: string;
+
+	constructor(summary: string, detail: string) {
+		super(detail);
+		this.name = "StartError";
+		this.summary = summary;
+	}
+}
+
 export interface PageLink {
 	url: string;
 	pid: number;
@@ -128,11 +142,15 @@ export function chooseOmp(configured: string | undefined, bundled: string): { pa
 	try {
 		fs.accessSync(file, fs.constants.X_OK);
 	} catch {
-		throw new Error(
-			isBundled
-				? `This copy of uRun Live has no omp of its own (${file} is missing). Reinstall it, or set URUN_LIVE_OMP to an omp you installed.`
-				: `The omp you configured (${file}) is not an executable. Fix URUN_LIVE_OMP or "omp" in the app's settings.json, or remove it to use the omp bundled with the app.`,
-		);
+		throw isBundled
+			? new StartError(
+					"This copy of uRun Live is incomplete. Download it again and reinstall.",
+					`This copy of uRun Live has no omp of its own (${file} is missing). Reinstall it, or set URUN_LIVE_OMP to an omp you installed.`,
+				)
+			: new StartError(
+					"The custom agent program in your settings cannot be run. Remove it from the settings to use the built-in one.",
+					`The omp you configured (${file}) is not an executable. Fix URUN_LIVE_OMP or "omp" in the app's settings.json, or remove it to use the omp bundled with the app.`,
+				);
 	}
 	return { path: file, bundled: isBundled };
 }
@@ -204,8 +222,9 @@ export function startOmp(options: OmpOptions): OmpServer {
 	/** What omp said that the caller may need when no page comes: warnings, errors, stderr. */
 	const said: string[] = [];
 	const say = (text: string) => {
-		said.push(text);
 		log(`omp: ${text}`);
+		// omp's notice about its memory backend is not why a page failed to come.
+		if (!/mnemopi|memory backend/i.test(text)) said.push(text);
 	};
 	let stderr = "";
 	child.stderr?.setEncoding("utf8");
@@ -246,7 +265,7 @@ export function startOmp(options: OmpOptions): OmpServer {
 				say(`urun-live: ${frame.error}`);
 			} else if (frame.type === "prompt_result" && frame.id === PAGE_PROMPT) {
 				// `/urun-live page` writes the link before it returns: no link now means none is coming.
-				check(() => fail("omp finished /urun-live page without serving the call page."));
+				check(() => fail("uRun Live could not open the call page.", "omp finished /urun-live page without serving the call page."));
 			}
 		}
 	});
@@ -257,10 +276,10 @@ export function startOmp(options: OmpOptions): OmpServer {
 	const { promise: page, resolve, reject } = Promise.withResolvers<string>();
 	const started = Date.now();
 	let settled = false;
-	const fail = (lead: string) => {
+	const fail = (summary: string, lead: string) => {
 		if (settled) return;
 		settle();
-		reject(new Error([lead, ...said, stderr.trim()].filter(Boolean).join("\n")));
+		reject(new StartError(summary, [lead, ...said, stderr.trim()].filter(Boolean).join("\n")));
 	};
 	/** Resolves with the link if omp wrote it; otherwise runs `otherwise`. */
 	function check(otherwise: () => void) {
@@ -274,13 +293,13 @@ export function startOmp(options: OmpOptions): OmpServer {
 	const timer = setInterval(
 		() =>
 			check(() => {
-				if (Date.now() - started > timeoutMs) fail(`omp did not serve the call page within ${Math.round(timeoutMs / 1000)} s.`);
+				if (Date.now() - started > timeoutMs) fail("uRun Live took too long to start.", `omp did not serve the call page within ${Math.round(timeoutMs / 1000)} s.`);
 			}),
 		100,
 	);
 	const onExit = (code: number | null, signal: NodeJS.Signals | null) =>
-		fail(`omp exited (${signal ?? `code ${code}`}) before serving the call page.`);
-	const onError = (error: Error) => fail(`Could not start omp: ${error.message}`);
+		fail("uRun Live stopped while starting.", `omp exited (${signal ?? `code ${code}`}) before serving the call page.`);
+	const onError = (error: Error) => fail("uRun Live could not start.", `Could not start omp: ${error.message}`);
 	child.once("exit", onExit);
 	child.once("error", onError);
 	child.once("exit", (code, signal) => log(`omp exited (${signal ?? `code ${code}`})`));

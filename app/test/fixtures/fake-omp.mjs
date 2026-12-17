@@ -26,6 +26,7 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
 		}
 		out({ type: "extension_ui_request", id: "ui_1", method: "input", title: "uRun API key" });
 	} else if (frame.type === "extension_ui_response" && frame.id === "ui_1" && frame.cancelled) {
+		out({ type: "extension_ui_request", id: "ui_0", method: "notify", message: "omp's memory backend (mnemopi) is on beside urun-live's home.", notifyType: "info" });
 		out({ type: "extension_ui_request", id: "ui_2", method: "notify", message: "No uRun API key. Run /urun-live key (or set URUN_API_KEY).", notifyType: "warning" });
 		finish(pageId);
 	}
