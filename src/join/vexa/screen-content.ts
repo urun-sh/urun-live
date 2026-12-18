@@ -202,15 +202,26 @@ export function virtualCameraScript(name: string): string {
     mine.add(track);
     return track;
   }
+  // urun: a client may present a copy of the shared track (Meet clones it, or runs it through a
+  // processor), not the track getDisplayMedia gave. Clones of ours stay ours; and while the call
+  // shares a screen, a video track that is not ours is that copy, never swapped for the camera (the
+  // camera comes from our getUserMedia), so the meeting sees the shared screen, not the name card.
+  const nativeClone = MediaStreamTrack.prototype.clone;
+  MediaStreamTrack.prototype.clone = function () {
+    const copy = nativeClone.call(this);
+    if (mine.has(this)) mine.add(copy);
+    if (screenTracks.has(this)) screenTracks.add(copy);
+    return copy;
+  };
   const nativeReplace = RTCRtpSender.prototype.replaceTrack;
   function takeOver(sender) {
     const track = sender && sender.track;
-    if (!track || track.kind !== 'video' || mine.has(track)) return;
+    if (!track || track.kind !== 'video' || mine.has(track) || screenOn) return;
     stats.cameraSwaps++;
     nativeReplace.call(sender, cameraTrack()).catch(() => {});
   }
   RTCRtpSender.prototype.replaceTrack = function (track) {
-    if (track && track.kind === 'video' && !mine.has(track)) { stats.cameraSwaps++; return nativeReplace.call(this, cameraTrack()); }
+    if (track && track.kind === 'video' && !mine.has(track) && !screenOn) { stats.cameraSwaps++; return nativeReplace.call(this, cameraTrack()); }
     return nativeReplace.call(this, track);
   };
   // Prototype patches, not a subclass as upstream: they hold whatever else wraps RTCPeerConnection.
