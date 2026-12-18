@@ -1,0 +1,95 @@
+/**
+ * A JoinDriver over the vendored Vexa join layer (vexa/, Apache-2.0): the service's web client is
+ * Vexa's, the outcome is ours. Vexa's hooks are module state, which holds because a process has at
+ * most one room (index.ts).
+ */
+import type { Page } from "playwright-core";
+import type { JoinDriver, JoinOutcome, JoinRequest } from "./driver";
+import { AdmissionError, GOOGLE_JOIN_REFUSED, type JoinState, joinMeeting, type Platform, UiLocaleMismatchError } from "./vexa";
+
+/** How long a guest waits for the host before the join gives up. */
+const ADMISSION_TIMEOUT_MS = 5 * 60_000;
+
+const STATUS: Record<JoinState, string> = {
+	joining: "opening the meeting",
+	awaiting_admission: "asked to join; waiting for the host to admit me",
+	admitted: "admitted",
+	rejected: "the host turned the request down",
+	blocked: "the meeting refused the guest",
+	leaving: "leaving",
+	needs_human_help: "stuck; the page needs a person",
+};
+
+/** A pasted link (no scheme, Slack's <url|label>) as a URL, when its host passes `host`. */
+export function linkOn(text: string, host: (hostname: string) => boolean): URL | null {
+	const bare = text.trim().replace(/^<([^|>]*)(?:\|[^>]*)?>$/, "$1");
+	let url: URL;
+	try {
+		url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(bare) ? bare : `https://${bare}`);
+	} catch {
+		return null;
+	}
+	if (!/^https?:$/.test(url.protocol) || !host(url.hostname.toLowerCase())) return null;
+	url.protocol = "https:";
+	return url;
+}
+
+/** Why a Vexa join threw, as an outcome. */
+export function joinError(error: unknown): JoinOutcome {
+	const detail = error instanceof Error ? error.message : String(error);
+	if (error instanceof AdmissionError) {
+		if (error.outcome === "denial" && !detail.startsWith(GOOGLE_JOIN_REFUSED)) return { outcome: "host_denied", detail };
+		if (error.outcome === "lobby_timeout") return { outcome: "lobby_timeout", detail };
+		return { outcome: "join_failure", detail };
+	}
+	if (error instanceof UiLocaleMismatchError) return { outcome: "join_failure", detail: `the page is not in English: ${detail}` };
+	return { outcome: "join_failure", detail };
+}
+
+export interface VexaService {
+	label: string;
+	hosts: string;
+	platform: Platform;
+	match(link: string): string | null;
+	/** Vexa's removal monitor for the service. */
+	watch(page: Page, onRemoval: () => void): () => void;
+	/** Vexa's guest leave for the service. */
+	leave(page: Page): Promise<unknown>;
+	/** Google Meet: knocks at most this many times (Vexa re-knocks as a fresh guest by default). */
+	maxKnocks?: number;
+}
+
+export function vexaDriver(service: VexaService): JoinDriver {
+	return {
+		label: service.label,
+		hosts: service.hosts,
+		match: link => service.match(link),
+		async join(page: Page, request: JoinRequest): Promise<JoinOutcome> {
+			const started = Date.now();
+			try {
+				const result = await joinMeeting(page, {
+					meetingUrl: request.url,
+					platform: service.platform,
+					botName: request.name,
+					waitingRoomTimeoutMs: ADMISSION_TIMEOUT_MS,
+					googleKnock: service.maxKnocks ? { maxKnocks: service.maxKnocks, wipe: false, backoffMs: [] } : undefined,
+					hooks: {
+						onState: state => request.onStatus(STATUS[state]),
+						onLog: line => request.log(line),
+						onCheckpoint: (shotPage, path) => request.onCheckpoint(shotPage, path.replace(/^.*\//, "").replace(/\.png$/, "")),
+					},
+				});
+				if (result.admitted) return { outcome: "admitted", ms: Date.now() - started };
+				return { outcome: "lobby_timeout", detail: `nobody admitted me within ${ADMISSION_TIMEOUT_MS / 60_000} minutes` };
+			} catch (error) {
+				return joinError(error);
+			}
+		},
+		watch(page: Page, onGone: (why: string) => void): () => void {
+			return service.watch(page, () => onGone(`removed from the ${service.label} call, or it ended`));
+		},
+		async leave(page: Page): Promise<void> {
+			await service.leave(page);
+		},
+	};
+}

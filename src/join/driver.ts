@@ -1,14 +1,29 @@
 /**
  * A meeting service the bot can join as a guest from a link. Each driver is one file: it knows its
- * links, and how a guest gets into and out of its web client. The page's ears and mouth are shared
- * (page-media.ts) and installed before any driver runs, so a driver only works the client's UI.
+ * links, and drives the service's web client through the vendored Vexa join layer (vexa/). The page's
+ * ears and mouth are shared (page-media.ts) and installed before any driver runs.
  */
-import type { CdpTab } from "./cdp";
+import type { Page } from "playwright-core";
 import { googleMeet } from "./google-meet";
+import { jitsi } from "./jitsi";
+import { teams } from "./teams";
+import { zoom } from "./zoom";
 
 export type JoinOutcome =
 	| { outcome: "admitted"; ms: number }
 	| { outcome: "host_denied" | "lobby_timeout" | "ended" | "join_failure"; detail: string };
+
+export interface JoinRequest {
+	url: string;
+	/** The name to ask to join under. */
+	name: string;
+	/** Each step, for the person who asked. */
+	onStatus(text: string): void;
+	/** The join layer's own log lines. */
+	log(line: string): void;
+	/** A diagnostic screenshot the join layer takes at a checkpoint. */
+	onCheckpoint(page: Page, name: string): Promise<void>;
+}
 
 export interface JoinDriver {
 	/** What people call the service ("Google Meet"); also the call's `by`. */
@@ -17,17 +32,16 @@ export interface JoinDriver {
 	readonly hosts: string;
 	/** The link normalised to the one this driver opens, or null when it is not this service's. */
 	match(link: string): string | null;
-	/** Opens `url` in `tab` and asks to join as `name`, camera off and microphone on, then waits for
-	 *  the host's answer. `onStatus` hears each step for the person who asked. */
-	join(tab: CdpTab, url: string, name: string, onStatus: (text: string) => void, signal: AbortSignal): Promise<JoinOutcome>;
-	/** Why the bot is no longer in the call, or null while it still is. */
-	gone(tab: CdpTab): Promise<string | null>;
+	/** Opens the link in `page` and asks to join, then waits for the host's answer. */
+	join(page: Page, request: JoinRequest): Promise<JoinOutcome>;
+	/** Calls `onGone` once the bot is no longer in the call; returns a stop. */
+	watch(page: Page, onGone: (why: string) => void): () => void;
 	/** Leaves the call as a guest (never ends it for everyone). */
-	leave(tab: CdpTab): Promise<void>;
+	leave(page: Page): Promise<void>;
 }
 
 /** Every service a link may name, first match wins. */
-export const DRIVERS: readonly JoinDriver[] = [googleMeet];
+export const DRIVERS: readonly JoinDriver[] = [googleMeet, zoom, teams, jitsi];
 
 /** The driver for `link` and its normalised URL, or why it cannot be joined. */
 export function driverFor(link: string, drivers: readonly JoinDriver[] = DRIVERS): { driver: JoinDriver; url: string } | { refused: string } {

@@ -1,10 +1,11 @@
 // bun test test/: `/urun-live join` — meeting links, CDP over a pipe, and the room between the call and the meeting page.
 import { afterEach, describe, expect, it } from "bun:test";
+import type { Page } from "playwright-core";
 
-import { Cdp } from "../src/join/cdp";
+import { takeMessages } from "../src/join/cdp-relay";
 import { driverFor, type JoinDriver, parseJoinArgs } from "../src/join/driver";
 import { googleMeetUrl } from "../src/join/google-meet";
-import { EARS_BINDING, FLUSH, SPEAK } from "../src/join/page-media";
+import { FLUSH, SPEAK } from "../src/join/page-media";
 import { JoinRoom } from "../src/join/room";
 import type { MeetingBrowser } from "../src/join/room-browser";
 
@@ -19,10 +20,17 @@ describe("meeting links", () => {
 	});
 
 	it("refuses an unsupported link with the supported list", () => {
-		const target = driverFor("https://zoom.us/j/123");
+		const target = driverFor("https://webex.example/meet/123");
 		expect("refused" in target && target.refused).toContain("Google Meet (meet.google.com)");
+		expect("refused" in target && target.refused).toContain("Zoom (zoom.us)");
 		const meet = driverFor("meet.google.com/abc-defg-hij");
 		expect("driver" in meet && meet.driver.label).toBe("Google Meet");
+		const zoom = driverFor("https://us02web.zoom.us/j/123456789?pwd=x");
+		expect("driver" in zoom && zoom.driver.label).toBe("Zoom");
+		const teams = driverFor("https://teams.microsoft.com/l/meetup-join/19%3ameeting_x");
+		expect("driver" in teams && teams.driver.label).toBe("Microsoft Teams");
+		const jitsi = driverFor("meet.jit.si/SomeRoom");
+		expect("url" in jitsi && jitsi.url).toBe("https://meet.jit.si/SomeRoom");
 	});
 
 	it("reads the join command's link, name and relay", () => {
@@ -38,51 +46,36 @@ describe("meeting links", () => {
 });
 
 describe("CDP over a pipe", () => {
-	it("answers commands from replies split across chunks, and passes events on", async () => {
-		const sent: string[] = [];
-		const cdp = new Cdp(async data => void sent.push(data));
-		const events: unknown[] = [];
-		cdp.on("Page.loadEventFired", params => events.push(params));
-		const version = cdp.send<{ product: string }>("Browser.getVersion");
-		expect(sent).toEqual([`${JSON.stringify({ id: 1, method: "Browser.getVersion", params: {} })}\0`]);
-		const reply = `${JSON.stringify({ id: 1, result: { product: "Chrome/143" } })}\0${JSON.stringify({ method: "Page.loadEventFired", params: { t: 1 } })}\0`;
-		cdp.feed(reply.slice(0, 10));
-		cdp.feed(reply.slice(10));
-		expect((await version).product).toBe("Chrome/143");
-		expect(events).toEqual([{ t: 1 }]);
-	});
-
-	it("fails commands in flight when the browser goes", async () => {
-		const cdp = new Cdp(async () => {});
-		const pending = cdp.send("Browser.getVersion");
-		cdp.close(new Error("the meeting browser exited (0)"));
-		await expect(pending).rejects.toThrow("exited");
-		await expect(cdp.send("Page.enable")).rejects.toThrow("exited");
+	it("splits the pipe's bytes into whole messages, keeping an unfinished one", () => {
+		const first = `${JSON.stringify({ id: 1, result: {} })}\0${JSON.stringify({ method: "Page.loadEventFired" })}\0{"id":`;
+		const { whole, rest } = takeMessages(first);
+		expect(whole.map(message => JSON.parse(message))).toEqual([{ id: 1, result: {} }, { method: "Page.loadEventFired" }]);
+		expect(takeMessages(`${rest}2}\0`).whole).toEqual(['{"id":2}']);
 	});
 });
 
-/** A browser that answers CDP like one page would, recording what the room evaluates in it. */
+/** A meeting page as the room uses it, recording what the room evaluates in it. */
 function fakeBrowser() {
 	const evaluated: string[] = [];
 	const exited = Promise.withResolvers<string>();
 	let closed = false;
-	const cdp: Cdp = new Cdp(async data => {
-		for (const message of data.split("\0").filter(Boolean)) {
-			const { id, method, params, sessionId } = JSON.parse(message);
-			let result: unknown = {};
-			if (method === "Target.getTargets") result = { targetInfos: [{ targetId: "t1", type: "page" }] };
-			else if (method === "Target.attachToTarget") result = { sessionId: "s1" };
-			else if (method === "Browser.getVersion") result = { userAgent: "HeadlessChrome/143" };
-			else if (method === "Runtime.evaluate") {
-				evaluated.push(params.expression);
-				result = { result: { value: 250 } };
-			}
-			queueMicrotask(() => cdp.feed(`${JSON.stringify({ id, result, sessionId })}\0`));
-		}
-	});
+	let ears: ((source: unknown, payload: string) => unknown) | undefined;
+	const page = {
+		addInitScript: async () => {},
+		exposeBinding: async (_name: string, callback: (source: unknown, payload: string) => unknown) => {
+			ears = callback;
+		},
+		evaluate: async (expression: string) => {
+			evaluated.push(expression);
+			return 250;
+		},
+		screenshot: async () => Buffer.alloc(0),
+	};
 	const browser: MeetingBrowser = {
-		cdp,
+		// The room's whole use of the page is above; a full Playwright Page is not built for a test.
+		open: async () => page as unknown as Page,
 		exited: exited.promise,
+		x11: async () => "",
 		rss: async () => "1 MiB",
 		close: async () => {
 			closed = true;
@@ -93,8 +86,7 @@ function fakeBrowser() {
 		evaluated,
 		closed: () => closed,
 		/** The page's ears hand the room ~100 ms of meeting audio. */
-		hear: (pcm: Buffer) =>
-			cdp.feed(`${JSON.stringify({ method: "Runtime.bindingCalled", params: { name: EARS_BINDING, payload: pcm.toString("base64") }, sessionId: "s1" })}\0`),
+		hear: (pcm: Buffer) => ears?.({}, pcm.toString("base64")),
 	};
 }
 
@@ -137,7 +129,7 @@ describe("the room", () => {
 			hosts: "test.example",
 			match: link => link,
 			join: async () => ({ outcome: "admitted", ms: 5 }),
-			gone: async () => null,
+			watch: () => () => {},
 			leave: async () => void left.push("left"),
 		};
 		// The voice call: connects to the room's bridge as the controller does.
@@ -203,7 +195,7 @@ describe("the room", () => {
 				hosts: "test.example",
 				match: link => link,
 				join: async () => ({ outcome: "join_failure", detail: 'Meet says "you can\'t join this video call"' }),
-				gone: async () => null,
+				watch: () => () => {},
 				leave: async () => {},
 			},
 			url: "https://test.example/abc",
