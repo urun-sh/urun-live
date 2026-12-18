@@ -1107,7 +1107,7 @@ export class LiveController {
 		this.#pushLine("you", `[meeting chat] ${message.from}: ${message.text}`);
 		const ctx = this.#ctx;
 		if (!ctx || !this.active) return;
-		this.#pi.sendUserMessage(meetingChatPrompt(message.from, message.text), ctx.isIdle() ? undefined : { deliverAs: "steer" });
+		this.#pi.sendUserMessage(meetingChatPrompt(message.from, message.text, { browser: this.#screen?.cdpUrl, computer: this.#share.computer }), ctx.isIdle() ? undefined : { deliverAs: "steer" });
 	}
 
 	/** Posts `text` in the meeting's own chat through the room; rejects with the room's reason. */
