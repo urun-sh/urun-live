@@ -25,6 +25,7 @@ import { EARS_BINDING, FLUSH, PAGE_MEDIA_SCRIPT, SPEAK, STATS } from "./page-med
 import { MEDIA_ASK, PageVideo } from "./page-video";
 import { browserImage, type MeetingBrowser, RoomBrowser } from "./room-browser";
 import { STEALTH_SCRIPT } from "./stealth";
+import { tailnetKey } from "./tailnet";
 import { setX11Runner } from "./vexa/googlemeet/humanized/x11Input";
 import { createScreenShare } from "./vexa/screen-share";
 
@@ -58,8 +59,9 @@ export interface RoomOptions {
 	trace?: (line: string) => void;
 }
 
-async function sandboxBrowser(apiKey: string, agentDir: string, say: (line: string) => void): Promise<MeetingBrowser> {
-	return RoomBrowser.launch(apiKey, await browserImage(apiKey, agentDir, say));
+async function sandboxBrowser(apiKey: string, agentDir: string, url: string, say: (line: string) => void): Promise<MeetingBrowser> {
+	const tailnet = tailnetKey(url);
+	return RoomBrowser.launch(apiKey, await browserImage(apiKey, agentDir, say), tailnet);
 }
 
 type Bridge = ServerWebSocket<undefined>;
@@ -119,7 +121,7 @@ export class JoinRoom {
 		const { driver, ...options } = this.options;
 		if (options.relay) await this.#openRelay(options.relay);
 		const say = (line: string) => this.#say(line);
-		const browser = await (options.openBrowser?.(say) ?? sandboxBrowser(options.apiKey, options.agentDir, say));
+		const browser = await (options.openBrowser?.(say) ?? sandboxBrowser(options.apiKey, options.agentDir, options.url, say));
 		if (this.#cleaning) {
 			// Left while the sandbox was starting: the cleanup ran without it.
 			await browser.close();
