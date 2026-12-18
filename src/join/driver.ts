@@ -37,3 +37,35 @@ export function driverFor(link: string, drivers: readonly JoinDriver[] = DRIVERS
 	}
 	return { refused: `I can't join that link. Supported: ${drivers.map(driver => `${driver.label} (${driver.hosts})`).join(", ")}.` };
 }
+
+export interface JoinArgs {
+	link: string;
+	/** The name to ask to join under (`--name`, the rest of the words up to the next flag). */
+	name?: string;
+	/** A call host's relay socket (`--relay <ws-url>`). */
+	relay?: string;
+}
+
+/** `<link> [--name <name>] [--relay <ws-url>]`; undefined without a link or with a bad relay. */
+export function parseJoinArgs(text: string): JoinArgs | undefined {
+	const words = text.trim().split(/\s+/).filter(Boolean);
+	const link = words.shift();
+	if (!link || link.startsWith("--")) return undefined;
+	const args: JoinArgs = { link };
+	while (words.length > 0) {
+		const flag = words.shift();
+		if (flag === "--relay") {
+			const relay = (words.shift() ?? "").replace(/^<(.*)>$/, "$1");
+			if (!/^wss?:\/\/[^\s/]+/.test(relay)) return undefined;
+			args.relay = relay;
+		} else if (flag === "--name") {
+			const end = words.findIndex(word => word.startsWith("--"));
+			const name = words.splice(0, end < 0 ? words.length : end).join(" ");
+			if (!name) return undefined;
+			args.name = name;
+		} else {
+			return undefined;
+		}
+	}
+	return args;
+}

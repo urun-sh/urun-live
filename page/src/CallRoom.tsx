@@ -1123,6 +1123,17 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
             />
           ) : null}
           <Control
+            label="Join a call"
+            off
+            path={JOIN}
+            slash={false}
+            disabled={phase !== "live"}
+            onClick={() => {
+              const link = window.prompt("Join a call: paste the meeting link (Google Meet). The bot leaves this call and joins that one.");
+              if (link?.trim()) call.current?.joinCall(link.trim());
+            }}
+          />
+          <Control
             label={unread > 0 ? `Chat, ${unread} new` : chatOpen ? "Close chat" : "Chat"}
             off={!chatOpen}
             path={CHAT}
@@ -1715,6 +1726,9 @@ const MOVIE =
   "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z";
 /** A lightning bolt: ⚡ fast mode. */
 const BOLT = "M7 2v11h3v9l7-12h-4l4-8z";
+/** A person with a plus: join a meeting. */
+const JOIN =
+  "M8 10H5V7H3v3H0v2h3v3h2v-3h3v-2zm10 1c1.66 0 2.99-1.34 2.99-3S19.66 5 18 5c-.32 0-.63.05-.91.14.57.81.9 1.79.9 2.86s-.34 2.04-.9 2.86c.28.09.59.14.91.14zm-5 0c1.66 0 2.99-1.34 2.99-3S14.66 5 13 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm6.62 2.16c.83.73 1.38 1.66 1.38 2.84v2h3v-2c0-1.54-2.37-2.49-4.38-2.84zM13 13c-2 0-6 1-6 3v2h12v-2c0-2-4-3-6-3z";
 const LOCK =
   "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z";
 const BACK = "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";

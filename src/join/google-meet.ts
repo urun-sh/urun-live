@@ -8,6 +8,8 @@ import { bodyText, buttonByText, firstVisible, found, sleep } from "./page-ui";
 
 const NAME_INPUT = ['input[type="text"][aria-label="Your name"]', "input[jsname][type=\"text\"]", 'input[type="text"]:not([aria-hidden="true"])', 'input[placeholder*="name" i]'];
 const JOIN_BUTTON_TEXT = ["Ask to join", "Join now", "Join anyway", "Join"];
+/** Meet's guest page (late 2026) asks first whether to sign in; the name field comes after this. */
+const GUEST_BUTTON_TEXT = ["Continue as guest", "Join as a guest"];
 const CAMERA_ON = ['[aria-label*="Turn off camera"]'];
 const MIC_OFF = ['[aria-label*="Turn on microphone"]'];
 const LEAVE_BUTTON = ['button[aria-label="Leave call"]', 'button[aria-label*="Leave call"]'];
@@ -17,7 +19,7 @@ const BLOCKED = [
 	"check your meeting code",
 	"invalid video call name",
 	"this meeting link is invalid",
-	"sign in to join",
+	// Not "sign in to join": the guest page shows "Or sign in to join" next to "Continue as guest".
 	"you need permission to join",
 ];
 const DENIED = [
@@ -67,6 +69,10 @@ async function join(tab: CdpTab, url: string, name: string, onStatus: (text: str
 				? "; it lets no guests without a Google account knock, and its host can set Meeting access to Open"
 				: "";
 			return { outcome: "join_failure", detail: `Meet says "${blocked}"${why}` };
+		}
+		if (await tab.click(buttonByText(GUEST_BUTTON_TEXT))) {
+			await sleep(POLL_MS);
+			continue;
 		}
 		if (await tab.click(firstVisible(NAME_INPUT))) {
 			await tab.evaluate(`(() => { const el = ${firstVisible(NAME_INPUT)}; if (el) el.select(); })()`);

@@ -14,7 +14,7 @@ import type { ServerWebSocket } from "bun";
 import { CdpTab } from "./cdp";
 import type { JoinDriver } from "./driver";
 import { EARS_BINDING, FLUSH, PAGE_MEDIA_SCRIPT, SPEAK, STATS } from "./page-media";
-import { browserImage, RoomBrowser } from "./room-browser";
+import { browserImage, type MeetingBrowser, RoomBrowser } from "./room-browser";
 
 /** The bot's voice heard this recently before the caller's words is a reply being cut. */
 const BARGE_IN_WINDOW_MS = 10_000;
@@ -37,6 +37,12 @@ export interface RoomOptions {
 	startCall(bridgeUrl: string, by: string): Promise<void>;
 	log(line: string): void;
 	onEnd(room: JoinRoom, reason: string): void;
+	/** The meeting browser; a sandboxed Chromium from the baked image by default. */
+	openBrowser?: (say: (line: string) => void) => Promise<MeetingBrowser>;
+}
+
+async function sandboxBrowser(apiKey: string, agentDir: string, say: (line: string) => void): Promise<MeetingBrowser> {
+	return RoomBrowser.launch(apiKey, await browserImage(apiKey, agentDir, say));
 }
 
 type Bridge = ServerWebSocket<undefined>;
@@ -55,7 +61,7 @@ export class JoinRoom {
 	state: RoomState = "starting";
 	readonly startedAt = Date.now();
 	readonly #abort = new AbortController();
-	#browser: RoomBrowser | undefined;
+	#browser: MeetingBrowser | undefined;
 	#tab: CdpTab | undefined;
 	#server: ReturnType<typeof Bun.serve> | undefined;
 	#bridge: Bridge | undefined;
@@ -91,9 +97,8 @@ export class JoinRoom {
 	async #run(): Promise<string> {
 		const { driver, ...options } = this.options;
 		if (options.relay) await this.#openRelay(options.relay);
-		const image = await browserImage(options.apiKey, options.agentDir, line => this.#say(line));
-		if (this.#abort.signal.aborted) return "cancelled";
-		const browser = await RoomBrowser.launch(options.apiKey, image);
+		const say = (line: string) => this.#say(line);
+		const browser = await (options.openBrowser?.(say) ?? sandboxBrowser(options.apiKey, options.agentDir, say));
 		if (this.#cleaning) {
 			// Left while the sandbox was starting: the cleanup ran without it.
 			await browser.close();
@@ -184,7 +189,7 @@ export class JoinRoom {
 		this.#relay = relay;
 	}
 
-	async #watch(tab: CdpTab, browser: RoomBrowser): Promise<string> {
+	async #watch(tab: CdpTab, browser: MeetingBrowser): Promise<string> {
 		let measured = false;
 		while (this.state === "live") {
 			const tick = Promise.withResolvers<void>();
@@ -198,11 +203,9 @@ export class JoinRoom {
 			if (!measured && Date.now() - this.startedAt > 30_000) {
 				measured = true;
 				const stats = await tab.evaluate<unknown>(`window.${STATS}()`).catch(() => null);
-				const rss = await browser.sandbox.commands
-					.run("ps -eo rss=,comm= | awk '$2 ~ /chrome/ {s += $1} END {print int(s / 1024)}'", { timeoutMs: 15_000 })
-					.then(result => result.stdout.trim())
-					.catch(() => "?");
-				this.options.log(`${this.label}: browser RSS ${rss} MiB in ${browser.sandbox.sandboxId}; page ${JSON.stringify(stats)}`);
+				const rss = await browser.rss().catch(() => "?");
+				const here = Math.round(process.memoryUsage().rss / 2 ** 20);
+				this.options.log(`${this.label}: browser RSS ${rss}; this process ${here} MiB; page ${JSON.stringify(stats)}`);
 			}
 		}
 		return "left the meeting";

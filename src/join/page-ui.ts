@@ -18,7 +18,8 @@ export function firstVisible(selectors: readonly string[]): string {
 	})()`;
 }
 
-/** A page expression: the first visible button whose own text is one of `labels`, list order first. */
+/** A page expression: the first visible button whose own text is one of `labels` (an icon's text after
+ *  it allowed), list order first. */
 export function buttonByText(labels: readonly string[]): string {
 	return `(() => {
 		const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
@@ -27,7 +28,7 @@ export function buttonByText(labels: readonly string[]): string {
 			return r.width > 0 && r.height > 0 && el.getAttribute('aria-disabled') !== 'true';
 		});
 		for (const label of ${JSON.stringify(labels.map(label => label.toLowerCase()))}) {
-			const hit = buttons.find((el) => norm(el.innerText) === label);
+			const hit = buttons.find((el) => norm(el.innerText) === label || norm(el.innerText).startsWith(label + ' '));
 			if (hit) return hit;
 		}
 		return null;

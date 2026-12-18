@@ -224,6 +224,8 @@ export type HostCall = {
   setCreate(on: boolean): void;
   /** Turn ⚡ fast mode on or off; the bot answers with `fast`. */
   setFast(on: boolean): void;
+  /** Move the bot into the meeting at `url` (a Google Meet link); this call ends when it goes. */
+  joinCall(url: string): void;
   /** Ask for a ready clip's or export's mp4; it comes as `create-media`. */
   fetchCreateMedia(id: string): void;
   /** One edit of the workspace at `version`, the one the page shows. */
@@ -1038,6 +1040,9 @@ export function startCall(options: CallHostOptions): HostCall {
     },
     setFast(on: boolean) {
       send({ type: "fast", on });
+    },
+    joinCall(url: string) {
+      send({ type: "join", url });
     },
     fetchCreateMedia(id: string) {
       send({ type: "create-play", id });

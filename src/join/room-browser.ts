@@ -41,8 +41,11 @@ const INSTALL = [
 	"export DEBIAN_FRONTEND=noninteractive PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright",
 	'ARCH=$(uname -m | sed "s/x86_64/x64/;s/aarch64/arm64/")',
 	`NODE_DIR=/opt/node-v${NODE_VERSION}-linux-$ARCH`,
+	'export PATH="$NODE_DIR/bin:$PATH"',
 	// The template's apt carries main only, unpatched; playwright's library and font list needs universe and updates.
 	"printf 'deb http://archive.ubuntu.com/ubuntu noble main universe\\ndeb http://archive.ubuntu.com/ubuntu noble-updates main universe\\ndeb http://security.ubuntu.com/ubuntu noble-security main universe\\n' > /etc/apt/sources.list.d/urun-join-universe.list",
+	// The template has no curl; playwright's --with-deps runs apt-get update again for its own list.
+	"apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null",
 	`curl -fsSL https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-$ARCH.tar.gz | tar xz -C /opt`,
 	`"$NODE_DIR/bin/npx" -y playwright@${PLAYWRIGHT_VERSION} install --with-deps chromium >/tmp/pw-install.log 2>&1 || (tail -20 /tmp/pw-install.log; exit 1)`,
 	`ln -sf "$(ls -d /opt/ms-playwright/chromium-*/chrome-linux*/chrome | head -1)" ${CHROME}`,
@@ -160,8 +163,9 @@ export async function bakeBrowser(apiKey: string, file: string, log: (line: stri
 	const source = await createRetrying(() => Sandbox.create(BASE_TEMPLATE, { ...sdkOptions(apiKey, hub), timeoutMs: BAKE_HOLD_MS }), CREATE_RETRY_MS, stillBeing);
 	log(`meeting browser: baking in ${source.sandboxId} on ${new URL(hub).hostname}`);
 	try {
-		await source.commands.run(INSTALL, { user: "root", timeoutMs: INSTALL_TIMEOUT_MS }).catch((error: { stdout?: string; message?: string }) => {
-			throw new Error(`Chromium install failed: ${(error.stdout ?? error.message ?? "").slice(-2000)}`);
+		await source.commands.run(INSTALL, { user: "root", timeoutMs: INSTALL_TIMEOUT_MS }).catch((error: { stdout?: string; stderr?: string; message?: string }) => {
+			const output = `${error.stdout ?? ""}${error.stderr ?? ""}`.trim() || error.message || "";
+			throw new Error(`Chromium install failed: ${output.slice(-2000)}`);
 		});
 		const version = await check(source, "the bake sandbox");
 		const { snapshotId } = await source.createSnapshot({ name: SNAPSHOT_NAME });
@@ -226,8 +230,17 @@ export function bakeInBackground(apiKey: string, agentDir: string, onFailure: (m
 	});
 }
 
+/** What a room uses of its browser. */
+export interface MeetingBrowser {
+	readonly cdp: Cdp;
+	/** Settles with why, once Chromium is gone. */
+	readonly exited: Promise<string>;
+	rss(): Promise<string>;
+	close(): Promise<void>;
+}
+
 /** One running meeting browser: its sandbox, and CDP over Chromium's pipe. */
-export class RoomBrowser {
+export class RoomBrowser implements MeetingBrowser {
 	readonly exited: Promise<string>;
 	#keepalive: ReturnType<typeof setInterval>;
 	#closed = false;
@@ -277,6 +290,12 @@ export class RoomBrowser {
 			await sandbox.kill().catch(() => false);
 			throw error;
 		}
+	}
+
+	/** Chromium's resident memory in its sandbox, e.g. "1180 MiB in s…". */
+	async rss(): Promise<string> {
+		const result = await this.sandbox.commands.run("ps -eo rss=,comm= | awk '$2 ~ /chrome/ {s += $1} END {print int(s / 1024)}'", { timeoutMs: 15_000 });
+		return `${result.stdout.trim()} MiB in ${this.sandbox.sandboxId}`;
 	}
 
 	/** Closes Chromium and kills its sandbox. */

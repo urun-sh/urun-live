@@ -12,7 +12,7 @@
  *        media-tags | share {target:"browser"|"computer", on} | control {human} |
  *        input {kind, ...} (human-input.ts) | avatar-direct {room, on} | stop |
  *        create {on} | create-play {id} | create-edit {version, op} | create-export {aspect} |
- *        fast {on}
+ *        fast {on} | join {url}
  *   out: status | ready {sessionId} | transcript {who, text} |
  *        state {mic, camera, botVideo} | voices {voices: [{id, label, hint?}], voice} |
  *        share {browser, computer} | screen {on, title, source} | control {human, source?} |
@@ -107,6 +107,8 @@ export interface BridgeHandlers {
 	onCreate(frame: CreateIn): void;
 	/** The caller's ⚡ toggle: fast mode on or off. */
 	onFast(on: boolean): void;
+	/** The caller's "Join a call": move the call into the meeting at `url`. */
+	onJoin(url: string): void;
 	/** The socket closed (either side); not called after a local `end()`. */
 	onClose(): void;
 }
@@ -215,6 +217,7 @@ export class BridgeAudio {
 				if (op) handlers.onCreate({ type: "create-edit", version: record.version as number, op });
 			} else if (record.type === "create-export" && isAspect(record.aspect)) handlers.onCreate({ type: "create-export", aspect: record.aspect });
 			else if (record.type === "fast" && typeof record.on === "boolean") handlers.onFast(record.on);
+			else if (record.type === "join" && typeof record.url === "string") handlers.onJoin(record.url);
 		});
 		socket.addEventListener("error", () => {
 			// The close event that follows reports the failure.

@@ -158,6 +158,8 @@ export interface BridgeTarget {
 }
 
 export class LiveController {
+	/** The caller's "Join a call" from the page (`join {url}` on the bridge); the extension moves the call there. */
+	onJoinRequest: ((url: string) => void) | undefined;
 	#pi: ExtensionAPI;
 	#ctx: ExtensionContext | undefined;
 	#connection: LiveConnection | undefined;
@@ -903,6 +905,7 @@ export class LiveController {
 			onInput: input => this.#guard(() => this.#humanInput(input)),
 			onCreate: frame => this.#guard(() => this.#onCreateFrame(frame)),
 			onFast: on => this.#guard(() => this.setFast(on)),
+			onJoin: url => this.#guard(() => this.onJoinRequest?.(url)),
 			onAvatarDirect: (room, on) =>
 				this.#guard(() => {
 					if (room !== this.#avatarGrant?.grant.room) return;
