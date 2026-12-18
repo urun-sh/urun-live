@@ -15,4 +15,5 @@ export const teams = vexaDriver({
 	match: teamsUrl,
 	watch: (page, onRemoval) => startTeamsRemovalMonitor(page, onRemoval),
 	leave: page => leaveMicrosoftTeams(page),
+	unmute: '#microphone-button[aria-label^="Unmute"]',
 });

@@ -48,6 +48,8 @@ export interface RoomOptions {
 	openBrowser?: (say: (line: string) => void) => Promise<MeetingBrowser>;
 	/** Where the join layer's checkpoint screenshots go (PNG bytes); dropped by default. */
 	onCheckpoint?: (name: string, png: Buffer) => void;
+	/** The join layer's own step-by-step lines; dropped by default (`log` hears the room's). */
+	trace?: (line: string) => void;
 }
 
 async function sandboxBrowser(apiKey: string, agentDir: string, say: (line: string) => void): Promise<MeetingBrowser> {
@@ -135,7 +137,7 @@ export class JoinRoom {
 			url: options.url,
 			name: options.name,
 			onStatus: text => this.#say(text),
-			log: line => this.options.log(`${this.label}: ${line}`),
+			log: line => this.options.trace?.(line),
 			onCheckpoint: async (shotPage, name) => {
 				if (options.onCheckpoint) options.onCheckpoint(name, await shotPage.screenshot());
 			},

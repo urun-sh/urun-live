@@ -1,3 +1,5 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/msteams/admission.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
+// urun-live changes: Playwright types from playwright-core.
 import { AdmissionError } from "../shared/admission";
 import type { Page } from "playwright-core"
 import { log, callAwaitingAdmissionCallback } from "../_host";

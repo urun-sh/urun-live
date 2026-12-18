@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/msteams/selectors.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 // Centralized MS Teams selectors and indicators for the JOIN layer
 // (join / admission / leave / removal). Speaker-detection and caption
 // selectors are recording concerns and stay OUTSIDE this brick.

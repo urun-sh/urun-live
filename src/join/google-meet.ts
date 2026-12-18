@@ -17,6 +17,7 @@ export const googleMeet = vexaDriver({
 	match: googleMeetUrl,
 	watch: (page, onRemoval) => startGoogleRemovalMonitor(page, onRemoval),
 	leave: page => leaveGoogleMeet(page),
+	unmute: 'button[aria-label*="Turn on microphone"]',
 	// A refused knock is not retried as a fresh guest: each knock is a request a person sees.
 	maxKnocks: 1,
 });

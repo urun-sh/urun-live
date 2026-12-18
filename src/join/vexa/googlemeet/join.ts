@@ -1,3 +1,5 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/join.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
+// urun-live changes: Playwright types from playwright-core; checkpoint screenshots go through _host's hook; getComputedStyle(btn) for strict DOM types.
 import type { Page, ElementHandle } from "playwright-core"
 import { log, randomDelay, callJoiningCallback, checkpoint } from "../_host";
 import { BotConfig } from "../_host";
@@ -106,7 +108,7 @@ export function findLobbyPrimaryCta(opts: LobbyCtaScanOptions): LobbyCtaScan {
     if (btn.closest("[hidden]") !== null) continue;
     const rect = btn.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
-    const style = btn.ownerDocument.defaultView.getComputedStyle(btn);
+    const style = getComputedStyle(btn);
     if (style.visibility === "hidden" || style.display === "none" || style.opacity === "0") continue;
     // Icon affordance, in any language.
     if (btn.querySelector(opts.iconGlyphSelector) !== null) continue;
@@ -461,6 +463,18 @@ export async function joinGoogleMeeting(
     log("📸 Screenshot taken: After join click (authenticated)");
   } else {
     // Anonymous flow: enter bot name and ask to join
+    // urun-live: Meet's guest page (late 2026) may first ask whether to sign in; the name field comes after
+    // "Continue as guest". Whichever shows first decides; the other wait is dropped.
+    const guestChoice = page.getByRole("button", { name: /continue as guest|join as a guest/i }).first();
+    const firstSeen = await Promise.race([
+      guestChoice.waitFor({ state: "visible", timeout: 60000 }).then(() => "guest", () => "none"),
+      page.waitForSelector(googleNameInputSelectors.join(", "), { state: "visible", timeout: 60000 }).then(() => "name", () => "none"),
+    ]);
+    if (firstSeen === "guest") {
+      const guestHandle = await guestChoice.elementHandle();
+      if (guestHandle) await clickHandle(guestHandle, "continue as guest");
+      log("Chose to continue as a guest.");
+    }
     log("Attempting to find name input field...");
 
     const { handle: nameHandle, selector: nameFieldSelector } = await waitForAnySelector(

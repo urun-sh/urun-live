@@ -1,3 +1,5 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/zoom/prejoin-state.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
+// urun-live changes: Playwright types from playwright-core.
 /**
  * What the Zoom web client shows between navigation and the guest name field.
  *

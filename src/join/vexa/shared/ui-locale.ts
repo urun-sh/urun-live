@@ -1,3 +1,5 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/shared/ui-locale.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
+// urun-live changes: Playwright types from playwright-core.
 /**
  * The bot's UI language: pinned to English, then checked on the page.
  *

@@ -1,6 +1,6 @@
 // Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/humanized/humanizedInteraction.ts
 // at 6b26f7b9 (Apache-2.0; see NOTICE). urun-live change: a trajectory replays through
-// X11Input.moveRelSequence (one xdotool chain on a remote display).
+// X11Input.moveRelSequence (one xdotool chain on a remote display); Playwright types from playwright-core.
 //
 // Clean-room humanized interaction orchestrator (Apache-2.0).
 //

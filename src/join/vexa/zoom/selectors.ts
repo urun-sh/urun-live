@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/zoom/selectors.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 // Zoom Web Client (browser-based) selectors — verified from live DOM inspection
 // Navigate to: https://app.zoom.us/wc/MEETING_ID/join?pwd=PASSWORD
 //

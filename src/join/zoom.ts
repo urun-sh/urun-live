@@ -16,4 +16,5 @@ export const zoom = vexaDriver({
 	match: zoomUrl,
 	watch: (page, onRemoval) => startZoomRemovalMonitor(page, onRemoval),
 	leave: page => leaveZoomMeeting(page),
+	unmute: 'button[aria-label="unmute my microphone" i]',
 });

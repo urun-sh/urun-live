@@ -46,6 +46,17 @@ export function joinError(error: unknown): JoinOutcome {
 	return { outcome: "join_failure", detail };
 }
 
+async function turnOnMicrophone(page: Page, selector: string, request: JoinRequest): Promise<void> {
+	const button = page.locator(selector).first();
+	try {
+		await button.waitFor({ state: "visible", timeout: 5_000 });
+		await button.click({ timeout: 5_000 });
+		request.log("microphone turned on");
+	} catch {
+		request.log(`no muted microphone control (${selector}); the microphone is taken to be on`);
+	}
+}
+
 export interface VexaService {
 	label: string;
 	hosts: string;
@@ -57,6 +68,9 @@ export interface VexaService {
 	leave(page: Page): Promise<unknown>;
 	/** Google Meet: knocks at most this many times (Vexa re-knocks as a fresh guest by default). */
 	maxKnocks?: number;
+	/** The in-call control that turns the bot's microphone on. Vexa's joins are a recorder's and leave
+	 *  the microphone muted; the bot speaks, so it unmutes once admitted. */
+	unmute: string;
 }
 
 export function vexaDriver(service: VexaService): JoinDriver {
@@ -80,7 +94,10 @@ export function vexaDriver(service: VexaService): JoinDriver {
 						onCheckpoint: (shotPage, path) => request.onCheckpoint(shotPage, path.replace(/^.*\//, "").replace(/\.png$/, "")),
 					},
 				});
-				if (result.admitted) return { outcome: "admitted", ms: Date.now() - started };
+				if (result.admitted) {
+					await turnOnMicrophone(page, service.unmute, request);
+					return { outcome: "admitted", ms: Date.now() - started };
+				}
 				return { outcome: "lobby_timeout", detail: `nobody admitted me within ${ADMISSION_TIMEOUT_MS / 60_000} minutes` };
 			} catch (error) {
 				return joinError(error);

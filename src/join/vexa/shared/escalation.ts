@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/shared/escalation.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 import { spawn } from 'child_process';
 import { existsSync } from 'fs';
 import { log, callNeedsHumanHelpCallback } from '../_host';

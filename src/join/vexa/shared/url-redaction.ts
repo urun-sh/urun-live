@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/shared/url-redaction.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 /**
  * Meeting-URL redaction — what a meeting link may look like once it leaves the join itself.
  *

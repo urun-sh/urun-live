@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/humanized/index.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 // Humanized Google Meet input (clean-room, Apache-2.0).
 // Public surface for the join flow.
 

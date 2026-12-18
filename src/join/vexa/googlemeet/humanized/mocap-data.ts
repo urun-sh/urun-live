@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/humanized/mocap-data.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 // GENERATED FILE — do not edit by hand. Regenerate with:
 //   node generate-mocap.mjs > mocap-data.ts
 // Synthetic, clean-room mocap library (Apache-2.0). No third-party data.

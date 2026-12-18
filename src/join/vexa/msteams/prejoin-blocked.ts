@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/msteams/prejoin-blocked.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 /**
  * The Teams pre-join "Join now" gate.
  *
