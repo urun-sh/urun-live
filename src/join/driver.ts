@@ -7,6 +7,7 @@ import type { Page } from "playwright-core";
 import { googleMeet } from "./google-meet";
 import { jitsi } from "./jitsi";
 import { teams } from "./teams";
+import type { Platform } from "./vexa";
 import { zoom } from "./zoom";
 
 export type JoinOutcome =
@@ -40,6 +41,8 @@ export interface JoinDriver {
 	readonly label: string;
 	/** Hosts it takes, for the refusal that lists what is supported. */
 	readonly hosts: string;
+	/** Vexa's name for the service: what its client offers the bot (Present on Google Meet and Teams). */
+	readonly platform?: Platform;
 	/** The link normalised to the one this driver opens, or null when it is not this service's. */
 	match(link: string): string | null;
 	/** Opens the link in `page` and asks to join, then waits for the host's answer. */
