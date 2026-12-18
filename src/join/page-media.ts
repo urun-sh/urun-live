@@ -21,7 +21,7 @@ export const PAGE_MEDIA_SCRIPT = `(() => {
   if (window.__urunJoinMedia) return;
   window.__urunJoinMedia = true;
   const RATE = ${PCM_RATE};
-  const stats = { earTracks: 0, earChunks: 0, spoken: 0, flushedMs: 0, senders: 0 };
+  const stats = { earTracks: 0, earChunks: 0, earPeak: 0, spoken: 0, flushedMs: 0, senders: 0 };
 
   const WORKLET = \`
     class UrunJoinEars extends AudioWorkletProcessor {
@@ -74,6 +74,7 @@ export const PAGE_MEDIA_SCRIPT = `(() => {
       ears = new AudioWorkletNode(ctx, 'urun-join-ears');
       ears.port.onmessage = (event) => {
         stats.earChunks++;
+        for (let i = 0; i < event.data.length; i++) { const v = Math.abs(event.data[i]); if (v > stats.earPeak) stats.earPeak = v; }
         const send = window.${EARS_BINDING};
         if (typeof send === 'function') send(toBase64(event.data));
       };
@@ -187,8 +188,36 @@ export const PAGE_MEDIA_SCRIPT = `(() => {
     stats.flushedMs += dropped;
     return dropped;
   };
-  window.${STATS} = () => {
+  // The counters, and each connection's state, its nominated candidate pair and its audio RTP bytes:
+  // whether the meeting carries audio at all (item 4425: a guest alone in its call gets 0 bytes in).
+  window.${STATS} = async () => {
     const ctx = audio && audio.ctx;
-    return { ...stats, state: ctx ? ctx.state : 'idle', queuedMs: ctx ? Math.max(0, Math.round((next - ctx.currentTime) * 1000)) : 0 };
+    let rtpIn = 0, rtpOut = 0;
+    const pairs = [];
+    const reports = await Promise.all([...peers].map((pc) => pc.getStats().catch(() => null)));
+    for (const report of reports) {
+      if (!report) continue;
+      report.forEach((s) => {
+        if (s.type === 'candidate-pair' && s.nominated) {
+          const local = report.get(s.localCandidateId), remote = report.get(s.remoteCandidateId);
+          pairs.push(s.state + ' ' + (local ? local.candidateType + '/' + local.protocol : '?') + '>' + (remote ? remote.candidateType + ' ' + remote.address + ':' + remote.port : '?'));
+        }
+        if (s.kind !== 'audio') return;
+        if (s.type === 'inbound-rtp') rtpIn += s.bytesReceived || 0;
+        if (s.type === 'outbound-rtp') rtpOut += s.bytesSent || 0;
+      });
+    }
+    const out = {
+      ...stats,
+      earPeak: Math.round(stats.earPeak * 1000) / 1000,
+      rtpIn,
+      rtpOut,
+      pcs: [...peers].map((pc) => pc.connectionState + '/' + pc.iceConnectionState).join(','),
+      pairs: pairs.join(','),
+      state: ctx ? ctx.state : 'idle',
+      queuedMs: ctx ? Math.max(0, Math.round((next - ctx.currentTime) * 1000)) : 0,
+    };
+    stats.earPeak = 0;
+    return out;
   };
 })()`;
