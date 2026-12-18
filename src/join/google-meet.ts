@@ -13,6 +13,13 @@ const GUEST_BUTTON_TEXT = ["Continue as guest", "Join as a guest"];
 const CAMERA_ON = ['[aria-label*="Turn off camera"]'];
 const MIC_OFF = ['[aria-label*="Turn on microphone"]'];
 const LEAVE_BUTTON = ['button[aria-label="Leave call"]', 'button[aria-label*="Leave call"]'];
+const CAMERA_OFF = ['[aria-label*="Turn on camera"]'];
+const PRESENT_BUTTON = ['button[aria-label*="Share screen"]', 'button[aria-label*="Present now"]', 'button[data-tooltip*="Share screen"]', 'button[data-tooltip*="Present now"]'];
+const STOP_PRESENTING = ['button[aria-label*="Stop presenting"]', 'button[aria-label*="Stop sharing"]'];
+const STOP_PRESENTING_TEXT = ["Stop presenting", "Stop sharing"];
+/** Some Meet builds ask what to present before the browser's own picker (here getDisplayMedia answers). */
+const PRESENT_MENU_TEXT = ["Your entire screen", "Entire screen", "A window", "A tab"];
+const UI_WAIT_MS = 10_000;
 const BLOCKED = [
 	"you can't join this video call",
 	"you cannot join this video call",
@@ -113,6 +120,50 @@ async function join(tab: CdpTab, url: string, name: string, onStatus: (text: str
 	return { outcome: "lobby_timeout", detail: `no one let me in within ${ADMISSION_TIMEOUT_MS / 60_000} minutes` };
 }
 
+/** Polls the page expression `finder` until it finds an element, for at most `ms`. */
+async function waitFor(tab: CdpTab, finder: string, ms: number): Promise<boolean> {
+	const deadline = Date.now() + ms;
+	for (;;) {
+		if (await tab.evaluate<boolean>(`!!${finder}`).catch(() => false)) return true;
+		if (Date.now() > deadline) return false;
+		await sleep(250);
+	}
+}
+
+/** Meet hides its toolbar until the pointer moves. */
+function showToolbar(tab: CdpTab): Promise<void> {
+	return tab.moveMouse(640, 600 + (Math.random() > 0.5 ? 1 : -1)).catch(() => {});
+}
+
+const presenting = `(${firstVisible(STOP_PRESENTING)} || ${buttonByText(STOP_PRESENTING_TEXT)})`;
+
+async function cameraOn(tab: CdpTab): Promise<boolean> {
+	await showToolbar(tab);
+	if (await tab.evaluate<boolean>(`!!${firstVisible(CAMERA_ON)}`).catch(() => false)) return true;
+	if (!(await tab.click(firstVisible(CAMERA_OFF)))) return false;
+	return waitFor(tab, firstVisible(CAMERA_ON), UI_WAIT_MS);
+}
+
+async function startPresenting(tab: CdpTab): Promise<boolean> {
+	await showToolbar(tab);
+	if (await tab.evaluate<boolean>(`!!${presenting}`).catch(() => false)) return true;
+	if (!(await tab.click(firstVisible(PRESENT_BUTTON)))) return false;
+	const deadline = Date.now() + UI_WAIT_MS;
+	while (Date.now() < deadline) {
+		if (await tab.evaluate<boolean>(`!!${presenting}`).catch(() => false)) return true;
+		await tab.click(buttonByText(PRESENT_MENU_TEXT)).catch(() => false);
+		await sleep(250);
+	}
+	return false;
+}
+
+async function stopPresenting(tab: CdpTab): Promise<boolean> {
+	await showToolbar(tab);
+	const stopped = `(${presenting} ? null : document)`;
+	if (!(await tab.click(presenting).catch(() => false))) return tab.evaluate<boolean>(`!!${stopped}`).catch(() => false);
+	return waitFor(tab, stopped, UI_WAIT_MS);
+}
+
 export const googleMeet: JoinDriver = {
 	label: "Google Meet",
 	hosts: "meet.google.com",
@@ -129,4 +180,7 @@ export const googleMeet: JoinDriver = {
 		// Meet may ask whether to end the call for everyone; a guest just leaves.
 		await tab.click(buttonByText(["Just leave the call", "Leave call", "Leave"])).catch(() => false);
 	},
+	cameraOn,
+	startPresenting,
+	stopPresenting,
 };
