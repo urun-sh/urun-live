@@ -1,0 +1,203 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/zoom-capture/src/zoom-chat.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
+// The one change: the sender/text hash separator is the escape \0, not the raw NUL byte (which made git treat the file as binary).
+/**
+ * Zoom Web chat reader — SHARED browser module (bot + extension).
+ *
+ * Watches the Zoom Web chat panel and emits each new message as a structured
+ * { sender, text } pair. The extension wraps these into capture.v1 `chat`
+ * MeetingEvents (kind:'chat', speaker:sender, text). No audio, no network here —
+ * pure DOM observation, like zoom-speakers.
+ *
+ * Zoom's chat DOM changes across builds, so extraction is defensive: several
+ * candidate container/sender/text selectors, plus a heuristic fallback (within a
+ * message node, the short text is the sender, the long text is the body). The
+ * chat panel must be OPEN for messages to exist in the DOM. getState() surfaces
+ * what matched so selectors can be tuned from live telemetry.
+ */
+
+export interface ZoomChatMessage { sender: string; text: string }
+
+export interface ZoomChatOptions {
+  log?: (m: string) => void;
+  onMessage: (msg: ZoomChatMessage) => void;
+}
+
+export interface ZoomChat {
+  destroy(): void;
+  getState(): {
+    matchedContainer: string | null;
+    seen: number;
+    recent: ZoomChatMessage[];
+    candidates: Array<{ sel: string; count: number }>;
+  };
+}
+
+// Candidate selectors, most-specific first. Zoom has used several over time.
+const CONTAINER_SELECTORS = [
+  '[aria-label="Chat Message List"]',
+  '.chat-virtuoso-wrapper',
+  '#chat-list-content',
+  '.chat-list-content',
+  '.chat-container__chat-list',
+  '[class*="chat-list"]',
+  '[class*="chat-message-list"]',
+];
+const MESSAGE_SELECTORS = [
+  '[id^="chat-message-"]',
+  '.new-chat-message__container',
+  '[class*="chat-message-item"]',
+  '[class*="chatMessage"]',
+  'div[data-index]',
+];
+const SENDER_SELECTORS = [
+  '.chat-message-text__user-name',
+  '[class*="user-name"]',
+  '[class*="userName"]',
+  '[class*="sender"]',
+  '[class*="display-name"]',
+];
+const TEXT_SELECTORS = [
+  '[class*="chat-message-text"]',
+  '[class*="message-text"]',
+  '[class*="messageText"]',
+  '.text-wrapper',
+  '[class*="text-content"]',
+];
+
+export function createZoomChat(opts: ZoomChatOptions): ZoomChat {
+  const log = opts.log || (() => {});
+  const seenNodes = new WeakSet<Element>();
+  const seenHashes = new Set<string>();
+  const recent: ZoomChatMessage[] = [];
+  let matchedContainer: string | null = null;
+  let container: Element | null = null;
+
+  const firstText = (root: Element, selectors: string[]): string => {
+    for (const s of selectors) {
+      const el = root.querySelector(s);
+      const t = el?.textContent?.trim();
+      if (t) return t;
+    }
+    return '';
+  };
+
+  const senderFromAria = (node: Element): string => {
+    // Zoom labels rows like "Barbara W. said to Everyone at 10:42 AM: Hi".
+    let cur: Element | null = node;
+    for (let i = 0; i < 4 && cur; i++, cur = cur.parentElement) {
+      const al = cur.getAttribute?.('aria-label') || '';
+      const m = al.match(/^(.+?)\s+(?:said|to\s+Everyone|to\s+[A-Z])/i);
+      if (m && m[1].trim()) return m[1].trim();
+    }
+    return '';
+  };
+
+  const extract = (node: Element): ZoomChatMessage | null => {
+    let text = firstText(node, TEXT_SELECTORS);
+    let sender = firstText(node, SENDER_SELECTORS);
+
+    // Sender is grouped: Zoom shows one header for a run of messages from the
+    // same person. So if it isn't inside this node, climb ancestors (the group
+    // wrapper carries the header), then fall back to the row's aria-label.
+    if (!sender) {
+      let cur: Element | null = node.parentElement;
+      for (let i = 0; i < 4 && cur && !sender; i++, cur = cur.parentElement) sender = firstText(cur, SENDER_SELECTORS);
+    }
+    if (!sender) sender = senderFromAria(node);
+
+    // Body fallback: largest leaf text in the node.
+    if (!text) {
+      const frags = Array.from(node.querySelectorAll('*'))
+        .map((e) => (e.childElementCount === 0 ? (e.textContent || '').trim() : ''))
+        .filter((t) => t.length > 0);
+      if (!frags.length) return null;
+      const longest = frags.reduce((a, b) => (b.length > a.length ? b : a), '');
+      text = longest;
+      if (!sender) {
+        const shortName = frags.find((f) => f !== longest && f.length <= 40 && !/^\d{1,2}:\d{2}/.test(f));
+        if (shortName) sender = shortName;
+      }
+    }
+    // Strip a trailing timestamp Zoom appends to the sender row ("Name  10:42").
+    sender = sender.replace(/\s*\d{1,2}:\d{2}\s*(AM|PM)?\s*$/i, '').trim() || 'Unknown';
+    if (!text) return null;
+    return { sender, text };
+  };
+
+  // Structural dump of one message node — descendant tag.class[aria] + short
+  // text — so selectors can be tuned against the real (changing) Zoom DOM.
+  const dumpNode = (node: Element): string[] =>
+    Array.from(node.querySelectorAll('*')).slice(0, 25).map((e) => {
+      const cls = (e.getAttribute('class') || '').slice(0, 50);
+      const aria = e.getAttribute('aria-label');
+      const t = e.childElementCount === 0 ? (e.textContent || '').trim().slice(0, 30) : '';
+      return `${e.tagName.toLowerCase()}${cls ? '.' + cls : ''}${aria ? '[al=' + aria.slice(0, 40) + ']' : ''}${t ? ' »' + t : ''}`;
+    });
+
+  const emit = (node: Element) => {
+    if (seenNodes.has(node)) return;
+    seenNodes.add(node);
+    const msg = extract(node);
+    if (!msg) return;
+    const hash = `${msg.sender}\0${msg.text}`;
+    if (seenHashes.has(hash)) return; // virtuoso re-renders the same item on scroll
+    seenHashes.add(hash);
+    recent.push(msg);
+    if (recent.length > 30) recent.shift();
+    log(`chat ${msg.sender}: ${msg.text.slice(0, 60)}`);
+    try { opts.onMessage(msg); } catch { /* never break capture */ }
+  };
+
+  const scanMessages = (root: ParentNode) => {
+    for (const sel of MESSAGE_SELECTORS) {
+      const nodes = root.querySelectorAll(sel);
+      if (nodes.length) { nodes.forEach((n) => emit(n)); return; }
+    }
+  };
+
+  const findContainer = (): Element | null => {
+    for (const sel of CONTAINER_SELECTORS) {
+      const el = document.querySelector(sel);
+      if (el) { matchedContainer = sel; return el; }
+    }
+    return null;
+  };
+
+  // The chat panel mounts/unmounts as the user toggles it — poll for the
+  // container, (re)attach the observer, and rescan existing messages.
+  const observer = new MutationObserver(() => { if (container) scanMessages(container); });
+  const attach = () => {
+    const found = findContainer();
+    if (found && found !== container) {
+      container = found;
+      observer.disconnect();
+      observer.observe(container, { childList: true, subtree: true });
+      scanMessages(container);
+      log(`chat container matched: ${matchedContainer}`);
+    } else if (found) {
+      scanMessages(container!);
+    }
+  };
+  attach();
+  const poll = window.setInterval(attach, 2000);
+
+  return {
+    destroy() { window.clearInterval(poll); observer.disconnect(); },
+    getState() {
+      let sample: { sel: string; structure: string[] } | null = null;
+      if (container) {
+        for (const sel of MESSAGE_SELECTORS) {
+          const n = container.querySelector(sel);
+          if (n) { sample = { sel, structure: dumpNode(n) }; break; }
+        }
+      }
+      return {
+        matchedContainer,
+        seen: seenHashes.size,
+        recent: recent.slice(-10),
+        candidates: CONTAINER_SELECTORS.map((sel) => ({ sel, count: document.querySelectorAll(sel).length })),
+        sample,
+      };
+    },
+  };
+}

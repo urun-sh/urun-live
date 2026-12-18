@@ -77,8 +77,6 @@ export interface VexaService {
 }
 
 export function vexaDriver(service: VexaService): JoinDriver {
-	// Vexa's chat modules read and post Google Meet's and Jitsi's own chat.
-	const chat = service.platform === "google_meet" || service.platform === "jitsi" ? service.platform : undefined;
 	return {
 		label: service.label,
 		hosts: service.hosts,
@@ -114,9 +112,7 @@ export function vexaDriver(service: VexaService): JoinDriver {
 		async leave(page: Page): Promise<void> {
 			await service.leave(page);
 		},
-		...(chat && {
-			readChat: (page: Page, name: string, onMessage: (message: MeetingChatMessage) => void) => readMeetingChat(page, chat, name, onMessage),
-			sendChat: (page: Page, text: string) => sendMeetingChat(page, chat, text),
-		}),
+		readChat: (page: Page, name: string, onMessage: (message: MeetingChatMessage) => void) => readMeetingChat(page, service.platform, name, onMessage),
+		sendChat: (page: Page, text: string) => sendMeetingChat(page, service.platform, text),
 	};
 }
