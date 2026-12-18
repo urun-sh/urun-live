@@ -66,10 +66,10 @@ export interface VexaService {
 	watch(page: Page, onRemoval: () => void): () => void;
 	/** Vexa's guest leave for the service. */
 	leave(page: Page): Promise<unknown>;
-	/** Google Meet: each re-knock starts from a fresh guest state (cookies and storage wiped). Meet refuses
-	 *  a random share of guest knocks (Vexa's refusal.ts); a refused knock never reaches the host, so
-	 *  Vexa's default of 10 knocks applies. */
-	freshKnocks?: boolean;
+	/** Google Meet: knocks per join. Meet refuses a random share of guest knocks (Vexa's refusal.ts) and a
+	 *  refused knock never reaches the host, so the bot knocks again; each re-knock keeps the guest state
+	 *  (Vexa's matrix had the wipe doing worse). */
+	maxKnocks?: number;
 	/** The in-call control that turns the bot's microphone on. Vexa's joins are a recorder's and leave
 	 *  the microphone muted; the bot speaks, so it unmutes once admitted. */
 	unmute: string;
@@ -88,7 +88,7 @@ export function vexaDriver(service: VexaService): JoinDriver {
 					platform: service.platform,
 					botName: request.name,
 					waitingRoomTimeoutMs: ADMISSION_TIMEOUT_MS,
-					googleKnock: service.freshKnocks ? { wipe: true } : undefined,
+					googleKnock: service.maxKnocks ? { maxKnocks: service.maxKnocks } : undefined,
 					hooks: {
 						onState: state => request.onStatus(STATUS[state]),
 						onLog: line => request.log(line),

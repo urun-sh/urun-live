@@ -1,4 +1,4 @@
-/** Google Meet as a guest, through Vexa's Meet flow (vexa/googlemeet): humanized X11 input, up to 10 knocks. */
+/** Google Meet as a guest, through Vexa's Meet flow (vexa/googlemeet): humanized X11 input, up to 20 knocks. */
 import { leaveGoogleMeet, startGoogleRemovalMonitor } from "./vexa";
 import { linkOn, vexaDriver } from "./vexa-driver";
 
@@ -18,5 +18,6 @@ export const googleMeet = vexaDriver({
 	watch: (page, onRemoval) => startGoogleRemovalMonitor(page, onRemoval),
 	leave: page => leaveGoogleMeet(page),
 	unmute: 'button[aria-label*="Turn on microphone"]',
-	freshKnocks: true,
+	// Vexa's most. Live on item 4425 one join took 17 refused knocks before admission.
+	maxKnocks: 20,
 });
