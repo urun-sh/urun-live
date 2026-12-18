@@ -62,9 +62,9 @@ export class PageVideo {
 		return target.addInitScript(virtualCameraScript(name));
 	}
 
-	/** Turns the meeting camera on (it shows the card until the avatar runs). */
+	/** Turns the meeting camera on (it shows the card until the avatar runs); never rejects. */
 	async startCamera(): Promise<void> {
-		const on = await enableCamera(this.page, this.log);
+		const on = await enableCamera(this.page, this.log).catch(() => false);
 		this.log(on ? "camera on" : "camera did not turn on; the meeting sees no video from me");
 	}
 
@@ -94,7 +94,8 @@ export class PageVideo {
 		const done = () => {
 			this.#inFlight[tag]--;
 		};
-		this.page.evaluate(`window.${VIDEO_PUSH}(${tag},${JSON.stringify(Buffer.from(unit).toString("base64"))},${waitMs})`).then(done, done);
+		const b64 = Buffer.from(unit.buffer, unit.byteOffset, unit.byteLength).toString("base64");
+		this.page.evaluate(`window.${VIDEO_PUSH}(${tag},"${b64}",${waitMs})`).then(done, done);
 	}
 
 	/** A JSON frame from the call: the `media` ack, `state` (botVideo) and `screen` (on) matter here. */

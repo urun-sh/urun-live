@@ -1,9 +1,7 @@
 src/home/ adapts code from Orca (https://github.com/urun-sh/orca, commit da73acc), MIT License, Copyright (c) 2026 Lovecast Inc.
 
-src/join/vexa/ adapts code from Vexa (https://github.com/Vexa-ai/vexa), Apache License 2.0, Copyright 2025-2026 Vexa.ai Inc. and the Vexa contributors. Each file there names the upstream file and commit it came from and what uRun changed; the license is src/join/vexa/LICENSE.
-
 The desktop app (app/) bundles FFmpeg (https://ffmpeg.org) under the GNU Lesser General Public License, an LGPL build with no GPL or non-free part and dynamically linked. The app's Help menu opens its notice, which has the license, where its source is, and the offer of it; app/scripts/stage-ffmpeg.mjs pins the exact build.
 
 On Linux the desktop app can download Cisco's OpenH264 binary (https://www.openh264.org) at the user's request, and uses it through a loader of its own (app/scripts/openh264-loader.c). OpenH264 Video Codec provided by Cisco Systems, Inc. Cisco's licence for its binary, with the AVC/H.264 Patent Portfolio License Notice, is app/scripts/OPENH264-BINARY-LICENSE.txt and the Linux app's ffmpeg notice.
 
-src/join/vexa/ is vendored from Vexa (https://github.com/Vexa-ai/vexa), core/meetings/modules/join/src/ at commit 6b26f7b9, keeping its upstream paths: Copyright 2025-2026 Vexa.ai Inc. and the Vexa contributors, Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Each file names its upstream path; the files urun-live changed say what changed.
+src/join/vexa/ is vendored from Vexa (https://github.com/Vexa-ai/vexa), core/meetings/modules/join/src/ at commit 6b26f7b9, keeping its upstream paths, and screen-content.ts and screen-share.ts from services/vexa-bot/core/src/services/ at commit 90e5c726 (v0.10.7): Copyright 2025-2026 Vexa.ai Inc. and the Vexa contributors, Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0; src/join/vexa/LICENSE). Each file names its upstream path; the files urun-live changed say what changed.

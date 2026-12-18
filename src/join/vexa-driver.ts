@@ -63,6 +63,7 @@ export function vexaDriver(service: VexaService): JoinDriver {
 	return {
 		label: service.label,
 		hosts: service.hosts,
+		platform: service.platform,
 		match: link => service.match(link),
 		async join(page: Page, request: JoinRequest): Promise<JoinOutcome> {
 			const started = Date.now();

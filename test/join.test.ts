@@ -8,6 +8,7 @@ import { googleMeetUrl } from "../src/join/google-meet";
 import { FLUSH, SPEAK } from "../src/join/page-media";
 import { JoinRoom } from "../src/join/room";
 import type { MeetingBrowser } from "../src/join/room-browser";
+import { AVATAR_ON, VIDEO_PUSH } from "../src/join/vexa/screen-content";
 
 describe("meeting links", () => {
 	it("normalises what people paste as a Google Meet link", () => {
@@ -173,6 +174,16 @@ describe("the room", () => {
 		await until(() => fake.evaluated.includes(`window.${FLUSH}()`));
 		await until(() => relayed.some(frame => frame.type === "transcript" && frame.text === "stop, leave please"));
 		expect(call.binary.length).toBe(1);
+
+		// The room asked for video; once the call acks, frames are tagged: 0 the voice, 1 the avatar.
+		expect(call.text).toContainEqual({ type: "media", video: "h264" });
+		call.socket?.send(JSON.stringify({ type: "media", video: "h264" }));
+		call.socket?.send(new Uint8Array([0, 9, 9]));
+		await until(() => fake.evaluated.includes(`window.${SPEAK}("CQk=")`));
+		call.socket?.send(new Uint8Array([1, 0, 0, 1, 0x65, 0x88]));
+		await until(() => fake.evaluated.some(expression => expression.startsWith(`window.${VIDEO_PUSH}(1,"AAABZYg=",`)));
+		call.socket?.send(JSON.stringify({ type: "state", mic: "on", camera: "off", botVideo: "on" }));
+		await until(() => fake.evaluated.includes(`window.${AVATAR_ON}(true)`));
 
 		// The host's stop: the call is told to stop, the meeting left, the browser closed.
 		hostSocket?.send(JSON.stringify({ type: "stop" }));

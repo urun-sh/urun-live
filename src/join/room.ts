@@ -2,8 +2,10 @@
  * `/urun-live join <link>`: the bot in someone else's meeting. A browser in a uRun sandbox
  * (room-browser.ts) joins the meeting as a guest through the link's driver, then the voice call starts
  * as a bridge call whose host is this room, on a loopback socket: the meeting's audio is the call's
- * mic and the call's voice is the page's microphone (page-media.ts). Until the room asks for video,
- * bridge frames are untagged PCM16 24 kHz both ways (bridge-audio.ts).
+ * mic and the call's voice is the page's microphone (page-media.ts). The room asks the call for video
+ * as the bridge opens; until the call acks, bridge frames are untagged PCM16 24 kHz both ways
+ * (bridge-audio.ts), then tagged: the call's avatar is the bot's camera and its shared screen is
+ * presented (page-video.ts).
  *
  * A call host that asked for the join (Orca) may hand a relay socket: the room sends it its own
  * `status` lines and every text frame the call sends (transcript, ended), never audio, so the host can
@@ -14,9 +16,11 @@ import type { ServerWebSocket } from "bun";
 import type { Page } from "playwright-core";
 import type { JoinDriver } from "./driver";
 import { EARS_BINDING, FLUSH, PAGE_MEDIA_SCRIPT, SPEAK, STATS } from "./page-media";
+import { MEDIA_ASK, PageVideo } from "./page-video";
 import { browserImage, type MeetingBrowser, RoomBrowser } from "./room-browser";
 import { STEALTH_SCRIPT } from "./stealth";
 import { setX11Runner } from "./vexa/googlemeet/humanized/x11Input";
+import { createScreenShare } from "./vexa/screen-share";
 
 /** The bot's voice heard this recently before the caller's words is a reply being cut. */
 const BARGE_IN_WINDOW_MS = 10_000;
@@ -72,6 +76,7 @@ export class JoinRoom {
 	#bridge: Bridge | undefined;
 	#relay: WebSocket | undefined;
 	#lastBotAudioAt = 0;
+	#video: PageVideo | undefined;
 	#cleaning: Promise<void> | undefined;
 
 	constructor(readonly options: RoomOptions) {}
@@ -119,6 +124,10 @@ export class JoinRoom {
 		await page.exposeBinding(EARS_BINDING, (_source, payload: string) => this.#bridge?.sendBinary(Buffer.from(payload, "base64")));
 		await page.addInitScript(STEALTH_SCRIPT);
 		await page.addInitScript(PAGE_MEDIA_SCRIPT);
+		await PageVideo.install(page, options.name);
+		const log = (line: string) => this.options.log(`${this.label}: ${line}`);
+		const presents = driver.platform === "google_meet" || driver.platform === "teams" ? driver.platform : undefined;
+		this.#video = new PageVideo(page, presents ? createScreenShare(page, presents, log) : null, log);
 
 		this.state = "joining";
 		this.#say(`joining ${this.label} as ${options.name}`);
@@ -134,6 +143,7 @@ export class JoinRoom {
 		if (joined.outcome !== "admitted") return `I didn't get into the meeting (${joined.outcome}): ${joined.detail}`;
 		if (this.#cleaning) return "cancelled";
 		this.options.log(`${this.label}: admitted after ${joined.ms} ms`);
+		void this.#video.startCamera();
 
 		const nonce = randomBytes(16).toString("hex");
 		this.#server = Bun.serve<undefined, never>({
@@ -146,6 +156,7 @@ export class JoinRoom {
 			websocket: {
 				open: socket => {
 					this.#bridge = socket;
+					socket.send(MEDIA_ASK);
 				},
 				message: (_socket, message) => this.#fromCall(message),
 				close: () => void this.leave("the call ended"),
@@ -160,9 +171,10 @@ export class JoinRoom {
 
 	#fromCall(message: string | Buffer): void {
 		if (typeof message !== "string") {
-			if (message.length === 0) return;
-			this.#lastBotAudioAt = Date.now();
-			void this.#page?.evaluate(`window.${SPEAK}(${JSON.stringify(message.toString("base64"))})`).catch(() => {});
+			this.#video?.fromCallBinary(message, pcm => {
+				this.#lastBotAudioAt = Date.now();
+				void this.#page?.evaluate(`window.${SPEAK}(${JSON.stringify(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString("base64"))})`).catch(() => {});
+			});
 			return;
 		}
 		if (this.#relay?.readyState === WebSocket.OPEN) this.#relay.send(message);
@@ -176,6 +188,8 @@ export class JoinRoom {
 				.catch(() => {});
 		} else if (frame.type === "ended") {
 			void this.leave(`the call ended: ${String(frame.reason ?? "")}`);
+		} else {
+			this.#video?.fromCall(frame);
 		}
 	}
 
