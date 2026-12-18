@@ -9,6 +9,7 @@
 import * as path from "node:path";
 
 import { DEFAULT_BASE_URL, KEY_FILE_NAME, normalizeBaseUrl, readKeyFile } from "../../src/config.ts";
+import { chatModels } from "../urun-models/index.ts";
 import { defaultAgentDir } from "./omp.ts";
 
 /** The key file the omp this app starts reads, as the extension resolves it (src/config.ts `keyFilePath`). */
@@ -16,13 +17,14 @@ export function keyFileFor(env: NodeJS.ProcessEnv): string {
 	return env.URUN_LIVE_KEY_FILE?.trim() || path.join(defaultAgentDir(env), KEY_FILE_NAME);
 }
 
-/** Whether a call could authenticate: a key in the environment or in the key file. */
-export function hasApiKey(env: NodeJS.ProcessEnv): boolean {
-	if (env.URUN_API_KEY?.trim()) return true;
+/** The key a call would authenticate with: `URUN_API_KEY`, else the key file's; undefined when there is none. */
+export function findApiKey(env: NodeJS.ProcessEnv): string | undefined {
+	const fromEnv = env.URUN_API_KEY?.trim();
+	if (fromEnv) return fromEnv;
 	try {
-		return Boolean(readKeyFile(keyFileFor(env)).apiKey);
+		return readKeyFile(keyFileFor(env)).apiKey || undefined;
 	} catch {
-		return false;
+		return undefined;
 	}
 }
 
@@ -55,5 +57,23 @@ export async function checkApiKey(env: NodeJS.ProcessEnv, apiKey: string, timeou
 		return response.status === 401 || response.status === 403 ? "rejected" : "ok";
 	} catch {
 		return "unreachable";
+	}
+}
+
+/**
+ * The model the agent runs on, as omp names it (`urun/<id>`): `URUN_LIVE_MODEL` if the caller set
+ * one, else the first text model the key's listing offers (ready ones first). Undefined when uRun
+ * does not answer: omp then picks for itself.
+ */
+export async function chooseModel(env: NodeJS.ProcessEnv, apiKey: string, timeoutMs = 4000): Promise<string | undefined> {
+	const chosen = env.URUN_LIVE_MODEL?.trim();
+	if (chosen) return chosen;
+	try {
+		const response = await fetch(`${baseUrlFor(env)}/v1/models`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(timeoutMs) });
+		if (!response.ok) return undefined;
+		const [first] = chatModels(await response.json());
+		return first && `urun/${first.id}`;
+	} catch {
+		return undefined;
 	}
 }

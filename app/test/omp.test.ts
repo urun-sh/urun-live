@@ -11,7 +11,7 @@ const fakeOmp = path.join(import.meta.dirname, "fixtures", "fake-omp.mjs");
 const options = (env: NodeJS.ProcessEnv = {}) => ({
 	omp: process.execPath,
 	ompArgs: [fakeOmp],
-	extension: "unused",
+	extensions: ["unused"],
 	cwd: os.tmpdir(),
 	env: { ...process.env, ...env },
 });

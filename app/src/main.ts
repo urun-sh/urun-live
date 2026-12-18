@@ -11,9 +11,12 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { app, BrowserWindow, dialog, Menu, type MenuItemConstructorOptions, session, shell } from "electron";
+import { app, BrowserWindow, desktopCapturer, dialog, Menu, type MenuItemConstructorOptions, session, shell, systemPreferences } from "electron";
 
-import { checkApiKey, cleanApiKey, hasApiKey } from "./credentials.ts";
+import { baseUrlFor, checkApiKey, chooseModel, cleanApiKey, findApiKey } from "./credentials.ts";
+import { type Device, decide, explanation } from "./consent.ts";
+import { ffmpegName, withBundledFfmpeg } from "./ffmpeg.ts";
+import { install as installOpenH264, linkPath, OPENH264_CREDIT, setEnabled as setOpenH264Enabled } from "./openh264.ts";
 import { loadKey, storeKey } from "./keychain";
 import { errorPage, KEY_URL, keyPage, messagePage, pageUrl as dataUrl, RETRY_URL } from "./pages.ts";
 import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, StartError, startOmp } from "./omp";
@@ -39,6 +42,8 @@ interface Settings {
 	workspace?: string;
 	/** An omp of the caller's to start instead of the bundled one (`URUN_LIVE_OMP` wins over it). */
 	omp?: string;
+	/** Linux: whether the user has OpenH264, Cisco's H.264 binary, downloaded and on. Unset until they have been asked. */
+	openh264?: boolean;
 }
 
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
@@ -61,6 +66,65 @@ function extensionEntry(): string {
 	const override = process.env.URUN_LIVE_EXTENSION?.trim();
 	if (override) return override;
 	return app.isPackaged ? path.join(process.resourcesPath, "urun-live", "src", "index.ts") : path.join(app.getAppPath(), "..", "src", "index.ts");
+}
+
+/** The extension that makes the uRun key the agent's model login (urun-models/index.ts). */
+function modelsEntry(): string {
+	return app.isPackaged ? path.join(process.resourcesPath, "urun-models", "index.ts") : path.join(app.getAppPath(), "urun-models", "index.ts");
+}
+
+/** Where the ffmpeg shipped in the app's resources (scripts/stage-ffmpeg.mjs) is, or staged in build/ffmpeg in development. */
+function bundledFfmpegDir(): string {
+	return app.isPackaged ? path.join(process.resourcesPath, "ffmpeg") : path.join(app.getAppPath(), "build", "ffmpeg");
+}
+
+/** Where Cisco's OpenH264 binary is downloaded to (Linux), and the link the app's ffmpeg opens it by. */
+const openh264Dir = () => path.join(app.getPath("userData"), "openh264");
+
+/** Turns Cisco's OpenH264 on (downloading and verifying it) or off, and remembers the choice. Throws if it cannot download. */
+async function setOpenH264(on: boolean): Promise<void> {
+	if (on) await installOpenH264(openh264Dir(), process.arch);
+	setOpenH264Enabled(openh264Dir(), process.arch, on);
+	writeSettings({ ...readSettings(), openh264: on });
+}
+
+/**
+ * Linux: the app's ffmpeg has no H.264 encoder of its own (LGPL, no libx264); it encodes with Cisco's
+ * OpenH264, which Cisco's patent licence allows only when the app downloads it to the user's device and
+ * the user controls it (src/openh264.ts). The first start asks; Help has the switch. `URUN_LIVE_OPENH264`
+ * = on or off answers for a script, without asking or remembering.
+ */
+async function prepareOpenH264(env: NodeJS.ProcessEnv): Promise<void> {
+	if (process.platform !== "linux" || !fs.existsSync(path.join(bundledFfmpegDir(), "bin", ffmpegName(process.platform)))) return;
+	env.URUN_OPENH264_LIBRARY = linkPath(openh264Dir());
+	const scripted = { on: true, off: false }[env.URUN_LIVE_OPENH264?.trim().toLowerCase() as "on" | "off"];
+	let wanted = scripted ?? readSettings().openh264;
+	try {
+		if (wanted === undefined) {
+			const { response } = await dialog.showMessageBox({
+				type: "question",
+				title: "Video codec",
+				message: "uRun Live needs a video codec to show your agent's screen.",
+				detail: `${OPENH264_CREDIT}\n\nIt is a separate download from Cisco, about 0.6 MB. You can turn it off and on again in the Help menu.`,
+				buttons: ["Download", "Not now"],
+				defaultId: 0,
+				cancelId: 1,
+			});
+			wanted = response === 0;
+		}
+		if (scripted === undefined) {
+			// The user's own choice, asked now or earlier: remembered, and the file checked against the pinned one each start.
+			await setOpenH264(wanted);
+		} else {
+			if (scripted) await installOpenH264(openh264Dir(), process.arch);
+			setOpenH264Enabled(openh264Dir(), process.arch, scripted);
+		}
+		log(`OpenH264: ${wanted ? "on" : "off"}`);
+	} catch (cause) {
+		// Offline, or Cisco's file is not the pinned one: the call goes on without video from the agent's screen.
+		setOpenH264Enabled(openh264Dir(), process.arch, false);
+		log(`OpenH264: could not be downloaded (${cause instanceof Error ? cause.message : String(cause)}); it is off`);
+	}
 }
 
 /** The omp shipped in the app's resources (scripts/stage-omp.mjs), or staged in build/omp in development. */
@@ -90,10 +154,9 @@ function workspace(): string {
 
 const keyFile = () => path.join(app.getPath("userData"), "api-key.enc");
 
-/** The key the omp needs in its environment, or none when it finds one itself (the environment, the key file). */
-async function ensureKey(env: NodeJS.ProcessEnv): Promise<string | undefined> {
-	if (hasApiKey(env)) return undefined;
-	const stored = memoryKey ?? loadKey(keyFile());
+/** The caller's uRun key: from the environment or the key file, else the Keychain, else asked for in the window. */
+async function ensureKey(env: NodeJS.ProcessEnv): Promise<string> {
+	const stored = findApiKey(env) ?? memoryKey ?? loadKey(keyFile());
 	if (stored) return stored;
 	let problem: string | undefined;
 	for (;;) {
@@ -144,8 +207,12 @@ async function pageUrl(log: (line: string) => void): Promise<string> {
 	const shellEnv = await loginShellEnv(process.env);
 	log(shellEnv ? "using the login shell's environment" : "no login shell environment (none on Windows, or no answer within 5 s); using the app's own");
 	const env: NodeJS.ProcessEnv = { ...process.env, ...shellEnv };
+	// The one key is also the agent's model login (urun-models/index.ts) and the call's.
 	const key = await ensureKey(env);
-	if (key) env.URUN_API_KEY = key;
+	env.URUN_API_KEY = key;
+	env.URUN_BASE_URL = baseUrlFor(env);
+	const model = await chooseModel(env, key);
+	log(model ? `agent model: ${model}` : "agent model: none chosen (uRun did not list one); omp picks");
 	let cwd: string;
 	try {
 		cwd = workspace();
@@ -157,7 +224,17 @@ async function pageUrl(log: (line: string) => void): Promise<string> {
 	// agentHome is unset: omp uses the caller's own agent dir (~/.omp/agent), its models, keys and
 	// sessions. An agent home of the app's own (memory, skills, sessions) goes under
 	// app.getPath("userData") and is passed here.
-	const started = startOmp({ omp: chosen.path, extension: extensionEntry(), cwd, env, log });
+	await prepareOpenH264(env);
+	const ompEnv = withBundledFfmpeg(env, bundledFfmpegDir());
+	log(ompEnv === env ? "ffmpeg: none bundled; the system's, if any" : `ffmpeg: ${bundledFfmpegDir()} (bundled)`);
+	const started = startOmp({
+		omp: chosen.path,
+		ompArgs: model ? ["--model", model] : [],
+		extensions: [extensionEntry(), modelsEntry()],
+		cwd,
+		env: ompEnv,
+		log,
+	});
 	omp = started;
 	started.child.once("exit", () => {
 		// A retry has already replaced this one.
@@ -196,10 +273,50 @@ function sameOrigin(url: string): boolean {
 	}
 }
 
+/**
+ * Says what a device is for before macOS asks for it (src/consent.ts), then lets the system ask.
+ * True when the app may use it. A caller who said no, or turned it off before, is shown where to turn it on.
+ */
+async function deviceAllowed(device: Device): Promise<boolean> {
+	const status = systemPreferences.getMediaAccessStatus?.(device) ?? "unknown";
+	const decision = decide(process.platform, status);
+	if (decision === "allow") return true;
+	const kind = decision === "ask" ? "ask" : "settings";
+	const text = explanation(device, kind);
+	const options = { type: "info" as const, message: text.title, detail: text.detail, buttons: [text.button, "Not now"], defaultId: 0, cancelId: 1 };
+	const { response } = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
+	if (response !== 0) return false;
+	if (kind === "settings") {
+		void shell.openExternal(text.pane);
+		return false;
+	}
+	// The screen cannot be asked for outright: listing its sources is what makes macOS ask.
+	if (device === "screen") {
+		await desktopCapturer.getSources({ types: ["screen"] }).catch(() => []);
+		return systemPreferences.getMediaAccessStatus("screen") === "granted";
+	}
+	return systemPreferences.askForMediaAccess(device);
+}
+
 function guardSession(): void {
-	session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
-		callback(sameOrigin(details.requestingUrl) && PAGE_PERMISSIONS[permission] === true),
-	);
+	session.defaultSession.setPermissionRequestHandler(async (_contents, permission, callback, details) => {
+		if (!sameOrigin(details.requestingUrl) || PAGE_PERMISSIONS[permission] !== true) return callback(false);
+		if (permission !== "media") return callback(true);
+		const wanted: Device[] = [];
+		const types = "mediaTypes" in details ? details.mediaTypes ?? [] : [];
+		if (types.includes("audio")) wanted.push("microphone");
+		if (types.includes("video")) wanted.push("camera");
+		for (const device of wanted) {
+			if (!(await deviceAllowed(device))) return callback(false);
+		}
+		callback(true);
+	});
+	// The window shares its screen only after the caller has been told why, and only to the call page.
+	session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+		if (!sameOrigin(request.securityOrigin) || !(await deviceAllowed("screen"))) return callback({});
+		const [source] = await desktopCapturer.getSources({ types: ["screen"] }).catch(() => []);
+		callback(source ? { video: source } : {});
+	});
 	session.defaultSession.setPermissionCheckHandler((_contents, permission, origin) => sameOrigin(origin) && PAGE_PERMISSIONS[permission] === true);
 }
 
@@ -261,12 +378,37 @@ function buildMenu(): void {
 			app.quit();
 		},
 	};
+	// Where the user controls Cisco's binary, with the line Cisco's licence asks to be shown there.
+	const openh264Switch: MenuItemConstructorOptions = {
+		label: OPENH264_CREDIT,
+		type: "checkbox",
+		checked: readSettings().openh264 === true,
+		click: async item => {
+			try {
+				await setOpenH264(item.checked);
+			} catch (cause) {
+				dialog.showErrorBox("OpenH264 could not be downloaded", cause instanceof Error ? cause.message : String(cause));
+			}
+			buildMenu();
+		},
+	};
 	const template: MenuItemConstructorOptions[] = [
 		...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
 		{ label: "File", submenu: [changeFolder, useDefaultFolder, { type: "separator" }, process.platform === "darwin" ? { role: "close" } : { role: "quit" }] },
 		{ role: "editMenu" },
 		{ role: "viewMenu" },
 		{ role: "windowMenu" },
+		{
+			role: "help",
+			submenu: [
+				{
+					// FFmpeg is LGPL: its notice, source and the offer of it travel with the app (and Cisco's licence text on Linux).
+					label: process.platform === "linux" ? "FFmpeg and OpenH264 Notices…" : "FFmpeg Notice and Source…",
+					click: () => void shell.openPath(path.join(bundledFfmpegDir(), "NOTICE.txt")),
+				},
+				...(process.platform === "linux" ? [openh264Switch] : []),
+			],
+		},
 	];
 	Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }

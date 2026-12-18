@@ -9,6 +9,10 @@
 // without --call the test never starts a call or a turn, so stand-ins do. With --call it needs a
 // real URUN_API_KEY and waits for the page's call to connect.
 //
+// The packaged app carries its own LGPL ffmpeg (no system one is needed, and no GPL part): the test
+// runs the one in its resources through the commands of the screen share and of Create mode, with
+// the H.264 encoder the app names for this OS (smoke-ffmpeg.mjs).
+//
 // On macOS it also starts a copy of the bundled omp signed with the hardened runtime and the
 // entitlements a Developer ID build gives it (build/entitlements.mac.inherit.plist), and proves
 // that omp serves the page too.
@@ -24,6 +28,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { checkBundledFfmpeg } from "./smoke-ffmpeg.mjs";
 
 const args = process.argv.slice(2);
 const binary = args.find(arg => !arg.startsWith("--"));
@@ -53,8 +59,12 @@ const env = {
 	USERPROFILE: home,
 	URUN_LIVE_WORKSPACE: temp("urun-live-smoke-ws-"),
 	URUN_API_KEY: process.env.URUN_API_KEY || "urun_sk_smoke",
+	// The app asks uRun which model the agent runs on: not the real uRun, unless a real call is tested.
+	...(withCall ? {} : { URUN_BASE_URL: "http://127.0.0.1:9" }),
 	ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY || "smoke",
 };
+// Linux asks the user before it downloads Cisco's OpenH264; a script answers for them, and the app downloads, verifies and links it.
+env.URUN_LIVE_OPENH264 = "on";
 for (const name of ["URUN_LIVE_PAGE_URL", "URUN_LIVE_OMP", "URUN_LIVE_EXTENSION", "PI_CODING_AGENT_DIR"]) delete env[name];
 if (firstRun) {
 	// Nothing configured: no key, no folder, and a uRun nobody can reach, so the key form is the only way on.
@@ -68,6 +78,15 @@ const ompOnPath = (env.PATH ?? "")
 	.flatMap(dir => ["omp", "omp.exe", "omp.cmd"].map(name => path.join(dir, name)))
 	.find(file => fs.existsSync(file));
 console.log(`omp on PATH: ${ompOnPath ?? "none"}; home: ${home} (fresh)`);
+
+if (!firstRun) {
+	try {
+		console.log(await checkBundledFfmpeg(binary));
+	} catch (cause) {
+		console.error(cause instanceof Error ? cause.message : String(cause));
+		process.exit(1);
+	}
+}
 
 const debugPort = 20000 + Math.floor(Math.random() * 20000);
 const childArgs = [`--remote-debugging-port=${debugPort}`, `--user-data-dir=${temp("urun-live-smoke-profile-")}`];
@@ -172,11 +191,16 @@ if (!verdict || ompLine?.[2] !== "bundled") {
 	finish(0);
 } else {
 	console.log(`app log (${logFile}):\n${log.trimEnd()}`);
-	console.log(
-		`smoke ok: the window shows ${verdict.url} ("${verdict.title}"), rendered, served by the bundled omp ${ompLine[1]}${withCall ? `; call ${verdict.phase}: ${verdict.status}` : ""}`,
-	);
-	if (process.platform === "darwin") await hardenedOmp(ompLine[1]);
-	finish(process.exitCode ?? 0);
+	if (process.platform === "linux" && !/OpenH264: on/.test(log)) {
+		console.error("the app did not download and turn on Cisco's OpenH264 (no 'OpenH264: on' in its log)");
+		finish(1);
+	} else {
+		console.log(
+			`smoke ok: the window shows ${verdict.url} ("${verdict.title}"), rendered, served by the bundled omp ${ompLine[1]}${withCall ? `; call ${verdict.phase}: ${verdict.status}` : ""}`,
+		);
+		if (process.platform === "darwin") await hardenedOmp(ompLine[1]);
+		finish(process.exitCode ?? 0);
+	}
 }
 
 /** The bundled omp, re-signed ad hoc with the hardened runtime and the bundle's entitlements, serves the page. */
@@ -195,7 +219,7 @@ async function hardenedOmp(bundled) {
 	execFileSync("codesign", ["--force", "--sign", "-", "--options", "runtime", "--entitlements", path.join(appDir, "build", "entitlements.mac.inherit.plist"), copy]);
 	console.log(`re-signed ${copy}: ${/flags=\S+/.exec(spawnSync("codesign", ["-dv", copy], { encoding: "utf8" }).stderr)?.[0]}`);
 	const extension = path.join(path.dirname(bundled), "..", "urun-live", "src", "index.ts");
-	const server = startOmp({ omp: copy, extension, cwd: env.URUN_LIVE_WORKSPACE, env: { ...env, HOME: temp("urun-live-smoke-home-") }, timeoutMs: 30_000 });
+	const server = startOmp({ omp: copy, extensions: [extension], cwd: env.URUN_LIVE_WORKSPACE, env: { ...env, HOME: temp("urun-live-smoke-home-") }, timeoutMs: 30_000 });
 	try {
 		console.log(`smoke ok: the bundled omp under the hardened runtime serves ${(await server.page).replace(/#.*/, "")}`);
 	} catch (error) {
