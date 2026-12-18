@@ -1,5 +1,5 @@
 /**
- * The meeting browser: headless Chromium in a uRun sandbox, created with the caller's own uRun key on
+ * The meeting browser: headed Chromium on Xvfb in a uRun sandbox, created with the caller's own uRun key on
  * the nearest hub, from a snapshot this extension bakes once per key and hub (Chrome for Testing with
  * its libraries and fonts on the hub's `base` template). Chromium runs with --remote-debugging-pipe,
  * its fds 3 and 4 on the sandbox command's stdin and stdout, so CDP rides the hub's command stream:
@@ -13,11 +13,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type * as E2b from "e2b";
 import type { Sandbox as E2bSandbox } from "e2b";
-import { Cdp } from "./cdp";
+import type { Page } from "playwright-core";
+import { CdpRelay } from "./cdp-relay";
 
 export const JOIN_HUBS = ["https://hub.lax.prod.cloud.urun.sh", "https://hub.east.prod.cloud.urun.sh"];
 /** Bumped when the bake changes: an image recorded by an older bake is baked again. */
-const BAKE_VERSION = 1;
+const BAKE_VERSION = 2;
 const BASE_TEMPLATE = "base";
 const SNAPSHOT_NAME = "urun-live-join-browser";
 export const CHROME = "/usr/local/bin/urun-join-chrome";
@@ -45,25 +46,36 @@ const INSTALL = [
 	// The template's apt carries main only, unpatched; playwright's library and font list needs universe and updates.
 	"printf 'deb http://archive.ubuntu.com/ubuntu noble main universe\\ndeb http://archive.ubuntu.com/ubuntu noble-updates main universe\\ndeb http://security.ubuntu.com/ubuntu noble-security main universe\\n' > /etc/apt/sources.list.d/urun-join-universe.list",
 	// The template has no curl; playwright's --with-deps runs apt-get update again for its own list.
-	"apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null",
+	// Chromium runs headed on Xvfb, driven by xdotool (XTEST), as Vexa's guest joins do: Meet refuses headless guests.
+	"apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates xvfb xdotool >/dev/null",
 	`curl -fsSL https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-$ARCH.tar.gz | tar xz -C /opt`,
 	`"$NODE_DIR/bin/npx" -y playwright@${PLAYWRIGHT_VERSION} install --with-deps chromium >/tmp/pw-install.log 2>&1 || (tail -20 /tmp/pw-install.log; exit 1)`,
 	`ln -sf "$(ls -d /opt/ms-playwright/chromium-*/chrome-linux*/chrome | head -1)" ${CHROME}`,
 	'rm -rf "$NODE_DIR" /root/.npm',
 ].join("\n");
-/** Chromium starts headless as the sandbox user and renders a page: its libraries and fonts load. */
-const CHECK = `${CHROME} --version && timeout 60 ${CHROME} --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom 'data:text/html,<p>join-bake-ok</p>' 2>/tmp/bake-check.log | grep -o join-bake-ok || (grep -m5 -E 'FATAL|ERROR' /tmp/bake-check.log; exit 1)`;
+/** Chromium starts headless as the sandbox user and renders a page: its libraries and fonts load; Xvfb and xdotool are there. */
+const CHECK = `command -v Xvfb xdotool >/dev/null && ${CHROME} --version && timeout 60 ${CHROME} --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom 'data:text/html,<p>join-bake-ok</p>' 2>/tmp/bake-check.log | grep -o join-bake-ok || (grep -m5 -E 'FATAL|ERROR' /tmp/bake-check.log; exit 1)`;
 
+const DISPLAY = ":99";
+const SCREEN = { width: 1280, height: 800 };
+/** Vexa's guest-join set (core/meetings/modules/join/src/browser-args.ts and remote-browser/src/args.ts),
+ *  plus the CDP pipe and fake devices. Their --incognito is the room's own off-the-record context
+ *  (connectOverCDP's newContext). Deliberately absent, as Meet reads them as a bot: headless,
+ *  --enable-automation, --ignore-certificate-errors, --disable-web-security. */
 const CHROME_FLAGS = [
-	"--headless=new",
 	"--remote-debugging-pipe",
 	"--user-data-dir=/tmp/urun-join-profile",
 	"--no-first-run",
 	"--no-default-browser-check",
 	"--no-sandbox",
 	"--disable-dev-shm-usage",
+	"--disable-blink-features=AutomationControlled",
+	"--disable-infobars",
 	"--disable-gpu",
-	"--disable-extensions",
+	"--in-process-gpu",
+	"--disable-features=IsolateOrigins,site-per-process,VizDisplayCompositor",
+	"--disable-site-isolation-trials",
+	"--password-store=basic",
 	"--disable-background-timer-throttling",
 	"--disable-renderer-backgrounding",
 	"--disable-backgrounding-occluded-windows",
@@ -71,12 +83,23 @@ const CHROME_FLAGS = [
 	"--use-fake-ui-for-media-stream",
 	"--use-fake-device-for-media-stream",
 	"--autoplay-policy=no-user-gesture-required",
-	"--window-size=1280,720",
+	`--window-size=${SCREEN.width},${SCREEN.height}`,
+	"--window-position=0,0",
 	"--lang=en-US",
+	"--accept-lang=en-US,en",
 	"about:blank",
 ];
-/** Chromium with its CDP pipe on the command's stdin and stdout, its own output in a log. */
-export const CHROME_COMMAND = `exec ${CHROME} ${CHROME_FLAGS.join(" ")} 3<&0 4>&1 1>/dev/null 2>>/tmp/chrome.log`;
+/** Xvfb, then Chromium on it with its CDP pipe on the command's stdin and stdout, its own output in a log. */
+export const CHROME_COMMAND = [
+	`Xvfb ${DISPLAY} -screen 0 ${SCREEN.width}x${SCREEN.height}x24 -ac -nolisten tcp </dev/null >/tmp/xvfb.log 2>&1 &`,
+	`for i in $(seq 40); do [ -e /tmp/.X11-unix/X${DISPLAY.slice(1)} ] && break; sleep 0.25; done;`,
+	`DISPLAY=${DISPLAY} exec ${CHROME} ${CHROME_FLAGS.join(" ")} 3<&0 4>&1 1>/dev/null 2>>/tmp/chrome.log`,
+].join(" ");
+
+/** A shell word. */
+function quoted(text: string): string {
+	return `'${text.replaceAll("'", "'\\''")}'`;
+}
 
 export interface BrowserImage {
 	version: number;
@@ -232,14 +255,17 @@ export function bakeInBackground(apiKey: string, agentDir: string, onFailure: (m
 
 /** What a room uses of its browser. */
 export interface MeetingBrowser {
-	readonly cdp: Cdp;
+	/** The page the meeting opens in. */
+	open(): Promise<Page>;
 	/** Settles with why, once Chromium is gone. */
 	readonly exited: Promise<string>;
+	/** Runs an X11 tool (`xdotool …`) on the browser's display; resolves with its stdout. */
+	x11(argv: readonly string[]): Promise<string>;
 	rss(): Promise<string>;
 	close(): Promise<void>;
 }
 
-/** One running meeting browser: its sandbox, and CDP over Chromium's pipe. */
+/** One running meeting browser: its sandbox, and CDP over Chromium's pipe, relayed on loopback. */
 export class RoomBrowser implements MeetingBrowser {
 	readonly exited: Promise<string>;
 	#keepalive: ReturnType<typeof setInterval>;
@@ -247,15 +273,23 @@ export class RoomBrowser implements MeetingBrowser {
 
 	private constructor(
 		readonly sandbox: E2bSandbox,
-		readonly cdp: Cdp,
+		private readonly relay: CdpRelay,
 		exited: Promise<string>,
 		private readonly kill: () => Promise<unknown>,
 	) {
 		this.exited = exited.then(why => {
-			cdp.close(new Error(`the meeting browser ${why}`));
+			relay.close();
 			return why;
 		});
 		this.#keepalive = setInterval(() => void sandbox.setTimeout(HOLD_MS).catch(() => {}), KEEPALIVE_MS);
+	}
+
+	/** A fresh off-the-record context's page (Vexa's --incognito), driven by playwright-core over the relay. */
+	async open(): Promise<Page> {
+		const { chromium } = await import("playwright-core");
+		const browser = await chromium.connectOverCDP(this.relay.url);
+		const context = await browser.newContext({ viewport: null, locale: "en-US", permissions: ["microphone", "camera"] });
+		return context.newPage();
 	}
 
 	/** A sandbox from the image with Chromium started and answering CDP. */
@@ -264,7 +298,6 @@ export class RoomBrowser implements MeetingBrowser {
 		const sandbox = await createRetrying(() => Sandbox.create(image.snapshotId, { ...sdkOptions(apiKey, image.hub), timeoutMs: HOLD_MS }), CREATE_RETRY_MS, stillBeing);
 		try {
 			let feed: (chunk: string) => void = () => {};
-			let queue: Promise<void> = Promise.resolve();
 			const handle = await sandbox.commands.run(CHROME_COMMAND, {
 				background: true,
 				stdin: true,
@@ -272,24 +305,27 @@ export class RoomBrowser implements MeetingBrowser {
 				onStdout: chunk => feed(chunk),
 				onStderr: () => {},
 			});
-			// Writes stay in order: each NUL-terminated message is sent whole, after the one before.
-			const cdp = new Cdp(data => {
-				const sent = queue.then(() => handle.sendStdin(data));
-				queue = sent.catch(() => {});
-				return sent;
-			});
-			feed = chunk => cdp.feed(chunk);
+			// One ordered input stream carries every message, each sent whole after the one before: no round
+			// trip per message, which the page's voice and video (some 60 messages a second) would wait on.
+			const input = sandbox.commands.streamInput(handle.pid, { timeoutMs: 0 });
+			const relay = new CdpRelay(data => input.send(data));
+			feed = chunk => relay.feed(chunk);
 			const exited = handle.wait().then(
 				result => `exited (${result.exitCode})`,
 				(error: unknown) => `exited: ${error instanceof Error ? error.message : String(error)}`,
 			);
-			const browser = new RoomBrowser(sandbox, cdp, exited, () => handle.kill());
-			await cdp.send("Browser.getVersion");
+			const browser = new RoomBrowser(sandbox, relay, exited, () => handle.kill());
+			await relay.ready();
 			return browser;
 		} catch (error) {
 			await sandbox.kill().catch(() => false);
 			throw error;
 		}
+	}
+
+	async x11(argv: readonly string[]): Promise<string> {
+		const result = await this.sandbox.commands.run(`DISPLAY=${DISPLAY} ${argv.map(quoted).join(" ")}`, { timeoutMs: 30_000 });
+		return result.stdout;
 	}
 
 	/** Chromium's resident memory in its sandbox, e.g. "1180 MiB in s…". */
@@ -298,12 +334,12 @@ export class RoomBrowser implements MeetingBrowser {
 		return `${result.stdout.trim()} MiB in ${this.sandbox.sandboxId}`;
 	}
 
-	/** Closes Chromium and kills its sandbox. */
+	/** Kills Chromium and its sandbox. */
 	async close(): Promise<void> {
 		if (this.#closed) return;
 		this.#closed = true;
 		clearInterval(this.#keepalive);
-		await this.cdp.send("Browser.close").catch(() => {});
+		this.relay.close();
 		await this.kill().catch(() => {});
 		await this.sandbox.kill().catch(() => false);
 	}

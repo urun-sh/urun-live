@@ -11,14 +11,17 @@
  */
 import { randomBytes } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { CdpTab } from "./cdp";
+import type { Page } from "playwright-core";
 import type { JoinDriver } from "./driver";
 import { EARS_BINDING, FLUSH, PAGE_MEDIA_SCRIPT, SPEAK, STATS } from "./page-media";
 import { browserImage, type MeetingBrowser, RoomBrowser } from "./room-browser";
+import { STEALTH_SCRIPT } from "./stealth";
+import { setX11Runner } from "./vexa/googlemeet/humanized/x11Input";
 
 /** The bot's voice heard this recently before the caller's words is a reply being cut. */
 const BARGE_IN_WINDOW_MS = 10_000;
-const WATCH_MS = 5_000;
+/** When the room logs the browser's memory and the page's audio counters, once. */
+const MEASURE_AFTER_MS = 30_000;
 const RELAY_OPEN_MS = 10_000;
 
 export type RoomState = "starting" | "joining" | "live" | "leaving" | "ended";
@@ -39,6 +42,8 @@ export interface RoomOptions {
 	onEnd(room: JoinRoom, reason: string): void;
 	/** The meeting browser; a sandboxed Chromium from the baked image by default. */
 	openBrowser?: (say: (line: string) => void) => Promise<MeetingBrowser>;
+	/** Where the join layer's checkpoint screenshots go (PNG bytes); dropped by default. */
+	onCheckpoint?: (name: string, png: Buffer) => void;
 }
 
 async function sandboxBrowser(apiKey: string, agentDir: string, say: (line: string) => void): Promise<MeetingBrowser> {
@@ -62,7 +67,7 @@ export class JoinRoom {
 	readonly startedAt = Date.now();
 	readonly #abort = new AbortController();
 	#browser: MeetingBrowser | undefined;
-	#tab: CdpTab | undefined;
+	#page: Page | undefined;
 	#server: ReturnType<typeof Bun.serve> | undefined;
 	#bridge: Bridge | undefined;
 	#relay: WebSocket | undefined;
@@ -106,21 +111,26 @@ export class JoinRoom {
 		}
 		this.#browser = browser;
 		void browser.exited.then(why => this.leave(`the meeting browser ${why}`));
-		const tab = await CdpTab.open(browser.cdp);
-		this.#tab = tab;
-		const { userAgent } = await browser.cdp.send<{ userAgent: string }>("Browser.getVersion");
-		await tab.send("Emulation.setUserAgentOverride", { userAgent: userAgent.replace("HeadlessChrome", "Chrome"), acceptLanguage: "en-US" });
-		await tab.send("Page.enable");
-		await tab.send("Runtime.enable");
-		await tab.send("Runtime.addBinding", { name: EARS_BINDING });
-		await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_MEDIA_SCRIPT });
-		tab.on("Runtime.bindingCalled", params => {
-			if (params.name === EARS_BINDING) this.#bridge?.sendBinary(Buffer.from(String(params.payload), "base64"));
-		});
+		// The humanized input's xdotool runs on the browser's display, in its sandbox. One room per process.
+		setX11Runner(argv => browser.x11(argv));
+		const page = await browser.open();
+		this.#page = page;
+		// Headed Chromium's own user agent and client hints: an override would blank its brands, itself a tell.
+		await page.exposeBinding(EARS_BINDING, (_source, payload: string) => this.#bridge?.sendBinary(Buffer.from(payload, "base64")));
+		await page.addInitScript(STEALTH_SCRIPT);
+		await page.addInitScript(PAGE_MEDIA_SCRIPT);
 
 		this.state = "joining";
 		this.#say(`joining ${this.label} as ${options.name}`);
-		const joined = await driver.join(tab, options.url, options.name, text => this.#say(text), this.#abort.signal);
+		const joined = await driver.join(page, {
+			url: options.url,
+			name: options.name,
+			onStatus: text => this.#say(text),
+			log: line => this.options.log(`${this.label}: ${line}`),
+			onCheckpoint: async (shotPage, name) => {
+				if (options.onCheckpoint) options.onCheckpoint(name, await shotPage.screenshot());
+			},
+		});
 		if (joined.outcome !== "admitted") return `I didn't get into the meeting (${joined.outcome}): ${joined.detail}`;
 		if (this.#cleaning) return "cancelled";
 		this.options.log(`${this.label}: admitted after ${joined.ms} ms`);
@@ -145,14 +155,14 @@ export class JoinRoom {
 		if (this.#abort.signal.aborted) return "cancelled";
 		this.state = "live";
 		this.#say(`I'm in the meeting and listening (${Math.round((Date.now() - this.startedAt) / 1000)} s after the ask).`);
-		return await this.#watch(tab, browser);
+		return await this.#watch(page, browser);
 	}
 
 	#fromCall(message: string | Buffer): void {
 		if (typeof message !== "string") {
 			if (message.length === 0) return;
 			this.#lastBotAudioAt = Date.now();
-			void this.#tab?.evaluate(`window.${SPEAK}(${JSON.stringify(message.toString("base64"))})`).catch(() => {});
+			void this.#page?.evaluate(`window.${SPEAK}(${JSON.stringify(message.toString("base64"))})`).catch(() => {});
 			return;
 		}
 		if (this.#relay?.readyState === WebSocket.OPEN) this.#relay.send(message);
@@ -160,7 +170,7 @@ export class JoinRoom {
 		if (!frame) return;
 		if (frame.type === "transcript" && frame.who === "you" && Date.now() - this.#lastBotAudioAt < BARGE_IN_WINDOW_MS) {
 			this.#lastBotAudioAt = 0;
-			void this.#tab
+			void this.#page
 				?.evaluate<number>(`window.${FLUSH}()`)
 				.then(ms => ms > 0 && this.options.log(`${this.label}: barge-in cut ${ms} ms`))
 				.catch(() => {});
@@ -189,26 +199,22 @@ export class JoinRoom {
 		this.#relay = relay;
 	}
 
-	async #watch(tab: CdpTab, browser: MeetingBrowser): Promise<string> {
-		let measured = false;
-		while (this.state === "live") {
-			const tick = Promise.withResolvers<void>();
-			const timer = setTimeout(tick.resolve, WATCH_MS);
-			this.#abort.signal.addEventListener("abort", () => tick.resolve(), { once: true });
-			await tick.promise;
-			clearTimeout(timer);
-			if (this.state !== "live") break;
-			const gone = await this.options.driver.gone(tab);
-			if (gone) return gone;
-			if (!measured && Date.now() - this.startedAt > 30_000) {
-				measured = true;
-				const stats = await tab.evaluate<unknown>(`window.${STATS}()`).catch(() => null);
-				const rss = await browser.rss().catch(() => "?");
-				const here = Math.round(process.memoryUsage().rss / 2 ** 20);
-				this.options.log(`${this.label}: browser RSS ${rss}; this process ${here} MiB; page ${JSON.stringify(stats)}`);
-			}
+	async #watch(page: Page, browser: MeetingBrowser): Promise<string> {
+		const gone = Promise.withResolvers<string>();
+		const stop = this.options.driver.watch(page, why => gone.resolve(why));
+		this.#abort.signal.addEventListener("abort", () => gone.resolve("left the meeting"), { once: true });
+		const measure = setTimeout(async () => {
+			const stats = await page.evaluate<unknown>(`window.${STATS}()`).catch(() => null);
+			const rss = await browser.rss().catch(() => "?");
+			const here = Math.round(process.memoryUsage().rss / 2 ** 20);
+			this.options.log(`${this.label}: browser RSS ${rss}; this process ${here} MiB; page ${JSON.stringify(stats)}`);
+		}, MEASURE_AFTER_MS);
+		try {
+			return await gone.promise;
+		} finally {
+			stop();
+			clearTimeout(measure);
 		}
-		return "left the meeting";
 	}
 
 	#say(text: string): void {
@@ -222,8 +228,9 @@ export class JoinRoom {
 			this.state = "leaving";
 			this.#abort.abort();
 			if (this.#bridge && this.#bridge.readyState === WebSocket.OPEN) this.#bridge.send(JSON.stringify({ type: "stop" }));
-			if (this.#tab && (wasLive || this.#browser)) await this.options.driver.leave(this.#tab).catch(() => {});
+			if (this.#page && (wasLive || this.#browser)) await this.options.driver.leave(this.#page).catch(() => {});
 			await this.#browser?.close();
+			if (this.#browser) setX11Runner(undefined);
 			this.#server?.stop(true);
 			if (this.#relay?.readyState === WebSocket.OPEN) {
 				this.#relay.send(JSON.stringify({ type: "status", text: reason }));
