@@ -15,6 +15,7 @@ import type * as E2b from "e2b";
 import type { Sandbox as E2bSandbox } from "e2b";
 import type { Page } from "playwright-core";
 import { CdpRelay } from "./cdp-relay";
+import { TAILNET_CHROME_FLAGS, TAILNET_KEY_PATH, tailnetUp } from "./tailnet";
 
 export const JOIN_HUBS = ["https://hub.lax.prod.cloud.urun.sh", "https://hub.east.prod.cloud.urun.sh"];
 /** Bumped when the bake changes: an image recorded by an older bake is baked again. */
@@ -36,6 +37,8 @@ const CREATE_RETRY_MS = 30_000;
 /** A bake lock older than this was left by a process that died mid-bake. */
 const STALE_LOCK_MS = 45 * 60_000;
 const HUB_PING_MS = 3_000;
+/** Installing tailscale and joining the tailnet; `tailscale up` itself gives up after 60 s. */
+const TAILNET_UP_TIMEOUT_MS = 120_000;
 
 const INSTALL = [
 	"set -e",
@@ -90,11 +93,13 @@ const CHROME_FLAGS = [
 	"about:blank",
 ];
 /** Xvfb, then Chromium on it with its CDP pipe on the command's stdin and stdout, its own output in a log. */
-export const CHROME_COMMAND = [
-	`Xvfb ${DISPLAY} -screen 0 ${SCREEN.width}x${SCREEN.height}x24 -ac -nolisten tcp </dev/null >/tmp/xvfb.log 2>&1 &`,
-	`for i in $(seq 40); do [ -e /tmp/.X11-unix/X${DISPLAY.slice(1)} ] && break; sleep 0.25; done;`,
-	`DISPLAY=${DISPLAY} exec ${CHROME} ${CHROME_FLAGS.join(" ")} 3<&0 4>&1 1>/dev/null 2>>/tmp/chrome.log`,
-].join(" ");
+export function chromeCommand(extraFlags: readonly string[] = []): string {
+	return [
+		`Xvfb ${DISPLAY} -screen 0 ${SCREEN.width}x${SCREEN.height}x24 -ac -nolisten tcp </dev/null >/tmp/xvfb.log 2>&1 &`,
+		`for i in $(seq 40); do [ -e /tmp/.X11-unix/X${DISPLAY.slice(1)} ] && break; sleep 0.25; done;`,
+		`DISPLAY=${DISPLAY} exec ${CHROME} ${[...extraFlags, ...CHROME_FLAGS].join(" ")} 3<&0 4>&1 1>/dev/null 2>>/tmp/chrome.log`,
+	].join(" ");
+}
 
 /** A shell word. */
 function quoted(text: string): string {
@@ -292,13 +297,19 @@ export class RoomBrowser implements MeetingBrowser {
 		return context.newPage();
 	}
 
-	/** A sandbox from the image with Chromium started and answering CDP. */
-	static async launch(apiKey: string, image: BrowserImage, sdk: () => Promise<typeof E2b> = () => import("e2b")): Promise<RoomBrowser> {
+	/** A sandbox from the image with Chromium started and answering CDP; on the tailnet first when given its key. */
+	static async launch(apiKey: string, image: BrowserImage, tailnet?: string, sdk: () => Promise<typeof E2b> = () => import("e2b")): Promise<RoomBrowser> {
 		const { Sandbox } = await sdk();
 		const sandbox = await createRetrying(() => Sandbox.create(image.snapshotId, { ...sdkOptions(apiKey, image.hub), timeoutMs: HOLD_MS }), CREATE_RETRY_MS, stillBeing);
 		try {
+			if (tailnet) {
+				await sandbox.files.write(TAILNET_KEY_PATH, tailnet, { user: "root" });
+				await sandbox.commands.run(tailnetUp(`urun-join-${sandbox.sandboxId.slice(0, 20)}`), { user: "root", timeoutMs: TAILNET_UP_TIMEOUT_MS }).catch((error: { stdout?: string; stderr?: string; message?: string }) => {
+					throw new Error(`joining the tailnet failed: ${`${error.stdout ?? ""}${error.stderr ?? ""}`.trim().slice(-800) || error.message}`);
+				});
+			}
 			let feed: (chunk: string) => void = () => {};
-			const handle = await sandbox.commands.run(CHROME_COMMAND, {
+			const handle = await sandbox.commands.run(chromeCommand(tailnet ? TAILNET_CHROME_FLAGS : []), {
 				background: true,
 				stdin: true,
 				timeoutMs: 0,

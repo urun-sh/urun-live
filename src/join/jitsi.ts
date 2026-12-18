@@ -1,18 +1,26 @@
-/** Jitsi Meet (meet.jit.si, 8x8.vc) as a guest, through Vexa's Jitsi flow (vexa/jitsi). */
+/** Jitsi Meet (meet.jit.si, 8x8.vc, and self-hosted ones in URUN_LIVE_JITSI_HOSTS) as a guest, through Vexa's Jitsi flow (vexa/jitsi). */
 import { leaveJitsiMeeting, startJitsiRemovalMonitor } from "./vexa";
 import { linkOn, vexaDriver } from "./vexa-driver";
 
-/** A meet.jit.si or 8x8.vc room link; null for anything else. */
-export function jitsiUrl(text: string): string | null {
-	const url = linkOn(text, host => host === "meet.jit.si" || host === "8x8.vc" || host.endsWith(".8x8.vc"));
+/** Self-hosted Jitsi Meet hostnames, comma-separated in URUN_LIVE_JITSI_HOSTS. */
+export function selfHostedJitsi(env: NodeJS.ProcessEnv = process.env): string[] {
+	return (env.URUN_LIVE_JITSI_HOSTS ?? "")
+		.split(",")
+		.map(host => host.trim().toLowerCase())
+		.filter(Boolean);
+}
+
+/** A meet.jit.si, 8x8.vc or self-hosted room link; null for anything else. */
+export function jitsiUrl(text: string, selfHosted: readonly string[] = selfHostedJitsi()): string | null {
+	const url = linkOn(text, host => host === "meet.jit.si" || host === "8x8.vc" || host.endsWith(".8x8.vc") || selfHosted.includes(host));
 	return url && url.pathname.replace(/\/+$/, "").length > 1 ? url.toString() : null;
 }
 
 export const jitsi = vexaDriver({
 	label: "Jitsi Meet",
-	hosts: "meet.jit.si, 8x8.vc",
+	hosts: ["meet.jit.si", "8x8.vc", ...selfHostedJitsi()].join(", "),
 	platform: "jitsi",
-	match: jitsiUrl,
+	match: link => jitsiUrl(link),
 	watch: (page, onRemoval) => startJitsiRemovalMonitor(page, onRemoval),
 	leave: page => leaveJitsiMeeting(page),
 	unmute: '[aria-label="Unmute microphone" i], [aria-label^="Unmute" i][role="button"]',

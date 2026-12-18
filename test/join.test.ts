@@ -1,13 +1,18 @@
 // bun test test/: `/urun-live join` — meeting links, CDP over a pipe, and the room between the call and the meeting page.
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import type { Page } from "playwright-core";
 
 import { takeMessages } from "../src/join/cdp-relay";
 import { driverFor, type JoinDriver, parseJoinArgs } from "../src/join/driver";
 import { googleMeetUrl } from "../src/join/google-meet";
+import { jitsiUrl } from "../src/join/jitsi";
 import { FLUSH, SPEAK } from "../src/join/page-media";
 import { JoinRoom } from "../src/join/room";
 import type { MeetingBrowser } from "../src/join/room-browser";
+import { tailnetKey } from "../src/join/tailnet";
 import { AVATAR_ON, VIDEO_PUSH } from "../src/join/vexa/screen-content";
 
 describe("meeting links", () => {
@@ -32,6 +37,27 @@ describe("meeting links", () => {
 		expect("driver" in teams && teams.driver.label).toBe("Microsoft Teams");
 		const jitsi = driverFor("meet.jit.si/SomeRoom");
 		expect("url" in jitsi && jitsi.url).toBe("https://meet.jit.si/SomeRoom");
+	});
+
+	it("takes a self-hosted Jitsi only on its own listed host", () => {
+		const hosts = ["jitsi.example.ts.net"];
+		expect(jitsiUrl("https://jitsi.example.ts.net/Room42#config.startWithVideoMuted=true", hosts)).toBe("https://jitsi.example.ts.net/Room42#config.startWithVideoMuted=true");
+		expect(jitsiUrl("https://jitsi.example.ts.net.evil.example/Room42", hosts)).toBeNull();
+		expect(jitsiUrl("https://jitsi.example.ts.net/", hosts)).toBeNull();
+		expect(jitsiUrl("https://jitsi.example.ts.net/Room42", [])).toBeNull();
+	});
+
+	it("reads a tailnet meeting's key from its file, and none off the tailnet", () => {
+		const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tailnet-")), "key");
+		fs.writeFileSync(file, '{"authkey":"tskey-auth-abc"}\n');
+		const env = { URUN_LIVE_TAILNET_AUTHKEY_FILE: file };
+		expect(tailnetKey("https://meet.jit.si/Room", env)).toBeUndefined();
+		expect(tailnetKey("https://jitsi.example.ts.net/Room", env)).toBe("tskey-auth-abc");
+		fs.writeFileSync(file, "tskey-auth-bare\n");
+		expect(tailnetKey("https://jitsi.example.ts.net/Room", env)).toBe("tskey-auth-bare");
+		fs.writeFileSync(file, '{"authkey":""}');
+		expect(() => tailnetKey("https://jitsi.example.ts.net/Room", env)).toThrow("holds no tailnet auth key");
+		expect(() => tailnetKey("https://jitsi.example.ts.net/Room", {})).toThrow("URUN_LIVE_TAILNET_AUTHKEY_FILE is not set");
 	});
 
 	it("reads the join command's link, name and relay", () => {
