@@ -1,6 +1,7 @@
 // bun test test/meet-chat.test.ts: the meeting chat as Vexa's vendored modules read and post it, on
-// Vexa's Meet chat fixtures in a real headless Chromium (URUN_LIVE_CHROMIUM or Playwright's) driven
-// through playwright-core as a room drives it; and the bridge's meeting frames.
+// Vexa's Meet chat fixtures and Teams and Zoom panels shaped as Vexa's tests shape them, in a real
+// headless Chromium (URUN_LIVE_CHROMIUM or Playwright's) driven through playwright-core as a room
+// drives it; and the bridge's meeting frames.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -9,6 +10,8 @@ import { type Browser, chromium, type Page } from "playwright-core";
 import { BridgeAudio, type BridgeHandlers, type MeetingChat } from "../src/bridge-audio";
 import type { MeetingChatMessage } from "../src/join/driver";
 import { googleMeet } from "../src/join/google-meet";
+import { teams } from "../src/join/teams";
+import { zoom } from "../src/join/zoom";
 import { findChromium } from "../src/screen";
 
 const chrome = findChromium();
@@ -88,6 +91,58 @@ describe.skipIf(!chrome)("the Google Meet driver's chat (Vexa's modules)", () =>
 		const page = await meetPage(browser, "en", "You");
 		await page.evaluate(`document.querySelector('[data-fixture-id="composer"]').remove()`);
 		expect(await googleMeet.sendChat!(page, "hello")).toEqual({ outcome: "failed", detail: "I can't find the meeting chat's text field" });
+		await page.close();
+	}, 30_000);
+});
+
+/** A Teams or Zoom chat panel (fixtures/teams-zoom-chat-page.js) where the local participant is `self`. */
+async function panelPage(browser: Browser, platform: "teams" | "zoom", self: string): Promise<Page> {
+	const page = await browser.newPage();
+	await page.setContent("<!doctype html><body></body>");
+	await page.evaluate(`window.platform = ${JSON.stringify(platform)}; window.selfLabel = ${JSON.stringify(self)}`);
+	await page.addScriptTag({ path: path.join(import.meta.dir, "fixtures/teams-zoom-chat-page.js") });
+	return page;
+}
+
+describe.skipIf(!chrome)("the Teams and Zoom drivers' chat (Vexa's modules)", () => {
+	let browser: Browser;
+	beforeAll(async () => {
+		browser = await chromium.launch({ executablePath: chrome, args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"] });
+	});
+	afterAll(() => browser?.close());
+
+	for (const [platform, driver] of [
+		["teams", teams],
+		["zoom", zoom],
+	] as const) {
+		it(`${platform}: opens the panel, hands on only new lines from others, posts with trusted typing once the line shows`, async () => {
+			const page = await panelPage(browser, platform, "uRun");
+			const got = inbox();
+			const stop = await driver.readChat!(page, "uRun", got.onMessage);
+			await postAs(page, "Bob", "what is the repo link?");
+			// The line the panel held when it opened came first: had the reader handed it on, it would be next.
+			expect(await got.next()).toMatchObject({ from: "Bob", text: "what is the repo link?" });
+			expect(await driver.sendChat!(page, "It is https://github.com/urun-sh/urun-live")).toEqual({ outcome: "sent" });
+			expect((await lines(page)).at(-1)).toBe("It is https://github.com/urun-sh/urun-live");
+			await postAs(page, "Bob", "thanks");
+			expect(await got.next()).toMatchObject({ from: "Bob", text: "thanks" });
+			stop();
+			await page.close();
+		}, 30_000);
+	}
+
+	it("says so when a typed message never shows in the chat", async () => {
+		const page = await panelPage(browser, "teams", "uRun");
+		const stop = await teams.readChat!(page, "uRun", () => {});
+		await page.evaluate("window.dropPosts = true");
+		expect(await teams.sendChat!(page, "hello")).toEqual({ outcome: "failed", detail: "the message did not show up in the meeting chat" });
+		stop();
+		await page.close();
+	}, 30_000);
+
+	it("says why when the meeting has no chat to type in", async () => {
+		const page = await browser.newPage();
+		expect(await zoom.sendChat!(page, "hello")).toEqual({ outcome: "failed", detail: "I can't find the meeting chat's text field" });
 		await page.close();
 	}, 30_000);
 });

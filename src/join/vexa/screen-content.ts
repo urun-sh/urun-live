@@ -9,7 +9,8 @@
  * with WebCodecs, instead of drawn images, else a moving name card; the sender swap also covers
  * addTransceiver, replaceTrack and a sweep; each avatar frame is drawn when its voice is heard; a
  * second canvas (tag 2, the shared screen) answers getDisplayMedia while the call shares a screen, in
- * place of the Xvfb desktop; ScreenContentService's image and text API is gone.
+ * place of the Xvfb desktop; ScreenContentService's image and text API is gone; Jitsi's and Zoom's
+ * camera buttons are added.
  *
  * The page script, installed before any meeting script runs (after page-media.ts's voice script):
  *   • Camera: every video track the page puts on a sender, or asks of getUserMedia, is a clone of the
@@ -359,6 +360,8 @@ const TURN_ON_CAMERA = [
 	'button[aria-label="Turn camera on"]',
 	'button[aria-label="turn camera on"]',
 	'[role="button"][aria-label="Start camera"]',
+	'button[aria-label="start my video" i]',
+	'button[aria-label="start sending my video" i]',
 ].join(", ");
 const CAMERA_IS_ON = [
 	'button[aria-label="Turn off camera"]',
@@ -369,6 +372,8 @@ const CAMERA_IS_ON = [
 	'button[aria-label="Turn camera off"]',
 	'button[aria-label="turn camera off"]',
 	'[role="button"][aria-label="Stop camera"]',
+	'button[aria-label="stop my video" i]',
+	'button[aria-label="stop sending my video" i]',
 ].join(", ");
 
 /** Turns the meeting's camera on, so the canvas is sent: true once the meeting shows it on. */
