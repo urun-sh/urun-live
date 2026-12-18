@@ -24,12 +24,6 @@ export interface JoinDriver {
 	gone(tab: CdpTab): Promise<string | null>;
 	/** Leaves the call as a guest (never ends it for everyone). */
 	leave(tab: CdpTab): Promise<void>;
-	/** Turns the bot's camera on in the call (its picture is page-video.ts's camera canvas); true once on. */
-	cameraOn?(tab: CdpTab): Promise<boolean>;
-	/** Presents the screen the page's getDisplayMedia answers with (page-video.ts); true once presenting. */
-	startPresenting?(tab: CdpTab): Promise<boolean>;
-	/** Stops presenting; true once the client shows it stopped. */
-	stopPresenting?(tab: CdpTab): Promise<boolean>;
 }
 
 /** Every service a link may name, first match wins. */

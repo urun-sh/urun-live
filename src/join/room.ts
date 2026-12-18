@@ -14,7 +14,6 @@ import type { ServerWebSocket } from "bun";
 import { CdpTab } from "./cdp";
 import type { JoinDriver } from "./driver";
 import { EARS_BINDING, FLUSH, PAGE_MEDIA_SCRIPT, SPEAK, STATS } from "./page-media";
-import { MEDIA_ASK, PageVideo, pageVideoScript, TAG_PCM } from "./page-video";
 import { browserImage, type MeetingBrowser, RoomBrowser } from "./room-browser";
 
 /** The bot's voice heard this recently before the caller's words is a reply being cut. */
@@ -68,9 +67,6 @@ export class JoinRoom {
 	#bridge: Bridge | undefined;
 	#relay: WebSocket | undefined;
 	#lastBotAudioAt = 0;
-	#video: PageVideo | undefined;
-	/** The call acked the room's `media` ask: its binary frames carry a tag byte. */
-	#tagged = false;
 	#cleaning: Promise<void> | undefined;
 
 	constructor(readonly options: RoomOptions) {}
@@ -118,8 +114,6 @@ export class JoinRoom {
 		await tab.send("Runtime.enable");
 		await tab.send("Runtime.addBinding", { name: EARS_BINDING });
 		await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_MEDIA_SCRIPT });
-		await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: pageVideoScript(options.name) });
-		this.#video = new PageVideo(tab, driver, line => this.options.log(`${this.label}: ${line}`));
 		tab.on("Runtime.bindingCalled", params => {
 			if (params.name === EARS_BINDING) this.#bridge?.sendBinary(Buffer.from(String(params.payload), "base64"));
 		});
@@ -130,7 +124,6 @@ export class JoinRoom {
 		if (joined.outcome !== "admitted") return `I didn't get into the meeting (${joined.outcome}): ${joined.detail}`;
 		if (this.#cleaning) return "cancelled";
 		this.options.log(`${this.label}: admitted after ${joined.ms} ms`);
-		void this.#video.startCamera();
 
 		const nonce = randomBytes(16).toString("hex");
 		this.#server = Bun.serve<undefined, never>({
@@ -143,7 +136,6 @@ export class JoinRoom {
 			websocket: {
 				open: socket => {
 					this.#bridge = socket;
-					socket.send(MEDIA_ASK);
 				},
 				message: (_socket, message) => this.#fromCall(message),
 				close: () => void this.leave("the call ended"),
@@ -158,7 +150,9 @@ export class JoinRoom {
 
 	#fromCall(message: string | Buffer): void {
 		if (typeof message !== "string") {
-			this.#binaryFromCall(message);
+			if (message.length === 0) return;
+			this.#lastBotAudioAt = Date.now();
+			void this.#tab?.evaluate(`window.${SPEAK}(${JSON.stringify(message.toString("base64"))})`).catch(() => {});
 			return;
 		}
 		if (this.#relay?.readyState === WebSocket.OPEN) this.#relay.send(message);
@@ -172,25 +166,7 @@ export class JoinRoom {
 				.catch(() => {});
 		} else if (frame.type === "ended") {
 			void this.leave(`the call ended: ${String(frame.reason ?? "")}`);
-		} else if (frame.type === "media" && frame.video === "h264") {
-			// The call's ack: its binary frames carry a tag byte from here on.
-			this.#tagged = true;
-		} else {
-			this.#video?.fromCall(frame);
 		}
-	}
-
-	/** One binary frame from the call: PCM for the page's mouth, or (tagged) an access unit for its camera or screen. */
-	#binaryFromCall(message: Buffer): void {
-		const tag = this.#tagged ? message[0] : TAG_PCM;
-		const payload = this.#tagged ? message.subarray(1) : message;
-		if (payload.length === 0) return;
-		if (tag !== TAG_PCM) {
-			this.#video?.push(tag, payload);
-			return;
-		}
-		this.#lastBotAudioAt = Date.now();
-		void this.#tab?.evaluate(`window.${SPEAK}(${JSON.stringify(payload.toString("base64"))})`).catch(() => {});
 	}
 
 	async #openRelay(url: string): Promise<void> {
