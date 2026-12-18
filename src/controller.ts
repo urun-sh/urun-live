@@ -35,7 +35,7 @@ import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } 
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
 import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarVideoProblem } from "./avatar-video";
-import { BridgeAudio, type CallState, type CreateIn, type ShareState, type ShareTarget } from "./bridge-audio";
+import { BridgeAudio, type CallState, type CreateIn, type MeetingChat, type ShareState, type ShareTarget } from "./bridge-audio";
 import { activityLine } from "./browser-activity";
 import { type CameraStill, CameraStills } from "./camera-stills";
 import { CreateSession } from "./create/session";
@@ -50,7 +50,7 @@ import { Executor, PLANNER_MODEL, type Surface } from "./executor";
 import { FrontDoor, type Module, moduleRequest, NO_MODULE, openSense, parseModule } from "./front-door";
 import { parseOverlay } from "./overlay";
 import { Marks, PLANNER_INSTRUCTIONS, type StepAction, timeNow } from "./program";
-import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
+import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, meetingChatItem, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
 import { ScreenRoom } from "./screen-room";
 import {
@@ -84,6 +84,8 @@ const BARGE_IN_MS = 1_000;
 const SHARE_IDLE_MS = 60_000;
 /** The caller holding the screen talks to the agent after their input rested this long: the agent takes the screen back. */
 const HAND_BACK_IDLE_MS = 3_000;
+/** A meeting chat post (several messages for long text, each checked in the page) gets this long. */
+const MEETING_CHAT_TIMEOUT_MS = 60_000;
 /** The first ⚡ on waits this long for an s2s-fastmode seat; then ⚡ is unavailable and the call stays where it is. */
 const FAST_SEAT_MS = 10_000;
 /** ⚡ fast mode's Sense: one yes/no question about a still of the shown screen (`/v1/systemone`). `URUN_LIVE_SENSE_MODEL` picks another Sense release. */
@@ -178,6 +180,10 @@ export class LiveController {
 	#bridge: BridgeAudio | undefined;
 	/** `ready` went down the bridge: video and state may follow. */
 	#bridgeReady = false;
+	/** The meeting this bridge call joined (its room host sent `meeting {url}`). */
+	#meeting: { url: string } | undefined;
+	/** meeting_chat posts waiting for the room's `meeting-chat-sent`, by id. */
+	#chatPosts = new Map<string, (result: { ok: boolean; detail?: string }) => void>();
 	#credentials: UrunCredentials | undefined;
 	#callStartedAt = 0;
 	#avatarLook = DEFAULT_AVATAR_LOOK;
@@ -820,7 +826,8 @@ export class LiveController {
 			return;
 		}
 		this.#status("working…");
-		this.#pi.sendUserMessage(voiceRequestPrompt(request, this.#bridge ? { browser: this.#screen?.cdpUrl, computer: this.#share.computer } : undefined), ctx.isIdle() ? undefined : { deliverAs: "steer" });
+		const screen = this.#bridge ? { browser: this.#screen?.cdpUrl, computer: this.#share.computer } : undefined;
+		this.#pi.sendUserMessage(voiceRequestPrompt(request, screen, this.#meeting), ctx.isIdle() ? undefined : { deliverAs: "steer" });
 	}
 
 	/** Speaks into delegation `id` on behalf of whoever claimed its request. */
@@ -914,6 +921,11 @@ export class LiveController {
 					if (on && this.#avatarVoiceCut) this.#bridge?.send({ type: "avatar-voice", on: false });
 				}),
 			onClose: () => this.#guard(hangUp),
+			onMeetingChat: message => this.#guard(() => this.#onMeetingChat(message)),
+			onMeeting: url => {
+				this.#meeting = { url };
+			},
+			onMeetingChatSent: (id, ok, detail) => this.#chatPosts.get(id)?.({ ok, detail }),
 		});
 	}
 
@@ -952,6 +964,9 @@ export class LiveController {
 		this.#screen = undefined;
 		this.#share = { browser: false, computer: false };
 		this.#stopDesktop();
+		this.#meeting = undefined;
+		for (const settle of this.#chatPosts.values()) settle({ ok: false, detail: "the call ended" });
+		this.#chatPosts.clear();
 		bridge?.end(reason);
 	}
 
@@ -1081,6 +1096,36 @@ export class LiveController {
 	#liveBridge(): BridgeAudio {
 		if (!this.#bridge || !this.#bridgeReady) throw new Error("no call is live");
 		return this.#bridge;
+	}
+
+	/**
+	 * A message someone posted in the meeting's own chat: a turn of the call, as if they had said it
+	 * (marked as chat, so the voice agent knows where it came from), and part of the next request the
+	 * coding agent gets.
+	 */
+	#onMeetingChat(message: MeetingChat): void {
+		const line = `[meeting chat] ${message.from}: ${message.text}`;
+		this.#tracker.addInput(` ${line} `);
+		this.#pushLine("you", line);
+		this.#connection?.send(userTextItem(meetingChatItem(message.from, message.text)));
+	}
+
+	/** Posts `text` in the meeting's own chat through the room; rejects with the room's reason. */
+	async postMeetingChat(text: string): Promise<void> {
+		const bridge = this.#liveBridge();
+		if (!this.#meeting) throw new Error("this call is not in a meeting");
+		const id = crypto.randomUUID();
+		const answer = Promise.withResolvers<{ ok: boolean; detail?: string }>();
+		this.#chatPosts.set(id, answer.resolve);
+		const timer = setTimeout(() => answer.resolve({ ok: false, detail: "the meeting room did not answer" }), MEETING_CHAT_TIMEOUT_MS);
+		bridge.send({ type: "meeting-chat-send", id, text });
+		try {
+			const result = await answer.promise;
+			if (!result.ok) throw new Error(result.detail ?? "the meeting chat refused the message");
+		} finally {
+			clearTimeout(timer);
+			this.#chatPosts.delete(id);
+		}
 	}
 
 	#shareResult(): ShareState & { cdpUrl?: string } {
