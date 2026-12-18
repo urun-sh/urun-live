@@ -332,7 +332,7 @@ export function virtualCameraScript(name: string): string {
 })()`;
 }
 
-/** Upstream's camera buttons: Google Meet, then Teams (which uses both word orders, by version). */
+/** Upstream's camera buttons: Google Meet, then Teams (which uses both word orders, by version); then Jitsi's (urun). */
 const TURN_ON_CAMERA = [
 	'button[aria-label="Turn on camera"]',
 	'button[aria-label="turn on camera"]',
@@ -342,6 +342,7 @@ const TURN_ON_CAMERA = [
 	'button[aria-label="turn on video"]',
 	'button[aria-label="Turn camera on"]',
 	'button[aria-label="turn camera on"]',
+	'[role="button"][aria-label="Start camera"]',
 ].join(", ");
 const CAMERA_IS_ON = [
 	'button[aria-label="Turn off camera"]',
@@ -351,6 +352,7 @@ const CAMERA_IS_ON = [
 	'button[aria-label="turn off video"]',
 	'button[aria-label="Turn camera off"]',
 	'button[aria-label="turn camera off"]',
+	'[role="button"][aria-label="Stop camera"]',
 ].join(", ");
 
 /** Turns the meeting's camera on, so the canvas is sent: true once the meeting shows it on. */

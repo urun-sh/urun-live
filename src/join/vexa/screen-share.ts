@@ -38,8 +38,11 @@ const MEET_STOP = [
 const TEAMS_SHARE = ['[role="toolbar"] button[aria-label*="Share"]', '[role="toolbar"] button[aria-label*="Present"]', 'button[aria-label*="Share content"]'].join(", ");
 const TEAMS_SCREEN = ['button[aria-label*="Screen"]', 'button[aria-label*="Desktop"]'].join(", ");
 const TEAMS_STOP = ['button[aria-label*="Stop sharing"]', 'button[aria-label*="Stop presenting"]'].join(", ");
+/** Jitsi's toolbar button (urun): one toggle, its label says which way. */
+const JITSI_SHARE = '[role="button"][aria-label="Start sharing your screen"], [role="button"][aria-label="Start screen sharing"]';
+const JITSI_STOP = '[role="button"][aria-label="Stop sharing your screen"], [role="button"][aria-label="Stop screen sharing"]';
 
-export type PresentingPlatform = "google_meet" | "teams";
+export type PresentingPlatform = "google_meet" | "teams" | "jitsi";
 
 export interface ScreenShare {
 	/** True once the meeting shows the bot presenting. */
@@ -49,7 +52,7 @@ export interface ScreenShare {
 }
 
 export function createScreenShare(page: Page, platform: PresentingPlatform, log: (line: string) => void): ScreenShare {
-	const stopButton = page.locator(platform === "teams" ? TEAMS_STOP : MEET_STOP).first();
+	const stopButton = page.locator(platform === "teams" ? TEAMS_STOP : platform === "jitsi" ? JITSI_STOP : MEET_STOP).first();
 
 	/** The toolbar hides while the mouse is still. */
 	const showToolbar = async (): Promise<void> => {
@@ -74,11 +77,17 @@ export function createScreenShare(page: Page, platform: PresentingPlatform, log:
 		await stopButton.waitFor({ state: "attached", timeout: UI_WAIT_MS });
 	};
 
+	const startJitsi = async (): Promise<void> => {
+		await showToolbar();
+		await page.locator(JITSI_SHARE).first().click({ timeout: UI_WAIT_MS });
+		await stopButton.waitFor({ state: "attached", timeout: UI_WAIT_MS });
+	};
+
 	return {
 		async start() {
 			if (page.isClosed()) return false;
 			try {
-				await (platform === "teams" ? startTeams() : startMeet());
+				await (platform === "teams" ? startTeams() : platform === "jitsi" ? startJitsi() : startMeet());
 				return true;
 			} catch (err) {
 				log(`presenting did not start: ${(err as Error).message.split("\n")[0]}`);

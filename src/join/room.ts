@@ -137,7 +137,7 @@ export class JoinRoom {
 		await page.addInitScript(PAGE_MEDIA_SCRIPT);
 		await PageVideo.install(page, options.name);
 		const log = (line: string) => this.options.log(`${this.label}: ${line}`);
-		const presents = driver.platform === "google_meet" || driver.platform === "teams" ? driver.platform : undefined;
+		const presents = driver.platform === "google_meet" || driver.platform === "teams" || driver.platform === "jitsi" ? driver.platform : undefined;
 		this.#video = new PageVideo(page, presents ? createScreenShare(page, presents, log) : null, log);
 
 		this.state = "joining";
