@@ -65,6 +65,8 @@ export interface VexaService {
 	match(link: string): string | null;
 	/** Vexa's removal monitor for the service. */
 	watch(page: Page, onRemoval: () => void): () => void;
+	/** People other than the bot in the call, read from the page; undefined when it can't tell. */
+	others?(page: Page): Promise<number | undefined>;
 	/** Vexa's guest leave for the service. */
 	leave(page: Page): Promise<unknown>;
 	/** Google Meet: knocks per join. Meet refuses a random share of guest knocks (Vexa's refusal.ts) and a
@@ -111,6 +113,7 @@ export function vexaDriver(service: VexaService): JoinDriver {
 		watch(page: Page, onGone: (why: string) => void): () => void {
 			return service.watch(page, () => onGone(`removed from the ${service.label} call, or it ended`));
 		},
+		...(service.others && { others: service.others }),
 		async leave(page: Page): Promise<void> {
 			await service.leave(page);
 		},

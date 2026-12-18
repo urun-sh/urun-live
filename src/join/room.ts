@@ -34,6 +34,10 @@ const BARGE_IN_WINDOW_MS = 10_000;
 /** When the room logs the browser's memory and the page's audio counters, once. */
 const MEASURE_AFTER_MS = 30_000;
 const RELAY_OPEN_MS = 10_000;
+/** How long the bot stays in a call everyone else has left. */
+const ALONE_LEAVE_MS = 60_000;
+/** How often the room counts who else is in the call, at most. */
+const COMPANY_POLL_MS = 5_000;
 
 export type RoomState = "starting" | "joining" | "live" | "leaving" | "ended";
 
@@ -57,6 +61,8 @@ export interface RoomOptions {
 	onCheckpoint?: (name: string, png: Buffer) => void;
 	/** The join layer's own step-by-step lines; dropped by default (`log` hears the room's). */
 	trace?: (line: string) => void;
+	/** How long the bot stays once everyone else has left; ALONE_LEAVE_MS by default. */
+	aloneLeaveMs?: number;
 }
 
 async function sandboxBrowser(apiKey: string, agentDir: string, url: string, say: (line: string) => void): Promise<MeetingBrowser> {
@@ -271,6 +277,7 @@ export class JoinRoom {
 	async #watch(page: Page, browser: MeetingBrowser): Promise<string> {
 		const gone = Promise.withResolvers<string>();
 		const stop = this.options.driver.watch(page, why => gone.resolve(why));
+		const stopCompany = this.#watchCompany(page, why => gone.resolve(why));
 		this.#abort.signal.addEventListener("abort", () => gone.resolve("left the meeting"), { once: true });
 		const measure = setTimeout(async () => {
 			const stats = await page.evaluate<unknown>(`window.${STATS}()`).catch(() => null);
@@ -282,8 +289,40 @@ export class JoinRoom {
 			return await gone.promise;
 		} finally {
 			stop();
+			stopCompany();
 			clearTimeout(measure);
 		}
+	}
+
+	/** Once someone else has been in the call, calls `onAlone` when nobody else has been in it for the
+	 *  alone time; returns a stop. A call the bot joined before anyone else is not left: it is waiting. */
+	#watchCompany(page: Page, onAlone: (why: string) => void): () => void {
+		const { driver } = this.options;
+		if (!driver.others) return () => {};
+		const others = driver.others.bind(driver);
+		const aloneLeaveMs = this.options.aloneLeaveMs ?? ALONE_LEAVE_MS;
+		let hadCompany = false;
+		let aloneSince: number | undefined;
+		let counting = false;
+		const timer = setInterval(async () => {
+			if (counting) return;
+			counting = true;
+			const count = await others(page).catch(() => undefined);
+			counting = false;
+			if (count === undefined) return;
+			if (count > 0) {
+				if (aloneSince !== undefined) this.options.log(`${this.label}: ${count} back in the call; staying`);
+				hadCompany = true;
+				aloneSince = undefined;
+			} else if (hadCompany && aloneSince === undefined) {
+				aloneSince = Date.now();
+				this.options.log(`${this.label}: everyone else left; leaving in ${Math.round(aloneLeaveMs / 1000)} s unless someone comes back`);
+			} else if (aloneSince !== undefined && Date.now() - aloneSince >= aloneLeaveMs) {
+				clearInterval(timer);
+				onAlone(`everyone else left ${Math.round((Date.now() - aloneSince) / 1000)} s ago`);
+			}
+		}, Math.min(COMPANY_POLL_MS, aloneLeaveMs / 4));
+		return () => clearInterval(timer);
 	}
 
 	#say(text: string): void {

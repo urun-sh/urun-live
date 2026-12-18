@@ -49,6 +49,8 @@ export interface JoinDriver {
 	join(page: Page, request: JoinRequest): Promise<JoinOutcome>;
 	/** Calls `onGone` once the bot is no longer in the call; returns a stop. */
 	watch(page: Page, onGone: (why: string) => void): () => void;
+	/** How many people other than the bot are in the call, or undefined when the page can't tell. */
+	others?(page: Page): Promise<number | undefined>;
 	/** Leaves the call as a guest (never ends it for everyone). */
 	leave(page: Page): Promise<void>;
 	/** Streams each message others post in the meeting chat from now on (never the bot's own, posted
