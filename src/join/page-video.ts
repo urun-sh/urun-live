@@ -16,7 +16,7 @@
  */
 import type { CdpTab } from "./cdp";
 import type { JoinDriver } from "./driver";
-import { PCM_RATE, SPEAK } from "./page-media";
+import { FLUSH, SPEAK } from "./page-media";
 
 /** Bridge binary tags from the call, once it acks the room's `media` ask (bridge-audio.ts). */
 export const TAG_PCM = 0;
@@ -57,11 +57,11 @@ export function pageVideoScript(name: string): string {
   const CARD_FPS = 15;
   // No avatar frame for this long: the card comes back (the avatar stalled or was turned off).
   const STALE_MS = 1500;
-  // The voice's wait counts for frames only while the voice is flowing.
-  const LEAD_FRESH_MS = 400;
+  // Frames wait for the voice at most this long; longer, the queued voice is not the avatar's own.
+  const MAX_LEAD_MS = 1000;
   const MAX_QUEUED = 50;
   const stats = { avatarUnits: 0, avatarFrames: 0, avatarDrawn: 0, screenUnits: 0, screenFrames: 0, decodeErrors: 0, lastError: '',
-    cameraSwaps: 0, displayAsks: 0, cameraSenders: 0, screenSenders: 0, leadMs: 0, maxLeadMs: 0, dropped: 0, codecs: {} };
+    cameraSwaps: 0, displayAsks: 0, cameraSenders: 0, screenSenders: 0, leadMs: 0, maxLeadMs: 0, dropped: 0, lateFrames: 0, skipped: 0, codecs: {} };
 
   // ---- H.264 Annex B: which NAL types an access unit holds, and its SPS.
   function scan(bytes) {
@@ -108,17 +108,21 @@ export function pageVideoScript(name: string): string {
     };
   }
 
-  // ---- The voice's wait (page-media.ts plays PCM ${PCM_RATE} Hz on a gap-free timeline).
-  let lead = 0, leadAt = -1e9;
-  const speak = window.${SPEAK};
+  // ---- When the voice queued so far ends (performance.now() ms). page-media.ts plays it on a gap-free
+  // timeline, so voice arriving now starts then: a frame arriving with it shows then too.
+  let voiceEnd = 0;
+  const speak = window.${SPEAK}, flush = window.${FLUSH};
   if (typeof speak === 'function') {
     window.${SPEAK} = (b64) => {
       const queuedMs = speak(b64);
-      const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
-      const chunkMs = ((b64.length * 3) / 4 - pad) / 2 / ${PCM_RATE / 1000};
-      lead = Math.max(0, queuedMs - chunkMs);
-      leadAt = performance.now();
+      voiceEnd = performance.now() + queuedMs;
       return queuedMs;
+    };
+  }
+  if (typeof flush === 'function') {
+    window.${FLUSH} = () => {
+      voiceEnd = 0;
+      return flush();
     };
   }
 
@@ -162,6 +166,8 @@ export function pageVideoScript(name: string): string {
   }
   const decodeAvatar = decoderFor('avatar', (frame) => {
     stats.avatarFrames++;
+    // Decoded after its time: it is drawn at once (or passed over by a later one).
+    if (frame.timestamp / 1000 < performance.now() - 20) stats.lateFrames++;
     queued.push(frame);
     while (queued.length > MAX_QUEUED) { queued.shift().close(); stats.dropped++; }
   });
@@ -170,7 +176,7 @@ export function pageVideoScript(name: string): string {
   setInterval(() => {
     const now = performance.now();
     let due = null;
-    while (queued.length && queued[0].timestamp / 1000 <= now) { if (due) due.close(); due = queued.shift(); }
+    while (queued.length && queued[0].timestamp / 1000 <= now) { if (due) { due.close(); stats.skipped++; } due = queued.shift(); }
     if (due) {
       if (avatarOn) { drawAvatar(due); lastAvatarAt = now; }
       due.close();
@@ -280,7 +286,7 @@ export function pageVideoScript(name: string): string {
     const now = performance.now();
     if (tag === ${TAG_AVATAR}) {
       stats.avatarUnits++;
-      const wait = now - leadAt < LEAD_FRESH_MS ? lead : 0;
+      const wait = Math.min(MAX_LEAD_MS, Math.max(0, voiceEnd - now));
       stats.leadMs = Math.round(wait); stats.maxLeadMs = Math.max(stats.maxLeadMs, stats.leadMs);
       nextAt = Math.max(nextAt, now + wait);
       decodeAvatar(bytes, nextAt);

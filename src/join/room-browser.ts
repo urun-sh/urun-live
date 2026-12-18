@@ -264,7 +264,6 @@ export class RoomBrowser implements MeetingBrowser {
 		const sandbox = await createRetrying(() => Sandbox.create(image.snapshotId, { ...sdkOptions(apiKey, image.hub), timeoutMs: HOLD_MS }), CREATE_RETRY_MS, stillBeing);
 		try {
 			let feed: (chunk: string) => void = () => {};
-			let queue: Promise<void> = Promise.resolve();
 			const handle = await sandbox.commands.run(CHROME_COMMAND, {
 				background: true,
 				stdin: true,
@@ -272,12 +271,10 @@ export class RoomBrowser implements MeetingBrowser {
 				onStdout: chunk => feed(chunk),
 				onStderr: () => {},
 			});
-			// Writes stay in order: each NUL-terminated message is sent whole, after the one before.
-			const cdp = new Cdp(data => {
-				const sent = queue.then(() => handle.sendStdin(data));
-				queue = sent.catch(() => {});
-				return sent;
-			});
+			// One ordered input stream carries every message, each sent whole after the one before: no round
+			// trip per message, which the page's voice and video (some 60 messages a second) would wait on.
+			const input = sandbox.commands.streamInput(handle.pid, { timeoutMs: 0 });
+			const cdp = new Cdp(data => input.send(data));
 			feed = chunk => cdp.feed(chunk);
 			const exited = handle.wait().then(
 				result => `exited (${result.exitCode})`,
