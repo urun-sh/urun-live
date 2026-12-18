@@ -253,4 +253,66 @@ describe("the room", () => {
 		expect(fake.closed()).toBe(true);
 		expect(ended).toContain("you can't join this video call");
 	});
+
+	it("waits in an empty call, then leaves once everyone who came has gone for the alone time", async () => {
+		const fake = fakeBrowser();
+		const left: string[] = [];
+		let others = 0;
+		let counts = 0;
+		// The room's alone time is its own wall clock; the test steps on the room's counts, not on sleeps.
+		const afterCounts = (n: number) => {
+			const target = counts + n;
+			return until(() => counts >= target);
+		};
+		let ended: string | undefined;
+		const room = new JoinRoom({
+			driver: {
+				label: "Test Meet",
+				hosts: "test.example",
+				match: link => link,
+				join: async () => ({ outcome: "admitted", ms: 5 }),
+				watch: () => () => {},
+				others: async () => {
+					counts++;
+					return others;
+				},
+				leave: async () => void left.push("left"),
+			},
+			url: "https://test.example/abc",
+			name: "Bot",
+			apiKey: "unused",
+			agentDir: "/nonexistent",
+			openBrowser: async () => fake.browser,
+			startCall: async () => {},
+			log: () => {},
+			onEnd: (_room, reason) => {
+				ended = reason;
+			},
+			aloneLeaveMs: 200,
+		});
+		const running = room.run();
+		await until(() => room.state === "live");
+
+		// Nobody has come yet: the bot waits well past the alone time (10 counts, 50 ms apart).
+		await afterCounts(10);
+		expect(room.state).toBe("live");
+
+		// Someone comes, leaves for one count, and comes back: the bot stays.
+		others = 1;
+		await afterCounts(2);
+		others = 0;
+		await afterCounts(1);
+		others = 1;
+		await afterCounts(8);
+		expect(room.state).toBe("live");
+
+		// Everyone leaves for good: the bot leaves after the alone time.
+		const emptyAt = Date.now();
+		others = 0;
+		await running;
+		expect(Date.now() - emptyAt).toBeGreaterThanOrEqual(200);
+		expect(left).toEqual(["left"]);
+		expect(fake.closed()).toBe(true);
+		expect(ended).toMatch(/^everyone else left \d+ s ago$/);
+	});
 });

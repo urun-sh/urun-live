@@ -22,6 +22,11 @@ export const jitsi = vexaDriver({
 	platform: "jitsi",
 	match: link => jitsiUrl(link),
 	watch: (page, onRemoval) => startJitsiRemovalMonitor(page, onRemoval),
+	// The app's own count of the conference's visible participants, the bot included.
+	others: page =>
+		page.evaluate<number | undefined>(
+			`(() => { const count = window.APP?.conference?.membersCount; return typeof count === "number" ? count - 1 : undefined; })()`,
+		),
 	leave: page => leaveJitsiMeeting(page),
 	unmute: '[aria-label="Unmute microphone" i], [aria-label^="Unmute" i][role="button"]',
 });
