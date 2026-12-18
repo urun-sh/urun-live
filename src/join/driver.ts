@@ -25,6 +25,16 @@ export interface JoinRequest {
 	onCheckpoint(page: Page, name: string): Promise<void>;
 }
 
+/** One message someone else posted in the meeting's own chat. */
+export interface MeetingChatMessage {
+	from: string;
+	text: string;
+	/** Epoch ms the room heard of it. */
+	at: number;
+}
+
+export type ChatSendOutcome = { outcome: "sent" } | { outcome: "failed"; detail: string };
+
 export interface JoinDriver {
 	/** What people call the service ("Google Meet"); also the call's `by`. */
 	readonly label: string;
@@ -38,6 +48,11 @@ export interface JoinDriver {
 	watch(page: Page, onGone: (why: string) => void): () => void;
 	/** Leaves the call as a guest (never ends it for everyone). */
 	leave(page: Page): Promise<void>;
+	/** Streams each message others post in the meeting chat from now on (never the bot's own, posted
+	 *  as `name`) to `onMessage`; resolves once it watches, with the function that stops it. */
+	readChat?(page: Page, name: string, onMessage: (message: MeetingChatMessage) => void): Promise<() => void>;
+	/** Posts `text` in the meeting chat, as one or more messages, each checked to have landed. */
+	sendChat?(page: Page, text: string): Promise<ChatSendOutcome>;
 }
 
 /** Every service a link may name, first match wins. */

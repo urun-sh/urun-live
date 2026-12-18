@@ -471,6 +471,25 @@ export default function urunLive(pi: ExtensionAPI): void {
 				return { content: [{ type: "text" as const, text: await leave("asked to leave in the meeting") }], details: undefined };
 			},
 		});
+		// A meeting the call joined (`/urun-live join`): the agent posts in the meeting's own chat.
+		pi.registerTool({
+			name: "meeting_chat",
+			label: "Meeting chat",
+			description:
+				"On a uRun Live call that joined a meeting (Google Meet), post `text` in the meeting's own chat, which everyone in the meeting sees. Use it for links, code, exact strings and anything that reads badly aloud, and to answer a request that came from the meeting chat or asks for the answer in chat; then say only that it is in the chat.",
+			parameters: Type.Object({ text: Type.String({ description: "The message, exactly as the meeting should read it." }) }),
+			loadMode: "essential",
+			approval: "read",
+			async execute(_id, params) {
+				const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
+				try {
+					await controller.postMeetingChat(params.text);
+					return text("Posted in the meeting chat.");
+				} catch (error) {
+					return text(`Not posted: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			},
+		});
 		// Create mode: the agent directs shots on the call's video, cuts them into a program and exports ads.
 		const reply = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
 		const createOn = () => {
