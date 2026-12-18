@@ -53,8 +53,10 @@ export function virtualCameraScript(name: string): string {
   // Frames wait for the voice at most this long; longer, the queued voice is not the avatar's own.
   const MAX_LEAD_MS = 1000;
   const MAX_QUEUED = 50;
+  // urun: the camera's top layer bitrate floor (720p of a talking head).
+  const CAMERA_BITRATE = 2500000;
   const stats = { avatarUnits: 0, avatarFrames: 0, avatarDrawn: 0, screenUnits: 0, screenFrames: 0, decodeErrors: 0, lastError: '',
-    cameraSwaps: 0, cameraAsks: 0, displayAsks: 0, cameraSenders: 0, screenSenders: 0, leadMs: 0, maxLeadMs: 0, dropped: 0, lateFrames: 0, skipped: 0, codecs: {} };
+    cameraSwaps: 0, cameraAsks: 0, displayAsks: 0, cameraSenders: 0, screenSenders: 0, sharpened: 0, leadMs: 0, maxLeadMs: 0, dropped: 0, lateFrames: 0, skipped: 0, codecs: {} };
 
   // ---- H.264 Annex B: whether an access unit holds an IDR slice, and its SPS.
   function scan(bytes) {
@@ -198,7 +200,8 @@ export function virtualCameraScript(name: string): string {
   const peers = new Set();
   function cameraTrack() {
     const track = camStream.getVideoTracks()[0].clone();
-    try { track.contentHint = 'motion'; } catch (e) {}
+    // urun: 'detail' keeps the resolution when bandwidth dips (a face blurs worse than it stutters).
+    try { track.contentHint = 'detail'; } catch (e) {}
     mine.add(track);
     return track;
   }
@@ -232,6 +235,18 @@ export function virtualCameraScript(name: string): string {
     const native = PC[method];
     PC[method] = function (...args) { peers.add(this); return native.apply(this, args); };
   }
+  // urun: clients send the camera at their own caps (Jitsi asks 360p of a canvas); the camera's top
+  // layer goes at full size and enough bitrate, and keeps its resolution when bandwidth dips.
+  function sharpen(sender) {
+    const params = sender.getParameters();
+    if (!params.encodings || !params.encodings.length) return;
+    const top = params.encodings.reduce((a, b) => ((b.scaleResolutionDownBy || 1) < (a.scaleResolutionDownBy || 1) ? b : a));
+    if (params.degradationPreference === 'maintain-resolution' && (top.scaleResolutionDownBy || 1) === 1 && top.maxBitrate >= CAMERA_BITRATE) return;
+    top.scaleResolutionDownBy = 1;
+    top.maxBitrate = Math.max(top.maxBitrate || 0, CAMERA_BITRATE);
+    params.degradationPreference = 'maintain-resolution';
+    sender.setParameters(params).then(() => { stats.sharpened++; }, (e) => { stats.lastError = 'sharpen: ' + String(e && e.message || e); });
+  }
   setInterval(() => {
     let cameras = 0, screens = 0;
     for (const pc of peers) {
@@ -240,7 +255,8 @@ export function virtualCameraScript(name: string): string {
         const track = sender.track;
         if (!track || track.kind !== 'video') continue;
         takeOver(sender);
-        if (screenTracks.has(track)) screens++; else cameras++;
+        if (screenTracks.has(track)) screens++;
+        else { cameras++; if (mine.has(track)) sharpen(sender); }
       }
     }
     stats.cameraSenders = cameras; stats.screenSenders = screens;
