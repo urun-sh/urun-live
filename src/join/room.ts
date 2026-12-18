@@ -10,11 +10,17 @@
  * A call host that asked for the join (Orca) may hand a relay socket: the room sends it its own
  * `status` lines and every text frame the call sends (transcript, ended), never audio, so the host can
  * post the call's words where it was asked; `stop` from the relay leaves.
+ *
+ * The call hears `meeting {url}` once it connects. The meeting's own chat, where the driver can read
+ * it: each message someone else posts goes to the call as `meeting-chat {from, text, at}` (a turn,
+ * marked as chat) and to the relay with `self: false`. The call's `meeting-chat-send {id, text}`
+ * posts through the driver and is answered `meeting-chat-sent {id, ok, detail?}`; what went out
+ * goes to the relay as `meeting-chat` with `self: true`.
  */
 import { randomBytes } from "node:crypto";
 import type { ServerWebSocket } from "bun";
 import type { Page } from "playwright-core";
-import type { JoinDriver } from "./driver";
+import type { ChatSendOutcome, JoinDriver } from "./driver";
 import { EARS_BINDING, FLUSH, PAGE_MEDIA_SCRIPT, SPEAK, STATS } from "./page-media";
 import { MEDIA_ASK, PageVideo } from "./page-video";
 import { browserImage, type MeetingBrowser, RoomBrowser } from "./room-browser";
@@ -80,6 +86,9 @@ export class JoinRoom {
 	#lastBotAudioAt = 0;
 	#video: PageVideo | undefined;
 	#cleaning: Promise<void> | undefined;
+	#stopChat: (() => void) | undefined;
+	/** Chat posts run one at a time: each types into the same field. */
+	#chatPosts: Promise<void> = Promise.resolve();
 
 	constructor(readonly options: RoomOptions) {}
 
@@ -159,6 +168,7 @@ export class JoinRoom {
 				open: socket => {
 					this.#bridge = socket;
 					socket.send(MEDIA_ASK);
+					socket.send(JSON.stringify({ type: "meeting", url: options.url }));
 				},
 				message: (_socket, message) => this.#fromCall(message),
 				close: () => void this.leave("the call ended"),
@@ -168,7 +178,45 @@ export class JoinRoom {
 		if (this.#abort.signal.aborted) return "cancelled";
 		this.state = "live";
 		this.#say(`I'm in the meeting and listening (${Math.round((Date.now() - this.startedAt) / 1000)} s after the ask).`);
+		await this.#readChat(page);
 		return await this.#watch(page, browser);
+	}
+
+	/** Others' meeting chat messages go to the call (a turn, marked as chat) and to the relay. */
+	async #readChat(page: Page): Promise<void> {
+		const { driver, name } = this.options;
+		if (!driver.readChat) return;
+		const stop = await driver
+			.readChat(page, name, message => {
+				this.options.log(`${this.label}: chat ${message.from}: ${message.text.slice(0, 120)}`);
+				const frame = { type: "meeting-chat", ...message };
+				this.#bridge?.send(JSON.stringify(frame));
+				if (this.#relay?.readyState === WebSocket.OPEN) this.#relay.send(JSON.stringify({ ...frame, self: false }));
+			})
+			.catch((error: unknown) => {
+				this.#say(`I can't read the meeting chat: ${error instanceof Error ? error.message : String(error)}`);
+				return undefined;
+			});
+		// Left while the chat watch was starting: the cleanup ran without it.
+		if (this.#cleaning) stop?.();
+		else this.#stopChat = stop;
+	}
+
+	/** The call asked to post in the meeting chat: post, show the relay what went out, answer `meeting-chat-sent`. */
+	async #postChat(id: string, text: string): Promise<void> {
+		const { driver, name } = this.options;
+		const page = this.#page;
+		let result: ChatSendOutcome;
+		if (!driver.sendChat) result = { outcome: "failed", detail: `${driver.label} has no chat I can post in` };
+		else if (!page || this.state !== "live") result = { outcome: "failed", detail: "I'm not in the meeting" };
+		else result = await driver.sendChat(page, text).catch((error: unknown) => ({ outcome: "failed" as const, detail: error instanceof Error ? error.message : String(error) }));
+		if (result.outcome === "failed") {
+			this.options.log(`${this.label}: chat post failed: ${result.detail}`);
+			this.#bridge?.send(JSON.stringify({ type: "meeting-chat-sent", id, ok: false, detail: result.detail }));
+			return;
+		}
+		if (this.#relay?.readyState === WebSocket.OPEN) this.#relay.send(JSON.stringify({ type: "meeting-chat", from: name, text, at: Date.now(), self: true }));
+		this.#bridge?.send(JSON.stringify({ type: "meeting-chat-sent", id, ok: true }));
 	}
 
 	#fromCall(message: string | Buffer): void {
@@ -188,6 +236,9 @@ export class JoinRoom {
 				?.evaluate<number>(`window.${FLUSH}()`)
 				.then(ms => ms > 0 && this.options.log(`${this.label}: barge-in cut ${ms} ms`))
 				.catch(() => {});
+		} else if (frame.type === "meeting-chat-send") {
+			const { id, text } = frame;
+			if (typeof id === "string" && typeof text === "string") this.#chatPosts = this.#chatPosts.then(() => this.#postChat(id, text));
 		} else if (frame.type === "ended") {
 			void this.leave(`the call ended: ${String(frame.reason ?? "")}`);
 		} else {
@@ -243,6 +294,7 @@ export class JoinRoom {
 			const wasLive = this.state === "live";
 			this.state = "leaving";
 			this.#abort.abort();
+			this.#stopChat?.();
 			if (this.#bridge && this.#bridge.readyState === WebSocket.OPEN) this.#bridge.send(JSON.stringify({ type: "stop" }));
 			if (this.#page && (wasLive || this.#browser)) await this.options.driver.leave(this.#page).catch(() => {});
 			await this.#browser?.close();

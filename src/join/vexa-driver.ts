@@ -4,7 +4,8 @@
  * most one room (index.ts).
  */
 import type { Page } from "playwright-core";
-import type { JoinDriver, JoinOutcome, JoinRequest } from "./driver";
+import type { JoinDriver, JoinOutcome, JoinRequest, MeetingChatMessage } from "./driver";
+import { readMeetingChat, sendMeetingChat } from "./meeting-chat";
 import { AdmissionError, GOOGLE_JOIN_REFUSED, type JoinState, joinMeeting, type Platform, UiLocaleMismatchError } from "./vexa";
 
 /** How long a guest waits for the host before the join gives up. */
@@ -74,6 +75,8 @@ export interface VexaService {
 }
 
 export function vexaDriver(service: VexaService): JoinDriver {
+	// Vexa's chat modules read and post Google Meet's and Jitsi's own chat.
+	const chat = service.platform === "google_meet" || service.platform === "jitsi" ? service.platform : undefined;
 	return {
 		label: service.label,
 		hosts: service.hosts,
@@ -109,5 +112,9 @@ export function vexaDriver(service: VexaService): JoinDriver {
 		async leave(page: Page): Promise<void> {
 			await service.leave(page);
 		},
+		...(chat && {
+			readChat: (page: Page, name: string, onMessage: (message: MeetingChatMessage) => void) => readMeetingChat(page, chat, name, onMessage),
+			sendChat: (page: Page, text: string) => sendMeetingChat(page, chat, text),
+		}),
 	};
 }
