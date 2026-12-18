@@ -463,6 +463,18 @@ export async function joinGoogleMeeting(
     log("📸 Screenshot taken: After join click (authenticated)");
   } else {
     // Anonymous flow: enter bot name and ask to join
+    // urun-live: Meet's guest page (late 2026) may first ask whether to sign in; the name field comes after
+    // "Continue as guest". Whichever shows first decides; the other wait is dropped.
+    const guestChoice = page.getByRole("button", { name: /continue as guest|join as a guest/i }).first();
+    const firstSeen = await Promise.race([
+      guestChoice.waitFor({ state: "visible", timeout: 60000 }).then(() => "guest", () => "none"),
+      page.waitForSelector(googleNameInputSelectors.join(", "), { state: "visible", timeout: 60000 }).then(() => "name", () => "none"),
+    ]);
+    if (firstSeen === "guest") {
+      const guestHandle = await guestChoice.elementHandle();
+      if (guestHandle) await clickHandle(guestHandle, "continue as guest");
+      log("Chose to continue as a guest.");
+    }
     log("Attempting to find name input field...");
 
     const { handle: nameHandle, selector: nameFieldSelector } = await waitForAnySelector(
