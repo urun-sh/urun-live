@@ -142,16 +142,30 @@ export const PAGE_MEDIA_SCRIPT = `(() => {
     }
   }
   window.RTCPeerConnection = UrunJoinPC;
-  // Whatever path put another audio track on a sender (a device switch, a replaceTrack), ours goes back.
+  // Every audio transceiver of a live connection that sends carries our track, active. Meet closes its
+  // first connection on admission and sends from a new one, whose audio sender can start trackless
+  // (item 4425: 744 bytes out, all call); a device switch or replaceTrack also puts another track on.
   setInterval(() => {
     let senders = 0;
+    const sending = [];
     for (const pc of peers) {
-      for (const sender of pc.getSenders()) {
-        if (sender.track && sender.track.kind === 'audio') senders++;
-        takeOver(sender);
+      if (pc.connectionState === 'closed') continue;
+      for (const t of pc.getTransceivers()) {
+        if (t.stopped || !t.receiver.track || t.receiver.track.kind !== 'audio') continue;
+        const track = t.sender.track;
+        sending.push(t.direction + ':' + (track ? (ours.has(track) ? 'ours' : 'theirs') + '-' + track.readyState + (track.enabled ? '' : '-off') : 'none'));
+        if (t.direction !== 'sendrecv' && t.direction !== 'sendonly') continue;
+        if (!track || !ours.has(track)) t.sender.replaceTrack(mouthTrack()).catch(() => {});
+        else senders++;
+        const params = t.sender.getParameters();
+        if (params.encodings && params.encodings.some((e) => e.active === false)) {
+          params.encodings.forEach((e) => { e.active = true; });
+          t.sender.setParameters(params).catch(() => {});
+        }
       }
     }
     stats.senders = senders;
+    stats.sending = sending.join(',');
   }, 1000);
 
   let next = 0;
