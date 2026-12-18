@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/humanized/types.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 // Clean-room humanized-input types (Apache-2.0). Independent reimplementation of
 // the publicly described "humanized mouse motion" approach for defeating Google
 // Meet bot-detection. No third-party source or recorded data is used.

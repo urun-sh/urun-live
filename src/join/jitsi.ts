@@ -15,4 +15,5 @@ export const jitsi = vexaDriver({
 	match: jitsiUrl,
 	watch: (page, onRemoval) => startJitsiRemovalMonitor(page, onRemoval),
 	leave: page => leaveJitsiMeeting(page),
+	unmute: '[aria-label="Unmute microphone" i], [aria-label^="Unmute" i][role="button"]',
 });

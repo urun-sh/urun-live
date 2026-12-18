@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/humanized/mocapEngine.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 // Clean-room mocap selection engine (Apache-2.0).
 //
 // Given the current pointer position and a target rectangle (in absolute device

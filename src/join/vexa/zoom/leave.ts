@@ -1,3 +1,5 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/zoom/leave.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
+// urun-live changes: Playwright types from playwright-core.
 import type { Page } from "playwright-core"
 import { log, logJSON, callLeaveCallback, stopZoomRecording } from "../_host";
 import { BotConfig } from "../_host";

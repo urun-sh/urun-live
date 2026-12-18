@@ -1,3 +1,5 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/join.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
+// urun-live changes: Playwright types from playwright-core; checkpoint screenshots go through _host's hook; getComputedStyle(btn) for strict DOM types.
 import type { Page, ElementHandle } from "playwright-core"
 import { log, randomDelay, callJoiningCallback, checkpoint } from "../_host";
 import { BotConfig } from "../_host";
@@ -106,7 +108,7 @@ export function findLobbyPrimaryCta(opts: LobbyCtaScanOptions): LobbyCtaScan {
     if (btn.closest("[hidden]") !== null) continue;
     const rect = btn.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
-    const style = btn.ownerDocument.defaultView.getComputedStyle(btn);
+    const style = getComputedStyle(btn);
     if (style.visibility === "hidden" || style.display === "none" || style.opacity === "0") continue;
     // Icon affordance, in any language.
     if (btn.querySelector(opts.iconGlyphSelector) !== null) continue;

@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/browser-args.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 import { PINNED_UI_LOCALE } from "./shared/ui-locale";
 
 /**

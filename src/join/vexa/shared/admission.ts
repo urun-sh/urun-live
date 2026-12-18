@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/shared/admission.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 /**
  * Typed admission outcome shared by every platform admission wait (google_meet, jitsi, …).
  *
