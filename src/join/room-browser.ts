@@ -307,8 +307,19 @@ export class RoomBrowser implements MeetingBrowser {
 			});
 			// One ordered input stream carries every message, each sent whole after the one before: no round
 			// trip per message, which the page's voice and video (some 60 messages a second) would wait on.
-			const input = sandbox.commands.streamInput(handle.pid, { timeoutMs: 0 });
-			const relay = new CdpRelay(data => input.send(data));
+			// The stream can drop mid-call (an RPC timeout, item 4425 at 05:47Z) while Chromium's stdin stays
+			// open: the first send that fails opens a fresh stream, and that send and later ones go on it.
+			let input = sandbox.commands.streamInput(handle.pid, { timeoutMs: 0 });
+			const write = async (data: string): Promise<void> => {
+				const current = input;
+				try {
+					await current.send(data);
+				} catch {
+					if (input === current) input = sandbox.commands.streamInput(handle.pid, { timeoutMs: 0 });
+					await input.send(data);
+				}
+			};
+			const relay = new CdpRelay(write);
 			feed = chunk => relay.feed(chunk);
 			const exited = handle.wait().then(
 				result => `exited (${result.exitCode})`,

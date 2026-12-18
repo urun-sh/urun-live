@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/jitsi/selectors.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 // Jitsi Meet (web client) selectors — the JOIN layer's read surface
 // (join / admission / leave / removal). Speaker-tile and capture selectors are
 // recording concerns and stay OUTSIDE this brick.

@@ -7,6 +7,7 @@
  * Derived from the built-in `/live` module of oh-my-pi (MIT); it registers its own command and
  * shortcut and never touches the built-in `/live` or ctrl+l.
  */
+import { appendFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import {
 	agentDir as resolveAgentDir,
@@ -114,6 +115,7 @@ export default function urunLive(pi: ExtensionAPI): void {
 		const creds = credentials(ctx);
 		if (!creds) return;
 		if (controller.active) await controller.stop();
+		const shots = process.env.URUN_LIVE_JOIN_SHOTS;
 		const joining = new JoinRoom({
 			driver: target.driver,
 			url: target.url,
@@ -121,6 +123,9 @@ export default function urunLive(pi: ExtensionAPI): void {
 			apiKey: creds.apiKey,
 			agentDir: resolveAgentDir(agentDir),
 			relay: args.relay,
+			// URUN_LIVE_JOIN_SHOTS=<dir>: the join layer's checkpoint screenshots and trace, for a join that goes wrong.
+			onCheckpoint: shots ? (name, png) => void Bun.write(`${shots}/${Date.now()}-${name}.png`, png).catch(() => {}) : undefined,
+			trace: shots ? line => appendFileSync(`${shots}/join.log`, `${line}\n`) : undefined,
 			startCall: (url, by) => controller.start(ctx, creds, { audio: false, bridge: { url, by } }),
 			log: line => ctx.ui.notify(line, "info"),
 			onEnd: ended => {

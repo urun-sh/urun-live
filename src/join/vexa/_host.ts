@@ -62,7 +62,7 @@ const defaultHooks: Hooks = {
   onState: (s, d) => log(`>>> [JOIN-STATE] ${s}${d ? " — " + JSON.stringify(d) : ""}`),
   onStopRecording: () => {},
   onLog: (line) => console.log(line),
-  onCheckpoint: (page, path) => page.screenshot({ path, fullPage: true }),
+  onCheckpoint: async (page, path) => { await page.screenshot({ path, fullPage: true }); },
 };
 let hooks: Hooks = { ...defaultHooks };
 export function setHooks(h: Partial<Hooks>): void { hooks = { ...defaultHooks, ...h }; }

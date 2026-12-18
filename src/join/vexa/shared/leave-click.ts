@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/shared/leave-click.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 // A leave-button matcher for the BROWSER context. `css` is a plain-CSS scope
 // (evaluated with document.querySelector inside page.evaluate, where Playwright
 // engines like `:has-text()` do not exist); `text` filters those candidates by

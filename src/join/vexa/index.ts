@@ -1,6 +1,6 @@
 /*
  * Vendored from Vexa-ai/vexa core/meetings/modules/join/src/index.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
- * urun-live change: JoinOptions.googleKnock.
+ * urun-live changes: JoinOptions.googleKnock; Playwright types from playwright-core.
  */
 /**
  * @vexa/join — the isolated meeting joining layer (Google Meet + MS Teams + Zoom web client + Jitsi Meet).

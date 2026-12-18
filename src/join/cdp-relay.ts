@@ -33,7 +33,9 @@ export class CdpRelay {
 					this.#client?.close(1000, "replaced");
 					this.#client = socket;
 				},
-				message: (_socket, message) => void this.#send(typeof message === "string" ? message : message.toString("utf8")),
+				// A write the browser never got ends the client's session; it must not reject unheard and end the process.
+				message: (socket, message) =>
+					void this.#send(typeof message === "string" ? message : message.toString("utf8")).catch(() => socket.close(1011, "the meeting browser's input closed")),
 				close: socket => {
 					if (this.#client === socket) this.#client = undefined;
 				},

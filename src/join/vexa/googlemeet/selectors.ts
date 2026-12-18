@@ -1,3 +1,4 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/selectors.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
 // Centralized Google Meet selectors and indicators
 // Keep this file free of runtime logic; export constants only.
 //

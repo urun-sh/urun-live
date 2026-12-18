@@ -6,7 +6,9 @@ import { type PageHost, servePage } from "../src/page-host";
 type Peer = { socket: WebSocket; frames: unknown[]; next(): Promise<unknown>; closed: Promise<number> };
 
 function connect(url: string, origin?: string): Promise<Peer> {
-	const socket = new WebSocket(url, origin ? { headers: { Origin: origin } } : {});
+	// Bun's WebSocket takes { headers }; with the DOM lib (the vendored join layer's page code) it is typed as protocols only.
+	const withOrigin: unknown = { headers: { Origin: origin } };
+	const socket = origin ? new WebSocket(url, withOrigin as string[]) : new WebSocket(url);
 	const frames: unknown[] = [];
 	const waiting: ((frame: unknown) => void)[] = [];
 	socket.addEventListener("message", event => {

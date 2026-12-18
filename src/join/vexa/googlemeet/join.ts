@@ -1,3 +1,5 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/join.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
+// urun-live changes: Playwright types from playwright-core; checkpoint screenshots go through _host's hook; getComputedStyle(btn) for strict DOM types.
 import type { Page, ElementHandle } from "playwright-core"
 import { log, randomDelay, callJoiningCallback, checkpoint } from "../_host";
 import { BotConfig } from "../_host";
@@ -15,7 +17,7 @@ import { HumanizedInteractor, MOCAP_LIBRARY } from "./humanized";
 import { AdmissionError } from "../shared/admission";
 import { PINNED_UI_LOCALE, checkUiLocale } from "../shared/ui-locale";
 import { redactMeetingUrl, rethrowRedacted } from "../shared/url-redaction";
-import { watchGoogleJoinRefusal, throwIfGoogleJoinRefused } from "./refusal";
+import { watchGoogleJoinRefusal, throwIfGoogleJoinRefused, checkForGoogleJoinRefused } from "./refusal";
 
 /** Thrown when authenticated mode detects a signed-out browser profile. Extends AdmissionError so
  *  the JoinDriver's single `instanceof` catch maps the typed `auth_session_missing` outcome to a
@@ -106,7 +108,7 @@ export function findLobbyPrimaryCta(opts: LobbyCtaScanOptions): LobbyCtaScan {
     if (btn.closest("[hidden]") !== null) continue;
     const rect = btn.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
-    const style = btn.ownerDocument.defaultView.getComputedStyle(btn);
+    const style = getComputedStyle(btn);
     if (style.visibility === "hidden" || style.display === "none" || style.opacity === "0") continue;
     // Icon affordance, in any language.
     if (btn.querySelector(opts.iconGlyphSelector) !== null) continue;
@@ -461,6 +463,31 @@ export async function joinGoogleMeeting(
     log("📸 Screenshot taken: After join click (authenticated)");
   } else {
     // Anonymous flow: enter bot name and ask to join
+    // urun-live: Meet's guest page (late 2026) may first ask whether to sign in; the name field comes after
+    // "Continue as guest". Whichever shows first decides; the other wait is dropped. A refusal (ResolveMeetingSpace
+    // answers 403 during the load and the page never leaves "Getting ready") ends the wait at once, so the knock loop
+    // re-knocks instead of waiting out the full minute.
+    const guestChoice = page.getByRole("button", { name: /continue as guest|join as a guest/i }).first();
+    let decided = false;
+    const refusal = (async () => {
+      while (!decided) {
+        if (await checkForGoogleJoinRefused(page)) return "refused";
+        await page.waitForTimeout(500).catch(() => {});
+      }
+      return "none";
+    })();
+    const firstSeen = await Promise.race([
+      guestChoice.waitFor({ state: "visible", timeout: 60000 }).then(() => "guest", () => "none"),
+      page.waitForSelector(googleNameInputSelectors.join(", "), { state: "visible", timeout: 60000 }).then(() => "name", () => "none"),
+      refusal,
+    ]);
+    decided = true;
+    if (firstSeen === "refused") await refused("lobby, guest choice")();
+    if (firstSeen === "guest") {
+      const guestHandle = await guestChoice.elementHandle();
+      if (guestHandle) await clickHandle(guestHandle, "continue as guest");
+      log("Chose to continue as a guest.");
+    }
     log("Attempting to find name input field...");
 
     const { handle: nameHandle, selector: nameFieldSelector } = await waitForAnySelector(

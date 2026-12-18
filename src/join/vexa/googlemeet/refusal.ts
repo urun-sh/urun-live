@@ -1,3 +1,5 @@
+// Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/refusal.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
+// urun-live changes: Playwright types from playwright-core.
 /**
  * Google Meet refusing the knock itself — "You can't join this video call".
  *
