@@ -81,6 +81,26 @@ describe("PageVideo.push", () => {
 	});
 });
 
+describe("PageVideo.fromCallBinary", () => {
+	it("passes untagged PCM to the voice until the call acks the media ask, then splits by tag", () => {
+		const { page, calls } = fakePage();
+		const video = new PageVideo(page, null, quiet);
+		const voice: number[][] = [];
+		const hear = (pcm: Uint8Array) => voice.push([...pcm]);
+		video.fromCallBinary(Uint8Array.from([1, 2, 3]), hear);
+		video.fromCall({ type: "media", video: "h264" });
+		video.fromCallBinary(Uint8Array.from([0, 4, 5]), hear);
+		video.fromCallBinary(Uint8Array.from([1, ...KEY]), hear);
+		video.fromCallBinary(Uint8Array.from([2, ...KEY]), hear);
+		video.fromCallBinary(Uint8Array.from([0]), hear);
+		expect(voice).toEqual([
+			[1, 2, 3],
+			[4, 5],
+		]);
+		expect(calls.map(c => c.slice(0, 25))).toEqual(["window.__urunJoinVideo(1,", "window.__urunJoinVideo(2,"]);
+	});
+});
+
 describe("PageVideo.fromCall", () => {
 	it("follows botVideo once per change", () => {
 		const { page, calls } = fakePage();

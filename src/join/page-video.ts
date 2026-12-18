@@ -10,10 +10,11 @@
  */
 import type { Page } from "playwright-core";
 
-import { AVATAR_ON, enableCamera, SCREEN_ON, TAG_AVATAR, TAG_SCREEN, VIDEO_PUSH } from "./vexa/screen-content";
+import { AVATAR_ON, enableCamera, SCREEN_ON, TAG_AVATAR, TAG_PCM, TAG_SCREEN, VIDEO_PUSH, virtualCameraScript } from "./vexa/screen-content";
 import type { ScreenShare } from "./vexa/screen-share";
 
-/** The room's ask, sent when the call's bridge opens: H.264 video and tagged binary frames. */
+/** The room's ask, sent when the call's bridge opens: H.264 video and tagged binary frames. The call
+ *  acks with the same frame; a call that does not keep sending untagged PCM. */
 export const MEDIA_ASK = JSON.stringify({ type: "media", video: "h264" });
 
 /** Avatar units unanswered by the page past this mean the pipe is behind: drop to the next keyframe. */
@@ -43,6 +44,8 @@ export class PageVideo {
 	#screenChain: Promise<void> = Promise.resolve();
 	readonly #inFlight = { [TAG_AVATAR]: 0, [TAG_SCREEN]: 0 };
 	readonly #waitKey = { [TAG_AVATAR]: false, [TAG_SCREEN]: false };
+	/** The call acked MEDIA_ASK: its binary frames carry a tag byte from here on. */
+	#tagged = false;
 	dropped = 0;
 
 	/** `share` null: the meeting has no Present this room can drive; the screen is not shown. */
@@ -53,10 +56,25 @@ export class PageVideo {
 		private readonly voice?: VoiceClock,
 	) {}
 
+	/** Installs the page side for a bot called `name` on `target` (the page or its context), after
+	 *  page-media.ts's script: it wraps that script's voice queue to time the avatar's lips. */
+	static install(target: Pick<Page, "addInitScript">, name: string): Promise<void> {
+		return target.addInitScript(virtualCameraScript(name));
+	}
+
 	/** Turns the meeting camera on (it shows the card until the avatar runs). */
 	async startCamera(): Promise<void> {
 		const on = await enableCamera(this.page, this.log);
 		this.log(on ? "camera on" : "camera did not turn on; the meeting sees no video from me");
+	}
+
+	/** One binary frame from the call: its PCM goes to `voice`, access units to the page. */
+	fromCallBinary(message: Uint8Array, voice: (pcm: Uint8Array) => void): void {
+		const tag = this.#tagged ? message[0] : TAG_PCM;
+		const payload = this.#tagged ? message.subarray(1) : message;
+		if (payload.length === 0) return;
+		if (tag === TAG_PCM) voice(payload);
+		else this.push(tag, payload);
 	}
 
 	/** One access unit from the call, tagged TAG_AVATAR or TAG_SCREEN. */
@@ -79,9 +97,11 @@ export class PageVideo {
 		this.page.evaluate(`window.${VIDEO_PUSH}(${tag},${JSON.stringify(Buffer.from(unit).toString("base64"))},${waitMs})`).then(done, done);
 	}
 
-	/** A JSON frame from the call: `state` (botVideo) and `screen` (on) matter here. */
+	/** A JSON frame from the call: the `media` ack, `state` (botVideo) and `screen` (on) matter here. */
 	fromCall(frame: Record<string, unknown>): void {
-		if (frame.type === "state" && (frame.botVideo === "on" || frame.botVideo === "off")) {
+		if (frame.type === "media") {
+			this.#tagged = frame.video === "h264";
+		} else if (frame.type === "state" && (frame.botVideo === "on" || frame.botVideo === "off")) {
 			const on = frame.botVideo === "on";
 			if (on === this.#avatarOn) return;
 			this.#avatarOn = on;
