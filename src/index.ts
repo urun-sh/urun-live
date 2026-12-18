@@ -44,7 +44,7 @@ const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|
   text             start a session without audio devices (drive with say/play)
   bridge <ws-url> [by]  voice call whose audio comes from and goes to that socket (a call host's loopback bridge)
   page             open the call page in your browser (served from this machine): voice, avatar, camera, screen and chat
-  join <link> [--name <name>]  join a meeting as a guest from a browser in a uRun sandbox and talk in it (Google Meet)
+  join <link> [--name <name>]  join a meeting as a guest from a browser in a uRun sandbox and talk in it (Google Meet, Teams, Zoom, Jitsi)
   leave            leave the meeting /${COMMAND} join is in
   say <text>       type what you would say
   play <file>      stream an audio file as if spoken (needs ffmpeg)
@@ -477,7 +477,7 @@ export default function urunLive(pi: ExtensionAPI): void {
 			name: "leave_call",
 			label: "Leave meeting",
 			description:
-				"Leave the meeting this agent joined with /urun-live join (Google Meet): the bot hangs up as a guest, the voice call ends and its browser sandbox is closed. Use it when someone in the meeting asks you to leave.",
+				"Leave the meeting this agent joined with /urun-live join (Google Meet, Teams, Zoom or Jitsi): the bot hangs up as a guest, the voice call ends and its browser sandbox is closed. Use it when someone in the meeting asks you to leave.",
 			parameters: Type.Object({}),
 			loadMode: "essential",
 			approval: "read",
@@ -490,7 +490,7 @@ export default function urunLive(pi: ExtensionAPI): void {
 			name: "meeting_chat",
 			label: "Meeting chat",
 			description:
-				"On a uRun Live call that joined a meeting (Google Meet), post `text` in the meeting's own chat, which everyone in the meeting sees. Use it for links, code, exact strings and anything that reads badly aloud, and to answer a request that came from the meeting chat or asks for the answer in chat; then say only that it is in the chat.",
+				"On a uRun Live call that joined a meeting (Google Meet, Teams, Zoom or Jitsi), post `text` in the meeting's own chat, which everyone in the meeting sees. Use it for links, code, exact strings and anything that reads badly aloud, and to answer a request that came from the meeting chat or asks for the answer in chat; then say only that it is in the chat.",
 			parameters: Type.Object({ text: Type.String({ description: "The message, exactly as the meeting should read it." }) }),
 			loadMode: "essential",
 			approval: "read",

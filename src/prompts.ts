@@ -53,7 +53,7 @@ export interface CallMeeting {
 function meetingHint(meeting: CallMeeting): string {
 	return `
 
-The call is a meeting you joined (${meeting.url}). meeting_chat posts in the meeting's own chat, which everyone in the meeting sees: use it for links, code and anything that reads badly aloud, and to answer a request that came from the meeting chat ("[meeting chat]") or asks for the answer in chat. Then keep the spoken final message to one short line, such as "I posted the link in the chat."`;
+The call is a meeting you joined (${meeting.url}). meeting_chat posts in the meeting's own chat, which everyone in the meeting sees: use it for links, code and anything that reads badly aloud, and when they ask for the answer in chat. Then keep the spoken final message to one short line, such as "I posted the link in the chat."`;
 }
 
 /** Wraps a spoken request for the coding agent so its final message is written to be read aloud.
@@ -70,10 +70,15 @@ Do the work, then end with a short final message written to be spoken aloud: pla
 </voice-request>`;
 }
 
-/** A message someone posted in the meeting's own chat, as the voice agent gets it: a turn marked as chat. */
-export function meetingChatItem(from: string, text: string): string {
-	return `[meeting chat] ${from} wrote in the meeting's chat: ${text}
-(Answer out loud. When they ask for the answer in the chat, or it needs a link, code or anything that reads badly aloud, delegate it: the coding agent can post in the meeting chat.)`;
+/** A message someone posted in the meeting's own chat, as the coding agent gets it: only what it posts with meeting_chat reaches the meeting. */
+export function meetingChatPrompt(from: string, text: string): string {
+	return `<meeting-chat>
+${from} wrote this in the chat of the meeting you joined (exact text, so links and strings are as they wrote them):
+
+${text}
+
+If it asks something of you or is meant for you, do it and answer in the meeting's chat with meeting_chat: that is the only way your answer reaches them, as your final message is neither shown nor spoken. Keep the answer short and plain; links and code as they are. If it is not meant for you (people in the meeting talking to each other), do nothing and end the turn.
+</meeting-chat>`;
 }
 
 /** Wraps the coding agent's final message when it is handed back to the voice session. */

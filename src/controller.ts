@@ -50,7 +50,7 @@ import { Executor, PLANNER_MODEL, type Surface } from "./executor";
 import { FrontDoor, type Module, moduleRequest, NO_MODULE, openSense, parseModule } from "./front-door";
 import { parseOverlay } from "./overlay";
 import { Marks, PLANNER_INSTRUCTIONS, type StepAction, timeNow } from "./program";
-import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, meetingChatItem, voiceRequestPrompt } from "./prompts";
+import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, meetingChatPrompt, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
 import { ScreenRoom } from "./screen-room";
 import {
@@ -1099,15 +1099,15 @@ export class LiveController {
 	}
 
 	/**
-	 * A message someone posted in the meeting's own chat: a turn of the call, as if they had said it
-	 * (marked as chat, so the voice agent knows where it came from), and part of the next request the
-	 * coding agent gets.
+	 * A message someone posted in the meeting's own chat: a coding-agent turn (or input steering the one that
+	 * runs), which answers in the meeting chat with meeting_chat. The voice agent drops user text items and ⚡
+	 * cannot post in the meeting chat, so neither gets it, and nothing is spoken.
 	 */
 	#onMeetingChat(message: MeetingChat): void {
-		const line = `[meeting chat] ${message.from}: ${message.text}`;
-		this.#tracker.addInput(` ${line} `);
-		this.#pushLine("you", line);
-		this.#connection?.send(userTextItem(meetingChatItem(message.from, message.text)));
+		this.#pushLine("you", `[meeting chat] ${message.from}: ${message.text}`);
+		const ctx = this.#ctx;
+		if (!ctx || !this.active) return;
+		this.#pi.sendUserMessage(meetingChatPrompt(message.from, message.text), ctx.isIdle() ? undefined : { deliverAs: "steer" });
 	}
 
 	/** Posts `text` in the meeting's own chat through the room; rejects with the room's reason. */
