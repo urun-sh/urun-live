@@ -51,7 +51,11 @@ describe("the screen share's ffmpeg command", () => {
 			expect(args).not.toContain("libx264");
 			expect(args.join(" ")).not.toContain("x264-params");
 			// The parameter sets are repeated first, so each delimiter still opens its access unit.
-			expect(args[args.indexOf("-bsf:v") + 1]).toBe("dump_extra=freq=keyframe,h264_metadata=aud=insert");
+			const filters = args[args.indexOf("-bsf:v") + 1];
+			expect(filters).toStartWith("dump_extra=freq=keyframe,");
+			expect(filters).toEndWith("h264_metadata=aud=insert");
+			// Media Foundation writes its own delimiters, so they are removed before the new ones go in, or every access unit would have two.
+			expect(filters.includes("aud=remove")).toBe(encoder === "h264_mf");
 			expect(args[args.indexOf("-g") + 1]).toBe("30");
 			expect(args[args.indexOf("-b:v") + 1]).toBe("4000k");
 		}

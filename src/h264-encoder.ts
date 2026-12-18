@@ -53,6 +53,11 @@ export function h264Encoder(env: Env = process.env, platform: NodeJS.Platform = 
 
 /** Parameter sets repeated at every keyframe, then a delimiter opening every access unit. */
 const ANNEX_B_STREAM = ["-bsf:v", "dump_extra=freq=keyframe,h264_metadata=aud=insert"];
+/**
+ * Media Foundation's encoder writes a delimiter before every frame itself, which `aud=insert` would double (CI: two per access unit,
+ * 118 for 59 frames), so its own are removed first.
+ */
+const ANNEX_B_STREAM_MF = ["-bsf:v", "dump_extra=freq=keyframe,h264_metadata=aud=remove,h264_metadata=aud=insert"];
 
 export interface StreamRates {
 	kbps: number;
@@ -76,7 +81,7 @@ export function streamCodecArgs(encoder: H264Encoder, { kbps, maxKbps, gop }: St
 			return ["-c:v", "h264_videotoolbox", "-realtime", "1", "-allow_sw", "1", "-profile:v", "baseline", "-level", "4.1", ...rates, ...ANNEX_B_STREAM];
 		case "h264_mf":
 			// Baseline is its default profile. Software encoder unless the machine offers hardware; low delay, tuned for a shared screen.
-			return ["-c:v", "h264_mf", "-rate_control", "cbr", "-scenario", "display_remoting", "-flags", "+low_delay", ...rates, ...ANNEX_B_STREAM];
+			return ["-c:v", "h264_mf", "-rate_control", "cbr", "-scenario", "display_remoting", "-flags", "+low_delay", ...rates, ...ANNEX_B_STREAM_MF];
 		case "libopenh264":
 			return ["-c:v", "libopenh264", "-profile:v", "constrained_baseline", ...rates, ...ANNEX_B_STREAM];
 	}
