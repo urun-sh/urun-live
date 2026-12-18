@@ -458,6 +458,20 @@ export default function urunLive(pi: ExtensionAPI): void {
 				}
 			},
 		});
+		// The avatar is the call's video: in a meeting the call joined it is the bot's camera tile.
+		pi.registerTool({
+			name: "meeting_camera",
+			label: "Avatar camera",
+			description:
+				"On a uRun Live call, turn the bot's avatar video on or off. In a meeting the call joined (/urun-live join), the avatar is the bot's camera, and off shows its name card. Use it when someone asks to see you or your avatar, or to turn your camera on or off. The shared screen is presented in the meeting by set_screen_share.",
+			parameters: Type.Object({ on: Type.Boolean() }),
+			loadMode: "essential",
+			approval: "read",
+			async execute(_id, params) {
+				controller.setVideo(params.on);
+				return { content: [{ type: "text" as const, text: `avatar video: ${videoLine()}` }], details: undefined };
+			},
+		});
 		// Someone in the meeting says "leave": the agent hangs up the meeting it joined.
 		pi.registerTool({
 			name: "leave_call",
