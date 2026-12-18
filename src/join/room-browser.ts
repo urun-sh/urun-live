@@ -1,0 +1,291 @@
+/**
+ * The meeting browser: headless Chromium in a uRun sandbox, created with the caller's own uRun key on
+ * the nearest hub, from a snapshot this extension bakes once per key and hub (Chrome for Testing with
+ * its libraries and fonts on the hub's `base` template). Chromium runs with --remote-debugging-pipe,
+ * its fds 3 and 4 on the sandbox command's stdin and stdout, so CDP rides the hub's command stream:
+ * no port is exposed, and the browser dies with its sandbox. The browser's 1-1.5 GiB lives there;
+ * this process only carries the pipe.
+ *
+ * Baking takes a few minutes, so the first call this extension starts bakes in the background when no
+ * snapshot is recorded (`<agentDir>/urun-live/join-browser.json`); a join with none bakes and waits.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type * as E2b from "e2b";
+import type { Sandbox as E2bSandbox } from "e2b";
+import { Cdp } from "./cdp";
+
+export const JOIN_HUBS = ["https://hub.lax.prod.cloud.urun.sh", "https://hub.east.prod.cloud.urun.sh"];
+/** Bumped when the bake changes: an image recorded by an older bake is baked again. */
+const BAKE_VERSION = 1;
+const BASE_TEMPLATE = "base";
+const SNAPSHOT_NAME = "urun-live-join-browser";
+export const CHROME = "/usr/local/bin/urun-join-chrome";
+const NODE_VERSION = "24.11.1";
+const PLAYWRIGHT_VERSION = "1.57.0";
+const BAKE_HOLD_MS = 30 * 60_000;
+const INSTALL_TIMEOUT_MS = 15 * 60_000;
+/** create_snapshot returns at once but the save takes minutes; creates from it are refused until then. */
+const SNAPSHOT_WAIT_MS = 20 * 60_000;
+/** A browser sandbox outlives a lost keepalive by this long, then the hub kills it. */
+const HOLD_MS = 10 * 60_000;
+const KEEPALIVE_MS = 60_000;
+/** A cold hub answers 504 "still being established" while a node boots. */
+const CREATE_RETRY_MS = 30_000;
+/** A bake lock older than this was left by a process that died mid-bake. */
+const STALE_LOCK_MS = 45 * 60_000;
+const HUB_PING_MS = 3_000;
+
+const INSTALL = [
+	"set -e",
+	"export DEBIAN_FRONTEND=noninteractive PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright",
+	'ARCH=$(uname -m | sed "s/x86_64/x64/;s/aarch64/arm64/")',
+	`NODE_DIR=/opt/node-v${NODE_VERSION}-linux-$ARCH`,
+	// The template's apt carries main only, unpatched; playwright's library and font list needs universe and updates.
+	"printf 'deb http://archive.ubuntu.com/ubuntu noble main universe\\ndeb http://archive.ubuntu.com/ubuntu noble-updates main universe\\ndeb http://security.ubuntu.com/ubuntu noble-security main universe\\n' > /etc/apt/sources.list.d/urun-join-universe.list",
+	`curl -fsSL https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-$ARCH.tar.gz | tar xz -C /opt`,
+	`"$NODE_DIR/bin/npx" -y playwright@${PLAYWRIGHT_VERSION} install --with-deps chromium >/tmp/pw-install.log 2>&1 || (tail -20 /tmp/pw-install.log; exit 1)`,
+	`ln -sf "$(ls -d /opt/ms-playwright/chromium-*/chrome-linux*/chrome | head -1)" ${CHROME}`,
+	'rm -rf "$NODE_DIR" /root/.npm',
+].join("\n");
+/** Chromium starts headless as the sandbox user and renders a page: its libraries and fonts load. */
+const CHECK = `${CHROME} --version && timeout 60 ${CHROME} --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom 'data:text/html,<p>join-bake-ok</p>' 2>/tmp/bake-check.log | grep -o join-bake-ok || (grep -m5 -E 'FATAL|ERROR' /tmp/bake-check.log; exit 1)`;
+
+const CHROME_FLAGS = [
+	"--headless=new",
+	"--remote-debugging-pipe",
+	"--user-data-dir=/tmp/urun-join-profile",
+	"--no-first-run",
+	"--no-default-browser-check",
+	"--no-sandbox",
+	"--disable-dev-shm-usage",
+	"--disable-gpu",
+	"--disable-extensions",
+	"--disable-background-timer-throttling",
+	"--disable-renderer-backgrounding",
+	"--disable-backgrounding-occluded-windows",
+	// The page's mic is ours (page-media.ts); the fake devices only get a client past its permission and device checks.
+	"--use-fake-ui-for-media-stream",
+	"--use-fake-device-for-media-stream",
+	"--autoplay-policy=no-user-gesture-required",
+	"--window-size=1280,720",
+	"--lang=en-US",
+	"about:blank",
+];
+/** Chromium with its CDP pipe on the command's stdin and stdout, its own output in a log. */
+export const CHROME_COMMAND = `exec ${CHROME} ${CHROME_FLAGS.join(" ")} 3<&0 4>&1 1>/dev/null 2>>/tmp/chrome.log`;
+
+export interface BrowserImage {
+	version: number;
+	hub: string;
+	snapshotId: string;
+	bakedAt: string;
+}
+
+export function imageFile(agentDir: string): string {
+	return path.join(agentDir, "urun-live", "join-browser.json");
+}
+
+/** The recorded image, or undefined when there is none from the current bake. */
+export function readImage(file: string): BrowserImage | undefined {
+	try {
+		const image = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<BrowserImage>;
+		if (image.version !== BAKE_VERSION || typeof image.hub !== "string" || typeof image.snapshotId !== "string") return undefined;
+		return image as BrowserImage;
+	} catch {
+		return undefined;
+	}
+}
+
+function writeImage(file: string, image: BrowserImage): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	const tmp = `${file}.${process.pid}.tmp`;
+	fs.writeFileSync(tmp, `${JSON.stringify(image, null, 2)}\n`);
+	fs.renameSync(tmp, file);
+}
+
+const sdkOptions = (apiKey: string, hub: string) => ({ apiKey, apiUrl: hub, domain: new URL(hub).hostname.replace(/^hub\./, "") });
+
+async function ping(hub: string): Promise<number> {
+	const started = performance.now();
+	try {
+		const response = await fetch(`${hub}/health`, { signal: AbortSignal.timeout(HUB_PING_MS) });
+		await response.arrayBuffer();
+		return performance.now() - started;
+	} catch {
+		return Infinity;
+	}
+}
+
+/** The hub with the shortest round trip from here (best of two), the first when none answers. */
+export async function nearestHub(hubs: readonly string[] = JOIN_HUBS): Promise<string> {
+	if (hubs.length === 1) return hubs[0];
+	const trips = await Promise.all(hubs.map(async hub => Math.min(await ping(hub), await ping(hub))));
+	return hubs[trips.reduce((at, ms, i) => (ms < trips[at] ? i : at), 0)];
+}
+
+/** `create` until the hub answers, through a cold node's 504 "still being" for up to `waitMs`. */
+async function createRetrying(create: () => Promise<E2bSandbox>, waitMs: number, retryOn: (error: Error) => boolean): Promise<E2bSandbox> {
+	const deadline = Date.now() + waitMs;
+	for (;;) {
+		try {
+			return await create();
+		} catch (error) {
+			if (!(error instanceof Error) || !retryOn(error) || Date.now() > deadline) throw error;
+			await new Promise(resolve => setTimeout(resolve, 2_000));
+		}
+	}
+}
+
+const stillBeing = (error: Error) => /still being/i.test(error.message);
+
+async function check(sandbox: E2bSandbox, what: string): Promise<string> {
+	const result = await sandbox.commands.run(CHECK, { timeoutMs: 90_000 }).catch((error: { stdout?: string; message?: string }) => {
+		throw new Error(`Chromium check failed in ${what}: ${(error.stdout ?? error.message ?? "").slice(-1500)}`);
+	});
+	const lines = result.stdout.trim().split("\n");
+	if (lines.at(-1) !== "join-bake-ok") throw new Error(`Chromium check failed in ${what}: ${lines.join(" | ")}`);
+	return lines[0];
+}
+
+/**
+ * Bakes the browser image on the nearest hub and records it in `file`: one throwaway sandbox installs
+ * Chrome for Testing as root and is snapshotted; the image is recorded only once a sandbox created
+ * from it renders a page. The source stays alive until then (killing it first discards the save).
+ */
+export async function bakeBrowser(apiKey: string, file: string, log: (line: string) => void, sdk: () => Promise<typeof E2b> = () => import("e2b")): Promise<BrowserImage> {
+	const { Sandbox } = await sdk();
+	const hub = await nearestHub();
+	const started = Date.now();
+	const source = await createRetrying(() => Sandbox.create(BASE_TEMPLATE, { ...sdkOptions(apiKey, hub), timeoutMs: BAKE_HOLD_MS }), CREATE_RETRY_MS, stillBeing);
+	log(`meeting browser: baking in ${source.sandboxId} on ${new URL(hub).hostname}`);
+	try {
+		await source.commands.run(INSTALL, { user: "root", timeoutMs: INSTALL_TIMEOUT_MS }).catch((error: { stdout?: string; message?: string }) => {
+			throw new Error(`Chromium install failed: ${(error.stdout ?? error.message ?? "").slice(-2000)}`);
+		});
+		const version = await check(source, "the bake sandbox");
+		const { snapshotId } = await source.createSnapshot({ name: SNAPSHOT_NAME });
+		const probe = await createRetrying(
+			() => Sandbox.create(snapshotId, { ...sdkOptions(apiKey, hub), timeoutMs: 5 * 60_000 }),
+			SNAPSHOT_WAIT_MS,
+			error => stillBeing(error) || /timeout|timed out/i.test(`${error.name} ${error.message}`),
+		);
+		try {
+			await check(probe, `a sandbox from ${snapshotId}`);
+		} finally {
+			await probe.kill().catch(() => false);
+		}
+		const image = { version: BAKE_VERSION, hub, snapshotId, bakedAt: new Date().toISOString() };
+		writeImage(file, image);
+		log(`meeting browser: baked ${snapshotId} (${version}) in ${Math.round((Date.now() - started) / 1000)} s`);
+		return image;
+	} finally {
+		await source.kill().catch(() => false);
+	}
+}
+
+/**
+ * The recorded image, baking it first when there is none. One bake at a time per agent dir: a lock
+ * file beside the image; a caller that finds a bake running waits for its image.
+ */
+export async function browserImage(apiKey: string, agentDir: string, log: (line: string) => void): Promise<BrowserImage> {
+	const file = imageFile(agentDir);
+	const lock = `${file}.lock`;
+	for (;;) {
+		const image = readImage(file);
+		if (image) return image;
+		let fd: number | undefined;
+		try {
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fd = fs.openSync(lock, "wx");
+		} catch {
+			const age = Date.now() - (fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+			if (age > STALE_LOCK_MS) fs.rmSync(lock, { force: true });
+			else await new Promise(resolve => setTimeout(resolve, 5_000));
+			continue;
+		}
+		try {
+			fs.writeSync(fd, `${process.pid}\n`);
+			return readImage(file) ?? (await bakeBrowser(apiKey, file, log));
+		} finally {
+			fs.closeSync(fd);
+			fs.rmSync(lock, { force: true });
+		}
+	}
+}
+
+let backgroundBake: Promise<unknown> | undefined;
+
+/** Starts baking in the background when no image is recorded and none is baking here; off with
+ *  URUN_LIVE_JOIN_BAKE=off. A failure is reported; a later join tries again. */
+export function bakeInBackground(apiKey: string, agentDir: string, onFailure: (message: string) => void): void {
+	if (backgroundBake || process.env.URUN_LIVE_JOIN_BAKE === "off" || readImage(imageFile(agentDir))) return;
+	backgroundBake = browserImage(apiKey, agentDir, () => {}).catch((error: unknown) => {
+		onFailure(`uRun Live meeting browser: bake failed: ${error instanceof Error ? error.message : String(error)}`);
+		backgroundBake = undefined;
+	});
+}
+
+/** One running meeting browser: its sandbox, and CDP over Chromium's pipe. */
+export class RoomBrowser {
+	readonly exited: Promise<string>;
+	#keepalive: ReturnType<typeof setInterval>;
+	#closed = false;
+
+	private constructor(
+		readonly sandbox: E2bSandbox,
+		readonly cdp: Cdp,
+		exited: Promise<string>,
+		private readonly kill: () => Promise<unknown>,
+	) {
+		this.exited = exited.then(why => {
+			cdp.close(new Error(`the meeting browser ${why}`));
+			return why;
+		});
+		this.#keepalive = setInterval(() => void sandbox.setTimeout(HOLD_MS).catch(() => {}), KEEPALIVE_MS);
+	}
+
+	/** A sandbox from the image with Chromium started and answering CDP. */
+	static async launch(apiKey: string, image: BrowserImage, sdk: () => Promise<typeof E2b> = () => import("e2b")): Promise<RoomBrowser> {
+		const { Sandbox } = await sdk();
+		const sandbox = await createRetrying(() => Sandbox.create(image.snapshotId, { ...sdkOptions(apiKey, image.hub), timeoutMs: HOLD_MS }), CREATE_RETRY_MS, stillBeing);
+		try {
+			let feed: (chunk: string) => void = () => {};
+			let queue: Promise<void> = Promise.resolve();
+			const handle = await sandbox.commands.run(CHROME_COMMAND, {
+				background: true,
+				stdin: true,
+				timeoutMs: 0,
+				onStdout: chunk => feed(chunk),
+				onStderr: () => {},
+			});
+			// Writes stay in order: each NUL-terminated message is sent whole, after the one before.
+			const cdp = new Cdp(data => {
+				const sent = queue.then(() => handle.sendStdin(data));
+				queue = sent.catch(() => {});
+				return sent;
+			});
+			feed = chunk => cdp.feed(chunk);
+			const exited = handle.wait().then(
+				result => `exited (${result.exitCode})`,
+				(error: unknown) => `exited: ${error instanceof Error ? error.message : String(error)}`,
+			);
+			const browser = new RoomBrowser(sandbox, cdp, exited, () => handle.kill());
+			await cdp.send("Browser.getVersion");
+			return browser;
+		} catch (error) {
+			await sandbox.kill().catch(() => false);
+			throw error;
+		}
+	}
+
+	/** Closes Chromium and kills its sandbox. */
+	async close(): Promise<void> {
+		if (this.#closed) return;
+		this.#closed = true;
+		clearInterval(this.#keepalive);
+		await this.cdp.send("Browser.close").catch(() => {});
+		await this.kill().catch(() => {});
+		await this.sandbox.kill().catch(() => false);
+	}
+}
