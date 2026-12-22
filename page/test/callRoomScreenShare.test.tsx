@@ -17,6 +17,8 @@ vi.mock("../src/callHost", () => ({
       setAspect() {},
       setShare: (target: string, on: boolean) => sent.push({ type: "share", target, on }),
       setControl: (human: boolean) => sent.push({ type: "control", human }),
+      showTab: (id: string) => sent.push({ type: "tab", id }),
+      closeTab: (id: string) => sent.push({ type: "tab-close", id }),
       sendInput: (input: object) => sent.push({ type: "input", ...input }),
       resumeAudio: async () => {},
       hangUp() {},
@@ -250,5 +252,43 @@ describe("CallRoom full screen", () => {
     await presentBrowser();
     expect(button("Full screen")).toBeNull();
     expect(button("Stop sharing")).not.toBeNull();
+  });
+});
+
+describe("CallRoom browser tabs", () => {
+  const tabs = [
+    { id: "t1", title: "Pull request", url: "https://github.com/pr/42" },
+    { id: "t2", title: "Docs", url: "https://docs.example" },
+  ];
+
+  async function twoTabs() {
+    const onNotice = await liveCall();
+    await act(async () => {
+      onNotice({ type: "share", browser: true, computer: false });
+      onNotice({ type: "screen", on: true, title: "Pull request", source: "browser" });
+      onNotice(screenStream);
+      onNotice({ type: "tabs", tabs, shown: "t1", back: false, forward: false });
+    });
+  }
+
+  it("closes a tab from its x and leaves the shown tab alone", async () => {
+    await twoTabs();
+    expect(container.querySelectorAll(".oc-tab-close")).toHaveLength(2);
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Close Docs"]')!.click());
+    expect(sent).toContainEqual({ type: "tab-close", id: "t2" });
+    expect(sent).not.toContainEqual(expect.objectContaining({ type: "tab" }));
+  });
+
+  it("closes a tab on a middle click, and shows it on a left click", async () => {
+    await twoTabs();
+    const docsWrap = container.querySelectorAll<HTMLElement>(".oc-tabwrap")[1];
+    await act(async () => {
+      docsWrap.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    });
+    expect(sent).toContainEqual({ type: "tab-close", id: "t2" });
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".oc-tab")!.click());
+    expect(sent).toContainEqual({ type: "tab", id: "t1" });
+    expect(sent.map((message) => JSON.stringify(message)).filter((text) => text.includes('"tab-close"'))).toHaveLength(1);
   });
 });

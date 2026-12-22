@@ -154,6 +154,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const [lines, setLines] = useState<Line[]>([]);
   const [captions, setCaptions] = useState(true);
   const [speaking, setSpeaking] = useState(false);
+  const [micLost, setMicLost] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [liveSince, setLiveSince] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -290,6 +291,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         return setPendingVoice(null);
       case "speaking":
         return setSpeaking(notice.speaking);
+      case "mic":
+        return setMicLost(!notice.live);
       case "agent":
         return setAgent(notice.state);
       case "activity": {
@@ -693,18 +696,37 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
               <nav className="oc-tabs" aria-label={`${botName}'s browser`}>
                 {tabs.list.length > 1 ? (
                   <div className="oc-tablist">
-                    {tabs.list.map((tab) => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        className="oc-tab"
-                        aria-current={tab.id === tabs.shown ? "page" : undefined}
-                        title={tab.url}
-                        onClick={() => call.current?.showTab(tab.id)}
-                      >
-                        {tab.title || pageAddress(tab.url)}
-                      </button>
-                    ))}
+                    {tabs.list.map((tab) => {
+                      const label = tab.title || pageAddress(tab.url);
+                      return (
+                        // A middle click closes the tab, as in a browser; its autoscroll is off.
+                        <div
+                          key={tab.id}
+                          className="oc-tabwrap"
+                          onMouseDown={(event) => {
+                            if (event.button === 1) event.preventDefault();
+                          }}
+                          onAuxClick={(event) => {
+                            if (event.button !== 1) return;
+                            event.preventDefault();
+                            call.current?.closeTab(tab.id);
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className="oc-tab"
+                            aria-current={tab.id === tabs.shown ? "page" : undefined}
+                            title={tab.url}
+                            onClick={() => call.current?.showTab(tab.id)}
+                          >
+                            {label}
+                          </button>
+                          <button type="button" className="oc-tab-close" aria-label={`Close ${label}`} title="Close tab" onClick={() => call.current?.closeTab(tab.id)}>
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : null}
                 <form
@@ -1046,6 +1068,11 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
             path={shown.mic === "on" ? MIC : MIC_OFF}
             onClick={toggleMic}
           />
+          {micLost ? (
+            <span className="oc-miclost" role="status">
+              Mic lost, reconnecting
+            </span>
+          ) : null}
           <Control
             label={shown.camera === "on" ? "Camera off" : "Camera on"}
             off={shown.camera === "off"}
