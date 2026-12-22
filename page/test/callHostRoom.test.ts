@@ -156,8 +156,30 @@ const grant = { url: "https://sfu.lax.example", token: "viewer-1", gen: 1, room:
 const screenTrack = { kind: "video", muted: false, addEventListener() {} };
 /** The room gets its own copy of the mic: mute silences it there, ⚡ fast mode with a peer takes it out. */
 const roomMicTrack = { kind: "audio", enabled: true, stop() {} };
-const micTrack = { kind: "audio", enabled: true, stop() {}, clone: () => roomMicTrack };
+const micTrack = { kind: "audio", enabled: true, stop() {}, addEventListener() {}, clone: () => roomMicTrack };
 const voiceTrack = { kind: "audio", muted: false };
+/** A mic track the device can take back: `end()` ends it and its copies, and fires `ended` unless `notify` is false. */
+class FakeMicTrack extends EventTarget {
+  kind = "audio";
+  enabled = true;
+  readyState = "live";
+  copies: FakeMicTrack[] = [];
+  clone() {
+    const copy = new FakeMicTrack();
+    this.copies.push(copy);
+    return copy;
+  }
+  stop() {
+    this.readyState = "ended";
+  }
+  end(notify = true) {
+    this.readyState = "ended";
+    this.copies.forEach((copy) => copy.end(false));
+    if (notify) this.dispatchEvent(new Event("ended"));
+  }
+}
+/** Mics the device hands out after the first, in order: the renewed mics. */
+const nextMics: Promise<FakeMediaStream>[] = [];
 let notices: CallNotice[];
 
 /** The call the last openCall started. */
@@ -186,6 +208,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 beforeEach(() => {
   rooms.length = 0;
+  nextMics.length = 0;
   stills.length = 0;
   FakeAudio.all = [];
   FakePeer.all = [];
@@ -195,7 +218,7 @@ beforeEach(() => {
   vi.stubGlobal("Audio", FakeAudio);
   vi.stubGlobal("RTCPeerConnection", FakePeer);
   vi.stubGlobal("navigator", {
-    mediaDevices: { getUserMedia: (constraints: { video?: unknown }) => (constraints.video ? cameraStream : micStream) },
+    mediaDevices: { getUserMedia: (constraints: { video?: unknown }) => (constraints.video ? cameraStream : (nextMics.shift() ?? micStream)) },
   });
 });
 
@@ -279,6 +302,43 @@ describe("callHost session room: voice", () => {
     expect(roomVoice()?.muted).toBe(false);
     socket.receive({ type: "session-voice", on: false });
     expect(roomVoice()?.muted).toBe(true);
+  });
+
+  it("takes a new mic when the device ends the mic during a long mute, so the caller is heard after the unmute", async () => {
+    const first = new FakeMicTrack();
+    const second = new FakeMicTrack();
+    nextMics.push(Promise.resolve(new FakeMediaStream([first])), Promise.resolve(new FakeMediaStream([second])));
+    const socket = openCall();
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await settle();
+    expect(rooms[0].attached.at(-1)?.[1]).toBe(first.copies[0]);
+
+    call.mute(true);
+    // The device takes the mic back while the caller is muted; the page asks for the next mic at once.
+    first.end();
+    expect(notices).toContainEqual({ type: "mic", live: false });
+    await settle();
+    expect(notices.at(-1)).toEqual({ type: "mic", live: true });
+
+    call.mute(false);
+    expect(rooms[0].attached.at(-1)?.[1]).toBe(second.copies[0]);
+    expect(second.copies[0].enabled).toBe(true);
+  });
+
+  it("renews a mic that ended without its event when the caller unmutes", async () => {
+    const first = new FakeMicTrack();
+    const second = new FakeMicTrack();
+    nextMics.push(Promise.resolve(new FakeMediaStream([first])), Promise.resolve(new FakeMediaStream([second])));
+    const socket = openCall();
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await settle();
+
+    call.mute(true);
+    first.end(false);
+    call.mute(false);
+    await settle();
+    expect(rooms[0].attached.at(-1)?.[1]).toBe(second.copies[0]);
+    expect(second.copies[0].enabled).toBe(true);
   });
 
   it("hands the voice back to the bridge when the room's leg fails, and takes it again once it is live", async () => {

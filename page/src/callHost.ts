@@ -150,6 +150,8 @@ export type CallNotice =
   | { type: "state"; state: CallState }
   | { type: "voices"; voices: CallVoice[]; voice: string }
   | { type: "speaking"; speaking: boolean }
+  /** The caller's mic: lost (false) when the device ended it, until the device's next mic is up. */
+  | { type: "mic"; live: boolean }
   /** The bot's coding agent: working, paused from the call, or idle. */
   | { type: "agent"; state: AgentState }
   /** A line for the action log: a step the agent narrated, or its input on the shared browser. */
@@ -216,6 +218,8 @@ export type HostCall = {
   controlAgent(action: "pause" | "resume" | "stop"): void;
   /** Put tab `id` of the shared browser on the stage. */
   showTab(id: string): void;
+  /** Close tab `id` of the shared browser; the browser keeps a page open. */
+  closeTab(id: string): void;
   /** The caller finished the step the agent handed them. */
   handoffDone(): void;
   /** The caller's screen shape (a ratio): the bot sizes its shared browser and its avatar to it. */
@@ -588,7 +592,13 @@ export function startCall(options: CallHostOptions): HostCall {
       roomMic = null;
       return;
     }
-    roomMic ??= stream?.getAudioTracks()[0]?.clone() ?? null;
+    // The room's copy of a mic the device ended is dead: the room takes a copy of the next mic.
+    if (roomMic?.readyState === "ended") {
+      roomMic = null;
+      sessionRoom?.setMic(null);
+    }
+    const mic = stream?.getAudioTracks()[0];
+    roomMic ??= mic && mic.readyState !== "ended" ? mic.clone() : null;
     if (roomMic) roomMic.enabled = !micMuted;
     sessionRoom?.setMic(roomMic);
   }
@@ -720,13 +730,49 @@ export function startCall(options: CallHostOptions): HostCall {
     if (pc === peer && pc.localDescription) send({ type: "rtc.answer", sdp: pc.localDescription.sdp });
   }
 
+  /** The caller's mic from the device. Its track's end starts renewMic: the device took it back. */
+  function watchMic(media: MediaStream) {
+    media.getAudioTracks().forEach((track) => track.addEventListener("ended", () => void renewMic()));
+  }
+
   async function startMic() {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
+    watchMic(stream);
     if (ended) return end("Call ended.");
     attachMic();
     syncRoomMic();
+  }
+
+  /** The device ended the mic (unplugged, or taken while the caller was muted): the device's next mic
+   *  replaces it, and the room and the peer take the new track. The caller's mic shows as lost until
+   *  then; a mic the device refuses stays lost until the next unmute asks again. */
+  let micRenewing = false;
+  async function renewMic() {
+    if (micRenewing || ended) return;
+    micRenewing = true;
+    onNotice({ type: "mic", live: false });
+    try {
+      const next = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
+      watchMic(next);
+      if (ended) {
+        next.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      stream?.getTracks().forEach((track) => track.stop());
+      stream = next;
+      next.getAudioTracks().forEach((track) => (track.enabled = !micMuted));
+      attachMic();
+      syncRoomMic();
+      onNotice({ type: "mic", live: true });
+    } catch {
+      // The device refused the mic: it stays lost, and the next unmute asks again.
+    } finally {
+      micRenewing = false;
+    }
   }
 
   async function startCamera(): Promise<MediaStream> {
@@ -987,6 +1033,8 @@ export function startCall(options: CallHostOptions): HostCall {
       // A disabled track sends silence.
       stream?.getAudioTracks().forEach((track) => (track.enabled = !next));
       micMuted = next;
+      // A mic the device ended while muted is renewed at the unmute, so the caller is heard at once.
+      if (!next && stream?.getAudioTracks().some((track) => track.readyState === "ended")) void renewMic();
       syncRoomMic();
       send({ type: "mute", muted: next });
     },
@@ -1025,6 +1073,9 @@ export function startCall(options: CallHostOptions): HostCall {
     },
     showTab(id: string) {
       send({ type: "tab", id });
+    },
+    closeTab(id: string) {
+      send({ type: "tab-close", id });
     },
     handoffDone() {
       send({ type: "handoff-done" });
