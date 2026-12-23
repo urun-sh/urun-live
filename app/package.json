@@ -48,6 +48,7 @@
 			}
 		],
 		"mac": {
+			"executableName": "uRun Live",
 			"artifactName": "urun-live-${version}-${os}-${arch}.${ext}",
 			"identity": "-",
 			"hardenedRuntime": false,
