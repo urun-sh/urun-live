@@ -784,8 +784,8 @@ body {
    fit a 360px screen with no sideways scroll. */
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) {
   .oc-top {
-    /* Room for the shape, chat and captions buttons over the header. */
-    padding-right: 180px;
+    /* Room for the join, shape, chat and captions buttons over the header. */
+    padding-right: 232px;
   }
   .oc-stage {
     margin: 0;
@@ -818,7 +818,8 @@ body {
   /* Over the video: glass. */
   .oc-controls > .oc-cc,
   .oc-controls > .oc-chatbtn,
-  .oc-controls > .oc-aspectwrap {
+  .oc-controls > .oc-aspectwrap,
+  .oc-controls > .oc-joinbtn {
     position: absolute;
     z-index: 4;
     top: max(12px, env(safe-area-inset-top));
@@ -827,6 +828,7 @@ body {
   }
   .oc-controls > .oc-cc,
   .oc-controls > .oc-chatbtn,
+  .oc-controls > .oc-joinbtn,
   .oc-aspectwrap > .oc-btn {
     backdrop-filter: blur(16px) saturate(140%);
     -webkit-backdrop-filter: blur(16px) saturate(140%);
@@ -843,11 +845,15 @@ body {
     min-width: 0;
     aspect-ratio: auto;
   }
+  .oc-controls > .oc-joinbtn {
+    right: calc(max(12px, env(safe-area-inset-right)) + 156px);
+  }
   .oc-aspectwrap > .oc-btn[data-open="false"] {
     background: var(--oc-glass);
   }
   .oc-controls > .oc-cc[data-off="true"],
-  .oc-controls > .oc-chatbtn[data-off="true"] {
+  .oc-controls > .oc-chatbtn[data-off="true"],
+  .oc-controls > .oc-joinbtn[data-off="true"] {
     background: var(--oc-glass);
   }
   .oc-voices {
@@ -2235,7 +2241,7 @@ body {
    beside the screen, and room for the notch on either side. Last, so it wins over min-width: 900px. */
 @media (orientation: landscape) and (max-height: 500px) {
   .oc-top {
-    padding: max(8px, env(safe-area-inset-top)) 180px 16px max(16px, env(safe-area-inset-left));
+    padding: max(8px, env(safe-area-inset-top)) 232px 16px max(16px, env(safe-area-inset-left));
   }
   .oc-name {
     font-size: 15px;
