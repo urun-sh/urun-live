@@ -59,7 +59,7 @@ describe("servePage", () => {
 		expect(started).toEqual([]);
 	});
 
-	it("pipes text frames between the page and the call's bridge, early ones too, and drops binary", async () => {
+	it("pipes text frames between the page and the call's bridge, early ones too, and the mic's binary only to the bridge", async () => {
 		let bridgeUrl = "";
 		let dialed: () => void = () => {};
 		const dialedOnce = new Promise<void>(resolve => (dialed = resolve));
@@ -77,6 +77,7 @@ describe("servePage", () => {
 		expect(await bridge.next()).toEqual({ type: "mute", muted: true });
 		page.socket.send(new Uint8Array([1, 2, 3]));
 		page.socket.send(JSON.stringify({ type: "control", human: true }));
+		expect(await bridge.next()).toBe("binary");
 		expect(await bridge.next()).toEqual({ type: "control", human: true });
 
 		bridge.socket.send(new Uint8Array([4, 5, 6]));

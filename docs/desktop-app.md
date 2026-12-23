@@ -14,6 +14,13 @@ The agent's model needs no second login: the uRun key is the login. The app's ow
 
 The app ships its own copy of the extension (`src/`, `page/dist`, `video/` and their production dependencies). The page and the extension it talks to therefore always come from one commit. `--no-extensions` keeps an installed urun-live plugin from registering `/urun-live` twice.
 
+`URUN_LIVE_EXTENSION_DIR=<folder> npm run stage:extension` packages another build of the extension instead: a folder with `src/index.ts` and its dependencies installed, copied as it is beside this repo's call page. An `app.json` in it says what it asks of the app (`app/src/extension-needs.ts`):
+
+- `env`: variables for its omp.
+- `ownScreen: true`: it acts on this computer's own screen. On macOS the app then asks, before the call page, for Accessibility, Screen Recording and the microphone, on one page that shows which are on. macOS gives them to uRun Live, and its omp, a child of the app, acts under them. It does not attach to another omp, which would not have them.
+
+The extension's side programs need a node: the app sets `URUN_LIVE_NODE` to `Resources/node-shim.sh`, which runs the app's own runtime as node.
+
 The app bundles omp: a pinned release (`OMP_VERSION` in `app/scripts/stage-omp.mjs`, checked against the SHA-256 pinned there) in `Resources/omp/`, signed with the rest of the app. It needs no omp installed. It starts a system omp only when you configure one: `URUN_LIVE_OMP`, or `"omp": "<path>"` in `settings.json` in the app's user data folder (`~/Library/Application Support/uRun Live/` on macOS).
 
 An app opened from Finder only gets launchd's environment, so the app takes the environment of your login shell (`$SHELL -ilc`), killed after 5 s if it does not answer: a `URUN_API_KEY` or model key exported in `~/.zshrc` reaches its omp, and so does the PATH with sox and ffmpeg. The folder the agent works in is the app's own `workspace` folder in its user data (`~/Library/Application Support/uRun Live/workspace` on macOS), created on first launch; File > Choose Agent Folder… (or `URUN_LIVE_WORKSPACE`) picks another, and File > Use the Default Agent Folder goes back. omp uses your own agent dir (`~/.omp/agent`), so its models, keys and sessions are yours, and so is the agent's home (`<agent dir>/urun-live/home`, see the README): the app's omp and yours share memory and skills, and the app's call resumes the Home Chat. omp still needs a model it can use: a login in that agent dir, or a provider's key in the environment. `OmpOptions.agentHome` in `app/src/omp.ts` is where an agent dir of the app's own would be passed.

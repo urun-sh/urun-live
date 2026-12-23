@@ -80,6 +80,7 @@ import {
   MediaAssembler,
   timelineOf,
 } from "./create/createTimeline";
+import { micFrames } from "./micFrames";
 import { MARK_SHAPES, MAX_POINTS, type MarkShape, type ScreenOverlay } from "./screenOverlay";
 import { joinSessionRoom, type SessionRoom } from "./sessionRoom";
 
@@ -283,6 +284,8 @@ export function startCall(options: CallHostOptions): HostCall {
    *  browser publishes), silent while the mic is muted. */
   let roomMic: MediaStreamTrack | null = null;
   let micMuted = false;
+  /** ⚡ on a host with no peer: the mic's audio goes to the bot as binary frames on the socket. */
+  let socketMic: { track: MediaStreamTrack; stop(): void } | null = null;
   /** ⚡ fast mode is on (the bot's `fast` frames). */
   let fastOn = false;
   let speaking = false;
@@ -489,6 +492,7 @@ export function startCall(options: CallHostOptions): HostCall {
     directWaits.forEach((timer) => clearTimeout(timer));
     directWaits.clear();
     stream?.getTracks().forEach((track) => track.stop());
+    socketMic?.stop();
     roomMic?.stop();
     stopCamera();
     peer = null;
@@ -581,11 +585,21 @@ export function startCall(options: CallHostOptions): HostCall {
     if (track !== undefined && audio) void audio.sender.replaceTrack(track).catch(() => undefined);
   }
 
+  /** ⚡ hears the mic itself, over the peer or, with none, over the socket. */
+  function syncSocketMic() {
+    const track = fastOn && !offered && !ended ? (stream?.getAudioTracks()[0] ?? null) : null;
+    if (track === (socketMic?.track ?? null)) return;
+    socketMic?.stop();
+    const stop = track && micFrames(track, (pcm) => socket.readyState === WebSocket.OPEN && socket.send(pcm));
+    socketMic = track && stop && { track, stop };
+  }
+
   /** The room carries a copy of the mic, made once the mic is up and on unless the mic is muted, but
    *  for ⚡ with a peer: the mic rides the peer then, and the copy leaves the room, since the hub hears
    *  nothing the bot sends while a browser publishes audio (a host that offers no peer keeps it in
-   *  the room, the only way to the bot). */
+   *  the room, the session's only way to hear it). */
   function syncRoomMic() {
+    syncSocketMic();
     if (fastOn && offered) {
       sessionRoom?.setMic(null);
       roomMic?.stop();

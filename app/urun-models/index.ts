@@ -14,6 +14,8 @@ const MIN_CONTEXT = 32_768;
 const MAX_OUTPUT = 32_768;
 /** uRun's reasoning models take low, medium and xhigh as `reasoning_effort` and refuse "high" and "minimal". */
 const THINKING = { mode: "effort", efforts: ["low", "medium", "high"], defaultLevel: "medium", effortMap: { high: "xhigh" } } as const;
+/** The listing does not say which models take images: these do. */
+const SEES = /^qwen3\.8-/;
 
 export interface ModelSpec {
 	id: string;
@@ -43,7 +45,7 @@ export function chatModels(listing: unknown): ModelSpec[] {
 				name: id,
 				reasoning: capabilities?.reasoning === true,
 				...(capabilities?.reasoning === true ? { thinking: { ...THINKING, efforts: [...THINKING.efforts], effortMap: { ...THINKING.effortMap } } } : {}),
-				input: ["text"],
+				input: SEES.test(id) ? ["text", "image"] : ["text"],
 				supportsTools: true,
 				// uRun bills prepaid credits, not per token to the caller's provider account.
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

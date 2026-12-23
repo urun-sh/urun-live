@@ -59,3 +59,20 @@ export function explanation(device: Device, kind: "ask" | "settings"): Explanati
 		pane,
 	};
 }
+
+/** What acting on this Mac's own screen takes, in the order the caller is asked. */
+export type Grant = "accessibility" | "screen" | "microphone";
+
+export const GRANTS: Record<Grant, { title: string; why: string; pane: string }> = {
+	accessibility: {
+		title: "Accessibility",
+		why: "To click and type for you, and to stop when you use your own mouse or keyboard.",
+		pane: `${SETTINGS_URL}Privacy_Accessibility`,
+	},
+	screen: {
+		title: "Screen Recording",
+		why: "To see what is on your screen while fast mode is on. If your Mac offers Quit & Reopen, choose it.",
+		pane: `${SETTINGS_URL}${PANES.screen}`,
+	},
+	microphone: { title: "Microphone", why: "To hear you.", pane: `${SETTINGS_URL}${PANES.microphone}` },
+};
