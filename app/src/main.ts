@@ -9,6 +9,7 @@
  * nothing asks them to do anything but paste that key. The window only ever shows that page's
  * origin: other links open in the browser, and the page gets the microphone and camera, nothing else.
  */
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { app, BrowserWindow, desktopCapturer, dialog, Menu, type MenuItemConstructorOptions, session, shell, systemPreferences } from "electron";
@@ -286,6 +287,20 @@ function sameOrigin(url: string): boolean {
 }
 
 /**
+ * Has macOS ask for Screen Recording, which puts the app in that list: Electron's own capture no longer does. osascript
+ * runs as this app's child, so macOS asks for uRun Live.
+ */
+async function askForScreen(): Promise<void> {
+	const script = "ObjC.bindFunction('CGRequestScreenCaptureAccess', ['bool', []]); $.CGRequestScreenCaptureAccess()";
+	const { promise, resolve } = Promise.withResolvers<void>();
+	execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", `ObjC.import("CoreGraphics"); ${script}`], { timeout: 10_000 }, error => {
+		if (error) log(`asking for Screen Recording failed: ${error.message}`);
+		resolve();
+	});
+	await promise;
+}
+
+/**
  * Says what a device is for before macOS asks for it (src/consent.ts), then lets the system ask.
  * True when the app may use it. A caller who said no, or turned it off before, is shown where to turn it on.
  */
@@ -302,9 +317,8 @@ async function deviceAllowed(device: Device): Promise<boolean> {
 		void shell.openExternal(text.pane);
 		return false;
 	}
-	// The screen cannot be asked for outright: listing its sources is what makes macOS ask.
 	if (device === "screen") {
-		await desktopCapturer.getSources({ types: ["screen"] }).catch(() => []);
+		await askForScreen();
 		return systemPreferences.getMediaAccessStatus("screen") === "granted";
 	}
 	return systemPreferences.askForMediaAccess(device);
@@ -344,7 +358,7 @@ async function askForGrants(): Promise<void> {
 /** Has macOS ask, which also puts the app in that permission's list, then opens the list: macOS asks once only. */
 async function askForGrant(grant: Grant): Promise<void> {
 	if (grant === "accessibility") systemPreferences.isTrustedAccessibilityClient(true);
-	else if (grant === "screen") await desktopCapturer.getSources({ types: ["screen"] }).catch(() => []);
+	else if (grant === "screen") await askForScreen();
 	else if (systemPreferences.getMediaAccessStatus("microphone") === "not-determined") return void (await systemPreferences.askForMediaAccess("microphone"));
 	if (!grants()[grant]) await shell.openExternal(GRANTS[grant].pane);
 }

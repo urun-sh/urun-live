@@ -71,7 +71,7 @@ export const GRANTS: Record<Grant, { title: string; why: string; pane: string }>
 	},
 	screen: {
 		title: "Screen Recording",
-		why: "To see what is on your screen while fast mode is on. If your Mac offers Quit & Reopen, choose it.",
+		why: "To see what is on your screen while fast mode is on. If your Mac offers Quit & Reopen, choose it. When fast mode first starts, your Mac may ask once more: choose Allow.",
 		pane: `${SETTINGS_URL}${PANES.screen}`,
 	},
 	microphone: { title: "Microphone", why: "To hear you.", pane: `${SETTINGS_URL}${PANES.microphone}` },
