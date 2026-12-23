@@ -62,6 +62,7 @@ import {
 	inputAudioAppend,
 	inputMute,
 	type RoomGrant,
+	SAMPLE_RATE,
 	type ServerEvent,
 	type SessionConfig,
 	TranscriptTracker,
@@ -82,6 +83,13 @@ export const CAMERA_STILL_MS = 3_000;
 const BARGE_IN_MS = 1_000;
 /** A share the coding agent has not used for this long, while it is idle, turns off. */
 const SHARE_IDLE_MS = 60_000;
+/**
+ * 100 ms of PCM16 mono silence, sent once as each new session starts. The hub closes a pooled session that
+ * sends no turn within 30 s of attach (urun-sh/hub#1837), and an append is a turn; a muted call, a meeting
+ * bot alone in its meeting, or the planner (which hears only front-door turns) sends none. One frame, never
+ * a stream: it disarms that timer for good, and a stream would pile up in the planner's pass_through buffer.
+ */
+const OPENING_SILENCE = new Uint8Array((SAMPLE_RATE / 10) * 2);
 /** The caller holding the screen talks to the agent after their input rested this long: the agent takes the screen back. */
 const HAND_BACK_IDLE_MS = 3_000;
 /** A meeting chat post (several messages for long text, each checked in the page) gets this long. */
@@ -522,6 +530,7 @@ export class LiveController {
 		} finally {
 			clearTimeout(timer);
 		}
+		connection.send(inputAudioAppend(OPENING_SILENCE));
 		return connection;
 	}
 
