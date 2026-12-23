@@ -1154,6 +1154,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
             off
             path={JOIN}
             slash={false}
+            className="oc-joinbtn"
             disabled={phase !== "live"}
             onClick={() => {
               const link = window.prompt("Join a call: paste the meeting link (Google Meet). The bot leaves this call and joins that one.");
