@@ -19,10 +19,21 @@ type FakeRoom = {
   disconnected: boolean;
 };
 
-const { rooms, stills } = vi.hoisted(() => ({
+const { rooms, stills, mics } = vi.hoisted(() => ({
   rooms: [] as FakeRoom[],
   /** Camera stills the page takes, each with its handler and whether it was stopped. */
   stills: [] as { maxChars: number; onStill: (data: string) => void; stopped: boolean }[],
+  /** Mics whose audio goes to the bot on the socket. */
+  mics: [] as { track: unknown; stopped: boolean }[],
+}));
+vi.mock("../src/micFrames", () => ({
+  micFrames: (track: unknown) => {
+    const mic = { track, stopped: false };
+    mics.push(mic);
+    return () => {
+      mic.stopped = true;
+    };
+  },
 }));
 vi.mock("../src/cameraStills", () => ({
   cameraStills: (_stream: unknown, maxChars: number, onStill: (data: string) => void) => {
@@ -210,6 +221,7 @@ beforeEach(() => {
   rooms.length = 0;
   nextMics.length = 0;
   stills.length = 0;
+  mics.length = 0;
   FakeAudio.all = [];
   FakePeer.all = [];
   roomMicTrack.enabled = true;
@@ -416,13 +428,17 @@ describe("callHost session room: voice", () => {
     expect(roomMicTrack.enabled).toBe(true);
   });
 
-  it("keeps the mic in the room under ⚡ on a host that offers no peer", async () => {
+  it("keeps the mic in the room under ⚡ on a host that offers no peer, and sends the bot its audio on the socket", async () => {
     const socket = openCall();
     socket.receive({ type: "room", ...grant, expiresAt: 1 });
     await micStream;
+    expect(mics).toEqual([]);
     socket.receive({ type: "fast", on: true });
     expect(roomMicTrack.enabled).toBe(true);
     expect(rooms[0].detached).toBe(0);
+    expect(mics).toEqual([{ track: micTrack, stopped: false }]);
+    socket.receive({ type: "fast", on: false });
+    expect(mics).toEqual([{ track: micTrack, stopped: true }]);
   });
 });
 

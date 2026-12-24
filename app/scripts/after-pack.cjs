@@ -1,8 +1,8 @@
 // electron-builder afterPack hook: copies the staged urun-live extension (build/extension, see
 // stage-extension.mjs) into the app's resources as urun-live/, the pinned omp for the target
 // platform and arch (see stage-omp.mjs) as omp/, the pinned ffmpeg (stage-ffmpeg.mjs) as ffmpeg/, and
-// the app's own omp extension (urun-models/) as urun-models/. extraResources cannot do the first: it
-// always drops a root node_modules. afterPack runs before signing, so all are sealed with the app.
+// the app's own omp extension (urun-models/) as urun-models/, and node-shim.sh. extraResources cannot
+// do the first: it always drops a root node_modules. afterPack runs before signing, so all are sealed with the app.
 const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -25,4 +25,5 @@ exports.default = async function afterPack(context) {
 	const { stageFfmpeg } = await import(pathToFileURL(path.join(__dirname, "stage-ffmpeg.mjs")).href);
 	await stageFfmpeg(context.electronPlatformName, arch, path.join(resources, "ffmpeg"));
 	fs.cpSync(path.join(context.packager.projectDir, "urun-models"), path.join(resources, "urun-models"), { recursive: true });
+	fs.copyFileSync(path.join(__dirname, "node-shim.sh"), path.join(resources, "node-shim.sh"));
 };

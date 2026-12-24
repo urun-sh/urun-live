@@ -4,7 +4,8 @@
  * the page's `/voice/call` socket and the voice call's bridge socket (`/bridge/<nonce>`, dialed by
  * this extension) meet here, and text frames pass between them both ways. Media never does: the page
  * plays the bot's voice, avatar and shared screen from their rooms and sends the mic into the
- * voice session's room, this server offers no WebRTC peer, and binary frames are dropped.
+ * voice session's room, and this server offers no WebRTC peer. The one exception is the mic while
+ * ⚡ fast mode is on, which the bot must hear too: the page's binary frames, passed to the bridge.
  *
  * The page proves it came from this server's own link with the code in that link's fragment (sent
  * back as the start frame's `grant`): random per server, never in a request line. Requests must name
@@ -38,7 +39,7 @@ const INDEX_HTML = `<!doctype html>
 type Leg = { kind: "page"; call: Call | null } | { kind: "bridge"; nonce: string };
 
 /** What this server uses of a Bun server socket. */
-type Socket = { data: Leg; send(message: string): void; close(code?: number): void };
+type Socket = { data: Leg; send(message: string | Uint8Array): void; close(code?: number): void };
 
 /** One call: the page's socket, and the bridge's once the voice call dials it. */
 type Call = {
@@ -126,9 +127,11 @@ export function servePage(startCall: (bridgeUrl: string) => Promise<void>): Page
 				for (const frame of call.early.splice(0)) socket.send(frame);
 			},
 			message(socket, message) {
-				// Media rides the rooms: binary frames go nowhere.
-				if (typeof message !== "string") return;
 				const leg = socket.data;
+				if (typeof message !== "string") {
+					if (leg.kind === "page") leg.call?.bridge?.send(message);
+					return;
+				}
 				if (leg.kind === "bridge") {
 					calls.get(leg.nonce)?.page.send(message);
 					return;

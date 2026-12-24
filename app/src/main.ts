@@ -9,16 +9,18 @@
  * nothing asks them to do anything but paste that key. The window only ever shows that page's
  * origin: other links open in the browser, and the page gets the microphone and camera, nothing else.
  */
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { app, BrowserWindow, desktopCapturer, dialog, Menu, type MenuItemConstructorOptions, session, shell, systemPreferences } from "electron";
 
 import { baseUrlFor, checkApiKey, chooseModel, cleanApiKey, findApiKey } from "./credentials.ts";
-import { type Device, decide, explanation } from "./consent.ts";
+import { type Device, decide, explanation, type Grant, GRANTS } from "./consent.ts";
+import { extensionNeeds } from "./extension-needs.ts";
 import { ffmpegName, withBundledFfmpeg } from "./ffmpeg.ts";
 import { install as installOpenH264, linkPath, OPENH264_CREDIT, setEnabled as setOpenH264Enabled } from "./openh264.ts";
 import { loadKey, storeKey } from "./keychain";
-import { errorPage, KEY_URL, keyPage, messagePage, pageUrl as dataUrl, RETRY_URL } from "./pages.ts";
+import { errorPage, GO_ON_URL, GRANT_URL, KEY_URL, keyPage, messagePage, pageUrl as dataUrl, permissionsPage, REOPEN_URL, RETRY_URL } from "./pages.ts";
 import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, StartError, startOmp } from "./omp";
 import { resolveWorkspace } from "./workspace.ts";
 
@@ -32,6 +34,8 @@ let omp: OmpServer | undefined;
 let pageOrigin: string | undefined;
 /** Waiting for the caller to submit the key form; the window's navigation to KEY_URL resolves it. */
 let keySubmitted: ((key: string) => void) | undefined;
+/** Waiting on the permissions page; "Go on without them" resolves it. */
+let goOn: (() => void) | undefined;
 /** A key the Keychain could not keep: used for this run only. */
 let memoryKey: string | undefined;
 let logFile = "";
@@ -194,7 +198,10 @@ function askForKey(problem?: string): Promise<string> {
 async function pageUrl(log: (line: string) => void): Promise<string> {
 	const given = process.env.URUN_LIVE_PAGE_URL?.trim();
 	if (given) return given;
-	const attached = await attachablePage(path.join(defaultAgentDir(), "urun-live-page.json"));
+	const extension = extensionEntry();
+	const needs = extensionNeeds(extension);
+	// Another omp has neither what this extension needs nor this app's permissions.
+	const attached = needs.ownScreen ? undefined : await attachablePage(path.join(defaultAgentDir(), "urun-live-page.json"));
 	if (attached) {
 		log("attached to the call page of an omp already running");
 		return attached;
@@ -206,11 +213,17 @@ async function pageUrl(log: (line: string) => void): Promise<string> {
 	await showMessage("Starting uRun Live…", "Getting ready.");
 	const shellEnv = await loginShellEnv(process.env);
 	log(shellEnv ? "using the login shell's environment" : "no login shell environment (none on Windows, or no answer within 5 s); using the app's own");
-	const env: NodeJS.ProcessEnv = { ...process.env, ...shellEnv };
+	const env: NodeJS.ProcessEnv = { ...process.env, ...shellEnv, ...needs.env };
+	if (process.platform !== "win32") {
+		// The extension's side programs run on the app's own runtime (scripts/node-shim.sh).
+		env.URUN_LIVE_NODE = app.isPackaged ? path.join(process.resourcesPath, "node-shim.sh") : path.join(app.getAppPath(), "scripts", "node-shim.sh");
+		env.URUN_LIVE_APP = process.execPath;
+	}
 	// The one key is also the agent's model login (urun-models/index.ts) and the call's.
 	const key = await ensureKey(env);
 	env.URUN_API_KEY = key;
 	env.URUN_BASE_URL = baseUrlFor(env);
+	if (needs.ownScreen && process.platform === "darwin") await askForGrants();
 	const model = await chooseModel(env, key);
 	log(model ? `agent model: ${model}` : "agent model: none chosen (uRun did not list one); omp picks");
 	let cwd: string;
@@ -230,7 +243,7 @@ async function pageUrl(log: (line: string) => void): Promise<string> {
 	const started = startOmp({
 		omp: chosen.path,
 		ompArgs: model ? ["--model", model] : [],
-		extensions: [extensionEntry(), modelsEntry()],
+		extensions: [extension, modelsEntry()],
 		cwd,
 		env: ompEnv,
 		log,
@@ -274,6 +287,20 @@ function sameOrigin(url: string): boolean {
 }
 
 /**
+ * Has macOS ask for Screen Recording, which puts the app in that list: Electron's own capture no longer does. osascript
+ * runs as this app's child, so macOS asks for uRun Live.
+ */
+async function askForScreen(): Promise<void> {
+	const script = "ObjC.bindFunction('CGRequestScreenCaptureAccess', ['bool', []]); $.CGRequestScreenCaptureAccess()";
+	const { promise, resolve } = Promise.withResolvers<void>();
+	execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", `ObjC.import("CoreGraphics"); ${script}`], { timeout: 10_000 }, error => {
+		if (error) log(`asking for Screen Recording failed: ${error.message}`);
+		resolve();
+	});
+	await promise;
+}
+
+/**
  * Says what a device is for before macOS asks for it (src/consent.ts), then lets the system ask.
  * True when the app may use it. A caller who said no, or turned it off before, is shown where to turn it on.
  */
@@ -290,12 +317,50 @@ async function deviceAllowed(device: Device): Promise<boolean> {
 		void shell.openExternal(text.pane);
 		return false;
 	}
-	// The screen cannot be asked for outright: listing its sources is what makes macOS ask.
 	if (device === "screen") {
-		await desktopCapturer.getSources({ types: ["screen"] }).catch(() => []);
+		await askForScreen();
 		return systemPreferences.getMediaAccessStatus("screen") === "granted";
 	}
 	return systemPreferences.askForMediaAccess(device);
+}
+
+function grants(): Record<Grant, boolean> {
+	return {
+		accessibility: systemPreferences.isTrustedAccessibilityClient(false),
+		screen: systemPreferences.getMediaAccessStatus("screen") === "granted",
+		microphone: systemPreferences.getMediaAccessStatus("microphone") === "granted",
+	};
+}
+
+/** Shows what macOS has yet to allow until all of it is on, or the caller goes on without. */
+async function askForGrants(): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	goOn = resolve;
+	let shown = "";
+	const look = () => {
+		const granted = grants();
+		const now = JSON.stringify(granted);
+		if (now === shown) return;
+		shown = now;
+		log(`macOS permissions: ${now}`);
+		if (Object.values(granted).every(Boolean)) return resolve();
+		pageOrigin = undefined;
+		void window?.loadURL(dataUrl(permissionsPage(granted)));
+	};
+	look();
+	// macOS tells an app nothing when a switch in System Settings is turned.
+	const timer = setInterval(look, 1000);
+	await promise;
+	clearInterval(timer);
+	goOn = undefined;
+}
+
+/** Has macOS ask, which also puts the app in that permission's list, then opens the list: macOS asks once only. */
+async function askForGrant(grant: Grant): Promise<void> {
+	if (grant === "accessibility") systemPreferences.isTrustedAccessibilityClient(true);
+	else if (grant === "screen") await askForScreen();
+	else if (systemPreferences.getMediaAccessStatus("microphone") === "not-determined") return void (await systemPreferences.askForMediaAccess("microphone"));
+	if (!grants()[grant]) await shell.openExternal(GRANTS[grant].pane);
 }
 
 function guardSession(): void {
@@ -332,7 +397,8 @@ function createWindow(): BrowserWindow {
 		minWidth: 480,
 		minHeight: 360,
 		backgroundColor: "#0b0d12",
-		webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+		// The call goes on while the window is behind the app the agent works in.
+		webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: "no-user-gesture-required" },
 	});
 	win.webContents.setWindowOpenHandler(({ url }) => {
 		openExternal(url);
@@ -343,6 +409,16 @@ function createWindow(): BrowserWindow {
 		event.preventDefault();
 		// The app's own buttons. The key is read from the address and goes nowhere else: not logged, not opened.
 		if (url === RETRY_URL) return retry();
+		if (url === GO_ON_URL) return goOn?.();
+		if (url === REOPEN_URL) {
+			app.relaunch();
+			return app.quit();
+		}
+		if (url.startsWith(`${GRANT_URL}?`)) {
+			const grant = new URL(url).searchParams.get("grant") ?? "";
+			if (grant in GRANTS) void askForGrant(grant as Grant);
+			return;
+		}
 		if (url.startsWith(`${KEY_URL}?`)) {
 			const submit = keySubmitted;
 			keySubmitted = undefined;

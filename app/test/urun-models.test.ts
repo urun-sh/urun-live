@@ -18,7 +18,7 @@ test("the agent's models are uRun's text models with room to work: no speech, no
 	assert.deepEqual(models.map(model => model.id), ["qwen3.8-27b:nvfp4", "deepseek-v4.1-flash:fp4"]);
 	assert.equal(models[0].contextWindow, 262144);
 	assert.equal(models[0].reasoning, true);
-	assert.deepEqual(models[0].input, ["text"]);
+	assert.deepEqual(models.map(model => model.input), [["text", "image"], ["text"]]);
 	assert.ok(models[0].maxTokens > 0 && models[0].maxTokens <= models[0].contextWindow);
 });
 
