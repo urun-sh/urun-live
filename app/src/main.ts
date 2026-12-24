@@ -540,16 +540,25 @@ function createWindow(): BrowserWindow {
 		openExternal(url);
 		return { action: "deny" };
 	});
-	// The bar stands in for the window while it is behind the app being worked in.
+	// The bar stands in for the window while it is behind the app being worked in. macOS 27 also brings the window to the
+	// front for a click on the bar, so the bar stays until that click is over: hidden sooner, its button never gets it.
 	win.webContents.on("did-create-window", bar => {
 		bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-		const show = () => bar.showInactive();
-		const hide = () => bar.hide();
+		let hiding: NodeJS.Timeout | undefined;
+		const show = () => {
+			clearTimeout(hiding);
+			bar.showInactive();
+		};
+		const hide = () => {
+			clearTimeout(hiding);
+			hiding = setTimeout(() => bar.hide(), 600);
+		};
 		const close = () => bar.destroy();
 		win.on("blur", show);
 		win.on("focus", hide);
 		win.on("closed", close);
 		bar.on("closed", () => {
+			clearTimeout(hiding);
 			win.off("blur", show);
 			win.off("focus", hide);
 			win.off("closed", close);

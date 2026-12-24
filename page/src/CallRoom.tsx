@@ -1257,7 +1257,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
 
       {ownScreen && phase === "live" ? (
         <CallBar
-          text={note === "Connected" ? "Listening" : note}
+          text={sentence(said ?? (agent === "working" ? "working" : status === "Connected" ? "listening" : status))}
           working={agent !== "idle"}
           muted={shown.mic === "muted"}
           onMute={toggleMic}

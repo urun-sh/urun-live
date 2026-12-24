@@ -62,6 +62,7 @@ it("says in the bar what fast mode does and asks, mutes and stops from it, and c
   expect(said()).toBe("Listening");
   await notice({ type: "fast", on: true });
   await notice({ type: "agent", state: "working" });
+  expect(said()).toBe("Working");
   await notice({ type: "overlay", id: "fast-line", overlay: { id: "fast-line", shape: "text", x: 0, y: 0, text: 'Press "Send"? Say yes or no' } });
   expect(said()).toBe('Press "Send"? Say yes or no');
   await press("Mute");
