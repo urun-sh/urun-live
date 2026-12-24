@@ -10,6 +10,17 @@ import { CallRoom } from "../src/CallRoom";
 const code = new URLSearchParams(location.hash.slice(1)).get("t") ?? "";
 history.replaceState(null, "", location.pathname);
 
+/** The page again with its code: a new call, from the same server. */
+function callAgain() {
+  location.hash = `t=${code}`;
+  location.reload();
+}
+
+function speak(text: string) {
+  window.speechSynthesis?.cancel();
+  if (text) window.speechSynthesis?.speak(new SpeechSynthesisUtterance(text));
+}
+
 const root = document.getElementById("call");
 if (root) {
   createRoot(root).render(
@@ -18,7 +29,10 @@ if (root) {
       grant={code}
       botId="local"
       botName="your agent"
-      unreachable="The call page's server stopped. Run /urun-live page again."
+      unreachable="uRun Live's call page stopped. Open uRun Live again."
+      onAgain={callAgain}
+      speak={speak}
+      videoPrice="90 credits ($0.09) a second"
     />,
   );
 }

@@ -65,6 +65,12 @@ type CallRoomProps = {
   warmId?: string;
   /** Shown when the host cannot be reached; says where calls work from. */
   unreachable?: string;
+  /** Starts a new call from this page; without it the ended page says to ask for a new link. */
+  onAgain?: () => void;
+  /** Says `text` in the machine's own voice, for what the call cannot speak itself; "" stops it. */
+  speak?: (text: string) => void;
+  /** What the bot's video costs, said before it is turned on. */
+  videoPrice?: string;
 };
 
 const CAPTION_LINES = 2;
@@ -144,7 +150,7 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * drawn takes a tap: clicks reach the stage under it. The palette button restyles marks (a colour
  * over the agent's, a text size), kept in this browser for the caller's next calls.
  */
-export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }: CallRoomProps) {
+export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, onAgain, speak, videoPrice }: CallRoomProps) {
   const [phase, setPhase] = useState<Phase>("connecting");
   const [status, setStatus] = useState(warmId ? `${botName} is waiting…` : `Calling ${botName}…`);
   const [local, setLocal] = useState<CallState>({ mic: "on", camera: "off", botVideo: "off" });
@@ -241,8 +247,10 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
   const onNotice = useCallback((notice: CallNotice) => {
     switch (notice.type) {
       case "status":
+        if (notice.say) speak?.(notice.text);
         return setStatus(notice.text);
       case "ready":
+        speak?.("");
         setPhase("live");
         setStatus("Connected");
         return setLiveSince(Date.now());
@@ -372,6 +380,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         call.current = null;
         setPhase("ended");
         setStatus(notice.reason);
+        if (!notice.hungUp) speak?.(notice.reason);
         setSelfStream(null);
         setBotStream(null);
         setScreen({ on: false });
@@ -396,7 +405,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
         );
         return;
     }
-  }, [dropMarks]);
+  }, [dropMarks, speak]);
 
   // Start once per mount: a dev double-invoked effect must not take the warmId twice.
   const started = useRef(false);
@@ -497,8 +506,18 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
     }
   }
 
+  /** The bot's video costs many times what talking does: the first press says the price, the next turns it on. */
+  const videoPriceSaid = useRef(!videoPrice);
+  function videoAgreed(): boolean {
+    if (videoPriceSaid.current) return true;
+    videoPriceSaid.current = true;
+    setStatus(`Video costs ${videoPrice}. Press again to turn it on.`);
+    return false;
+  }
+
   function toggleBotVideo() {
     const on = shown.botVideo === "off";
+    if (on && !videoAgreed()) return;
     call.current?.setBotVideo(on);
     setLocal((current) => ({ ...current, botVideo: on ? "on" : "off" }));
   }
@@ -631,8 +650,14 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
       ) : null}
       {phase === "ended" ? (
         <div className="oc-ended">
-          <p>{status.charAt(0).toUpperCase() + status.slice(1)}</p>
-          <small>Call links open once. Ask the bot for a new one to call again.</small>
+          <p>{chatText(status.charAt(0).toUpperCase() + status.slice(1))}</p>
+          {onAgain ? (
+            <button type="button" className="oc-take-control" onClick={onAgain}>
+              Call again
+            </button>
+          ) : (
+            <small>Call links open once. Ask the bot for a new one to call again.</small>
+          )}
           {chat.length > 0 && !chatOpen ? (
             <button type="button" className="oc-take-control" onClick={() => toggleChat(true)}>
               Show messages
@@ -1136,7 +1161,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable }
             path={MOVIE}
             slash={false}
             disabled={phase !== "live"}
-            onClick={() => call.current?.setCreate(!createOn)}
+            onClick={() => {
+              if (createOn || videoAgreed()) call.current?.setCreate(!createOn);
+            }}
           />
           {fast !== null ? (
             <Control

@@ -4,7 +4,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 
-import { checkApiKey, chooseModel, cleanApiKey, findApiKey } from "../src/credentials.ts";
+import { checkApiKey, chooseModel, cleanApiKey, copiedApiKey, findApiKey } from "../src/credentials.ts";
+
+test("only a whole uRun key is taken from what the caller copied", () => {
+	const key = `urun_sk_${"aB3-_".repeat(8)}`;
+	assert.equal(copiedApiKey(` ${key}\n`), key);
+	for (const other of ["", "hunter2", "urun_sk_", `my key is ${key}`, `${key} ${key}`]) assert.equal(copiedApiKey(other), undefined);
+});
 
 const envWithHome = () => {
 	const home = fs.mkdtempSync(path.join(os.tmpdir(), "urun-live-key-"));
