@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 
+import { CallBar } from "./CallBar";
 import { chatText } from "./callChatText";
 import { useControlKeyboard, useControlPointer, useKeyTakesControl } from "./callScreenControl";
 import { CreateStrip } from "./create/CreateStrip";
@@ -71,12 +72,16 @@ type CallRoomProps = {
   speak?: (text: string) => void;
   /** What the bot's video costs, said before it is turned on. */
   videoPrice?: string;
+  /** Fast mode works the caller's own Mac, in uRun Live's own window (CallBar.tsx); `price` is what a minute of it adds. */
+  ownScreen?: { price: string };
 };
 
 const CAPTION_LINES = 2;
 /** The action log shows this many lines, each for this long. */
 const LOG_LINES = 3;
 const LOG_LINE_MS = 12_000;
+/** ⚡'s marks that are words to the caller: what it is doing or asking, and what came of it. */
+const SAID_MARKS = ["fast-line", "fast-caption"];
 /** A trail with no pointer before it starts this far (0-1 of the frame) below and left of its target. */
 const TRAIL_FROM = 0.08;
 /** A trail is gone this long after it starts (its dot and ring fade well before), reduced motion or not. */
@@ -150,7 +155,7 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * drawn takes a tap: clicks reach the stage under it. The palette button restyles marks (a colour
  * over the agent's, a text size), kept in this browser for the caller's next calls.
  */
-export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, onAgain, speak, videoPrice }: CallRoomProps) {
+export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, onAgain, speak, videoPrice, ownScreen }: CallRoomProps) {
   const [phase, setPhase] = useState<Phase>("connecting");
   const [status, setStatus] = useState(warmId ? `${botName} is waiting…` : `Calling ${botName}…`);
   const [local, setLocal] = useState<CallState>({ mic: "on", camera: "off", botVideo: "off" });
@@ -577,7 +582,11 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
     call.current?.sendInput(input);
   };
 
-  const botTile = botVideoOn ? (
+  const said = SAID_MARKS.map((id) => overlays.find((mark) => mark.id === id)?.text).find(Boolean);
+  const note = sentence(ownScreen && said ? said : status);
+
+  // An ended call shows only why it ended.
+  const botTile = phase === "ended" ? null : botVideoOn ? (
     <video
       className="oc-botvideo"
       // Cover-framed: filling the caller's screen, or the picked shape's frame on the stage; the crop follows the face.
@@ -594,7 +603,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
     />
   ) : (
     <div className="oc-avatar" data-speaking={speaking}>
-      <span>{botName.slice(0, 1).toUpperCase()}</span>
+      {ownScreen ? <Icon path={WAVE} /> : <span>{botName.slice(0, 1).toUpperCase()}</span>}
     </div>
   );
   const shownTab = tabs.list.find((tab) => tab.id === tabs.shown);
@@ -616,7 +625,18 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   );
   const stageNotes = (
     <>
-      {phase === "live" && status !== "Connected" ? <p className="oc-note">{status}</p> : null}
+      {phase === "live" && note !== "Connected" ? <p className="oc-note">{note}</p> : null}
+      {ownScreen && !presenting && !botVideoOn ? (
+        <p className="oc-hint">
+          {phase === "connecting"
+            ? status
+            : phase === "live" && fast
+              ? "Say what to do on this Mac, like “open my mail”. To stop me, say stop or use your mouse."
+              : phase === "live" && fast === false && lines.length === 0
+                ? `Say hello, or ask me anything. Turn on Fast mode and I can work on this Mac for you: ${ownScreen.price}.`
+                : null}
+        </p>
+      ) : null}
       {phase === "live" && handoff && !presenting ? handoffBanner : null}
       {phase === "live" && agent !== "idle" ? (
         <div className="oc-agent" data-state={agent}>
@@ -650,9 +670,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       ) : null}
       {phase === "ended" ? (
         <div className="oc-ended">
-          <p>{chatText(status.charAt(0).toUpperCase() + status.slice(1))}</p>
+          <p>{chatText(sentence(status))}</p>
           {onAgain ? (
-            <button type="button" className="oc-take-control" onClick={onAgain}>
+            <button type="button" className="oc-again" onClick={onAgain}>
               Call again
             </button>
           ) : (
@@ -668,7 +688,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
     </>
   );
   // A callback ref, so the self-view keeps its stream when the layout moves it to the filmstrip.
-  const selfTile = inCall ? (
+  // With the camera off there is nothing to show of the caller: the tile would only cover the stage.
+  const selfTile = inCall && (!ownScreen || shown.camera === "on") ? (
     <aside
       className="oc-self"
       aria-label="Your video"
@@ -705,12 +726,13 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       data-self={selfDrag.corner}
       data-chat={chatOpen}
       data-create={createOn}
+      data-app={ownScreen !== undefined}
     >
       <header className="oc-top">
         <span className="oc-name">{botName}</span>
         <span className="oc-conn" role="status" data-phase={phase}>
           <i aria-hidden="true" />
-          {phase === "live" ? `Connected · ${clock}` : phase === "ended" ? "Call ended" : status}
+          {phase === "live" ? `Connected · ${clock}` : phase === "ended" ? "Call ended" : ownScreen ? "Connecting" : status}
         </span>
       </header>
 
@@ -1100,12 +1122,15 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
           ) : null}
           <Control
             label={shown.camera === "on" ? "Camera off" : "Camera on"}
+            text="Camera"
             off={shown.camera === "off"}
             path={shown.camera === "on" ? CAM : CAM_OFF}
+            slash={ownScreen ? false : undefined}
             onClick={() => void toggleCamera()}
           />
           <Control
             label={shown.botVideo === "on" ? "Bot video off" : "Bot video on"}
+            text="Bot video"
             off={shown.botVideo === "off"}
             path={BOT}
             slash={shown.botVideo === "off"}
@@ -1126,37 +1151,43 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
               />
             </div>
           ) : null}
-          <div className="oc-voicewrap oc-aspectwrap" ref={aspectWrap}>
-            <PickControl
-              name="Shape"
-              menuLabel="Call shape"
-              icon={ASPECT}
-              options={ASPECTS}
-              picked={aspectPick}
-              pending={null}
-              open={aspectMenu}
-              onToggle={() => setAspectMenu(!aspectMenu)}
-              onPick={pickAspect}
-            />
-          </div>
-          <Control
-            label="Browser"
-            off={!share.browser}
-            path={BROWSER}
-            slash={!share.browser}
-            disabled={phase !== "live"}
-            onClick={() => call.current?.setShare("browser", !share.browser)}
-          />
-          <Control
-            label="Computer"
-            off={!share.computer}
-            path={COMPUTER}
-            slash={!share.computer}
-            disabled={phase !== "live"}
-            onClick={() => call.current?.setShare("computer", !share.computer)}
-          />
+          {/* On the caller's own Mac the bot has no browser or computer of its own to share, and no meeting to join from. */}
+          {ownScreen ? null : (
+            <>
+              <div className="oc-voicewrap oc-aspectwrap" ref={aspectWrap}>
+                <PickControl
+                  name="Shape"
+                  menuLabel="Call shape"
+                  icon={ASPECT}
+                  options={ASPECTS}
+                  picked={aspectPick}
+                  pending={null}
+                  open={aspectMenu}
+                  onToggle={() => setAspectMenu(!aspectMenu)}
+                  onPick={pickAspect}
+                />
+              </div>
+              <Control
+                label="Browser"
+                off={!share.browser}
+                path={BROWSER}
+                slash={!share.browser}
+                disabled={phase !== "live"}
+                onClick={() => call.current?.setShare("browser", !share.browser)}
+              />
+              <Control
+                label="Computer"
+                off={!share.computer}
+                path={COMPUTER}
+                slash={!share.computer}
+                disabled={phase !== "live"}
+                onClick={() => call.current?.setShare("computer", !share.computer)}
+              />
+            </>
+          )}
           <Control
             label={createOn ? "Create off" : "Create"}
+            text="Create"
             off={!createOn}
             path={MOVIE}
             slash={false}
@@ -1168,6 +1199,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
           {fast !== null ? (
             <Control
               label={fast ? "Fast mode off" : "Fast mode on"}
+              text="Fast mode"
               off={!fast}
               path={BOLT}
               slash={false}
@@ -1176,20 +1208,23 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
               onClick={() => call.current?.setFast(!fast)}
             />
           ) : null}
-          <Control
-            label="Join a call"
-            off
-            path={JOIN}
-            slash={false}
-            className="oc-joinbtn"
-            disabled={phase !== "live"}
-            onClick={() => {
-              const link = window.prompt("Join a call: paste the meeting link (Google Meet). The bot leaves this call and joins that one.");
-              if (link?.trim()) call.current?.joinCall(link.trim());
-            }}
-          />
+          {ownScreen ? null : (
+            <Control
+              label="Join a call"
+              off
+              path={JOIN}
+              slash={false}
+              className="oc-joinbtn"
+              disabled={phase !== "live"}
+              onClick={() => {
+                const link = window.prompt("Join a call: paste the meeting link (Google Meet). The bot leaves this call and joins that one.");
+                if (link?.trim()) call.current?.joinCall(link.trim());
+              }}
+            />
+          )}
           <Control
             label={unread > 0 ? `Chat, ${unread} new` : chatOpen ? "Close chat" : "Chat"}
+            text="Chat"
             off={!chatOpen}
             path={CHAT}
             slash={false}
@@ -1199,6 +1234,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
           />
           <Control
             label={captions ? "Captions off" : "Captions on"}
+            text="Captions"
             off={!captions}
             path={CC}
             slash={!captions}
@@ -1212,8 +1248,21 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
             onClick={() => call.current?.hangUp()}
           >
             <Icon path={HANG_UP} />
+            <span className="oc-btn-text" aria-hidden="true">
+              Hang up
+            </span>
           </button>
         </nav>
+      ) : null}
+
+      {ownScreen && phase === "live" ? (
+        <CallBar
+          text={note === "Connected" ? "Listening" : note}
+          working={agent !== "idle"}
+          muted={shown.mic === "muted"}
+          onMute={toggleMic}
+          onStop={() => call.current?.controlAgent("stop")}
+        />
       ) : null}
 
       {audioBlocked && inCall ? (
@@ -1242,6 +1291,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
     </main>
   );
 }
+
+/** A status as a line of its own. */
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 type Corner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
@@ -1452,6 +1504,10 @@ function ZoomStage({
   );
 }
 
+/** uRun Live's mark: a voice, as on its app icon. */
+const WAVE =
+  "M3 11a1 1 0 0 1 2 0v2a1 1 0 0 1-2 0zM7 8a1 1 0 0 1 2 0v8a1 1 0 0 1-2 0zM11 5a1 1 0 0 1 2 0v14a1 1 0 0 1-2 0zM15 8a1 1 0 0 1 2 0v8a1 1 0 0 1-2 0zM19 11a1 1 0 0 1 2 0v2a1 1 0 0 1-2 0z";
+
 function Control(props: {
   label: string;
   off: boolean;
@@ -1461,6 +1517,8 @@ function Control(props: {
   className?: string;
   /** A count shown on the button, such as unread messages; none at 0. */
   badge?: number;
+  /** Its name under it in uRun Live's own window, the same on and off; the label when left out. */
+  text?: string;
   onClick: () => void;
 }) {
   return (
@@ -1476,6 +1534,9 @@ function Control(props: {
       onClick={props.onClick}
     >
       <Icon path={props.path} slash={props.slash} />
+      <span className="oc-btn-text" aria-hidden="true">
+        {props.text ?? props.label}
+      </span>
       {props.badge ? (
         <span className="oc-badge" aria-hidden="true">
           {props.badge}
@@ -1702,6 +1763,9 @@ function PickControl(props: {
         onClick={props.onToggle}
       >
         <Icon path={props.icon} />
+        <span className="oc-btn-text" aria-hidden="true">
+          {props.name}
+        </span>
       </button>
       {props.open ? (
         <div className="oc-voices" role="menu" aria-label={props.menuLabel}>

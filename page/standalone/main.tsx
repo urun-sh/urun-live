@@ -21,6 +21,9 @@ function speak(text: string) {
   if (text) window.speechSynthesis?.speak(new SpeechSynthesisUtterance(text));
 }
 
+// uRun Live's Mac app: fast mode works this Mac's own screen there, and the page is the whole product.
+const macApp = /Macintosh.*Electron\//.test(navigator.userAgent);
+
 const root = document.getElementById("call");
 if (root) {
   createRoot(root).render(
@@ -28,11 +31,12 @@ if (root) {
       hostUrl={location.origin}
       grant={code}
       botId="local"
-      botName="your agent"
+      botName="uRun"
       unreachable="uRun Live's call page stopped. Open uRun Live again."
       onAgain={callAgain}
       speak={speak}
       videoPrice="90 credits ($0.09) a second"
+      ownScreen={macApp ? { price: "80 credits ($0.08) more a minute" } : undefined}
     />,
   );
 }

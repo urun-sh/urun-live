@@ -48,6 +48,7 @@
 			}
 		],
 		"mac": {
+			"icon": "build/icon.icns",
 			"executableName": "uRun Live",
 			"artifactName": "urun-live-${version}-${os}-${arch}.${ext}",
 			"identity": "-",
