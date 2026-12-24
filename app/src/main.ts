@@ -493,17 +493,21 @@ function guardSession(): void {
 
 /** The call page's bar (page/src/CallBar.tsx), by its window's name. */
 const BAR_WINDOW = "urun-live-bar";
-const BAR_WIDTH = 460;
+const BAR = { width: 460, height: 48, margin: 16 };
 
-/** Over every app and every space, never taking the keyboard: the caller keeps typing where they were. */
+/**
+ * Over every app and every space, never taking the keyboard: the caller keeps typing where they were. In the corner
+ * least used, as a click of the bot's own that lands on it does not reach the app below (toolbars are at the top,
+ * message boxes at the bottom); the caller can drag it.
+ */
 function barOptions(): Electron.BrowserWindowConstructorOptions {
-	const { x, y, width } = screen.getPrimaryDisplay().workArea;
+	const { x, y, height } = screen.getPrimaryDisplay().workArea;
 	return {
 		type: "panel",
-		x: Math.round(x + (width - BAR_WIDTH) / 2),
-		y: y + 8,
-		width: BAR_WIDTH,
-		height: 48,
+		x: x + BAR.margin,
+		y: y + height - BAR.height - BAR.margin,
+		width: BAR.width,
+		height: BAR.height,
 		show: false,
 		frame: false,
 		resizable: false,
