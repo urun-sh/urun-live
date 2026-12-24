@@ -5,23 +5,42 @@
  * serves it (its link in `urun-live-page.json` in the agent dir); or an omp this app starts in RPC
  * mode, in the app's own workspace folder (the caller may pick another), with the app's own copy of
  * the urun-live extension: the omp bundled with the app, or one the caller configured. A caller with
- * no uRun API key is asked for one first, in the window. Nothing the caller reads says omp, and
- * nothing asks them to do anything but paste that key. The window only ever shows that page's
+ * no uRun API key is asked for one first, in the window, and shown what a call costs. Nothing the caller
+ * reads says omp, and nothing asks them for more than that key. The window only ever shows that page's
  * origin: other links open in the browser, and the page gets the microphone and camera, nothing else.
  */
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { app, BrowserWindow, desktopCapturer, dialog, Menu, type MenuItemConstructorOptions, session, shell, systemPreferences } from "electron";
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, Menu, type MenuItemConstructorOptions, session, shell, systemPreferences } from "electron";
 
-import { baseUrlFor, checkApiKey, chooseModel, cleanApiKey, findApiKey } from "./credentials.ts";
+import { DEFAULT_BASE_URL } from "../../src/config.ts";
+import { readAccount } from "./account.ts";
+import { baseUrlFor, checkApiKey, chooseModel, cleanApiKey, copiedApiKey, findApiKey } from "./credentials.ts";
 import { type Device, decide, explanation, type Grant, GRANTS } from "./consent.ts";
 import { extensionNeeds } from "./extension-needs.ts";
 import { ffmpegName, withBundledFfmpeg } from "./ffmpeg.ts";
 import { install as installOpenH264, linkPath, OPENH264_CREDIT, setEnabled as setOpenH264Enabled } from "./openh264.ts";
 import { loadKey, storeKey } from "./keychain";
-import { errorPage, GO_ON_URL, GRANT_URL, KEY_URL, keyPage, messagePage, pageUrl as dataUrl, permissionsPage, REOPEN_URL, RETRY_URL } from "./pages.ts";
+import {
+	CONTINUE_URL,
+	CREDITS_URL,
+	errorPage,
+	GO_ON_URL,
+	GRANT_URL,
+	KEY_URL,
+	keyPage,
+	messagePage,
+	outOfCreditPage,
+	pageUrl as dataUrl,
+	permissionsPage,
+	readyPage,
+	REOPEN_URL,
+	RETRY_URL,
+	SWITCH_ACCOUNT_URL,
+} from "./pages.ts";
 import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, StartError, startOmp } from "./omp";
+import { DOWNLOAD_URL, newerVersion } from "./updates.ts";
 import { resolveWorkspace } from "./workspace.ts";
 
 const TITLE = "uRun Live";
@@ -34,10 +53,16 @@ let omp: OmpServer | undefined;
 let pageOrigin: string | undefined;
 /** Waiting for the caller to submit the key form; the window's navigation to KEY_URL resolves it. */
 let keySubmitted: ((key: string) => void) | undefined;
+/** The caller left the key page for the browser to get a key: one copied there is taken when they come back. */
+let fetchingKey = false;
+/** Waiting on a page that has a Continue button; CONTINUE_URL resolves it. */
+let goAhead: (() => void) | undefined;
 /** Waiting on the permissions page; "Go on without them" resolves it. */
 let goOn: (() => void) | undefined;
 /** A key the Keychain could not keep: used for this run only. */
 let memoryKey: string | undefined;
+/** The Account menu: whether the key is the app's own to forget, and the credits left when it was last read. */
+let account: { ownKey: boolean; credits?: number } = { ownKey: false };
 let logFile = "";
 let log: (line: string) => void = () => {};
 
@@ -160,9 +185,14 @@ const keyFile = () => path.join(app.getPath("userData"), "api-key.enc");
 
 /** The caller's uRun key: from the environment or the key file, else the Keychain, else asked for in the window. */
 async function ensureKey(env: NodeJS.ProcessEnv): Promise<string> {
-	const stored = findApiKey(env) ?? memoryKey ?? loadKey(keyFile());
-	if (stored) return stored;
+	const given = findApiKey(env);
+	if (given) return given;
 	let problem: string | undefined;
+	const kept = memoryKey ?? loadKey(keyFile());
+	if (kept) {
+		if (await accountReady(env, kept, false)) return kept;
+		problem = "uRun no longer accepts your saved API key. Create a new one.";
+	}
 	for (;;) {
 		const typed = await askForKey(problem);
 		const key = cleanApiKey(typed);
@@ -182,16 +212,91 @@ async function ensureKey(env: NodeJS.ProcessEnv): Promise<string> {
 		}
 		if (!storeKey(keyFile(), key)) memoryKey = key;
 		log("uRun API key accepted");
-		return key;
+		if (await accountReady(env, key, true)) return key;
+		problem = "uRun did not accept that key. Create a new one.";
 	}
 }
 
 function askForKey(problem?: string): Promise<string> {
 	const { promise, resolve } = Promise.withResolvers<string>();
 	keySubmitted = resolve;
+	fetchingKey = false;
 	pageOrigin = undefined;
 	void window?.loadURL(dataUrl(keyPage(problem)));
 	return promise;
+}
+
+function submitKey(key: string): void {
+	const submit = keySubmitted;
+	keySubmitted = undefined;
+	submit?.(key);
+}
+
+/**
+ * Reads what the key's account has left. With none, waits on a page that says so until there is some. `first`: a new
+ * key's caller also sees the balance and the prices before the first call. False when uRun does not know the key.
+ */
+async function accountReady(env: NodeJS.ProcessEnv, key: string, first: boolean): Promise<boolean> {
+	account = { ownKey: true };
+	buildMenu();
+	// Another endpoint's accounts are not the ones the credits API knows.
+	if (baseUrlFor(env) !== DEFAULT_BASE_URL) return true;
+	for (;;) {
+		const found = await readAccount(key);
+		if (found === "rejected") return false;
+		const credits = found?.credits;
+		account = { ownKey: true, credits: credits ?? undefined };
+		buildMenu();
+		log(`credits left: ${credits ?? "not said"}`);
+		if (typeof credits !== "number" || credits > 0) {
+			if (first) await askToContinue(readyPage(credits));
+			return true;
+		}
+		sayAloud("You are out of credits. Add some, then come back here.");
+		await askToContinue(outOfCreditPage());
+		await showMessage("Starting uRun Live…", "Checking your credits.");
+	}
+}
+
+/** Shows a page and waits for its Continue. */
+function askToContinue(html: string): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	goAhead = resolve;
+	pageOrigin = undefined;
+	void window?.loadURL(dataUrl(html));
+	return promise;
+}
+
+function switchAccount(): void {
+	fs.rmSync(keyFile(), { force: true });
+	app.relaunch();
+	app.quit();
+}
+
+/** Says it in the Mac's own voice: the call that would speak has not started or has failed. */
+function sayAloud(text: string): void {
+	if (process.platform === "darwin") execFile("/usr/bin/say", [text], error => error && log(`say failed: ${error.message}`));
+}
+
+/** Tells the caller when a newer version is out. `asked`: from the menu, which also answers when there is none. */
+async function checkForUpdate(asked: boolean): Promise<void> {
+	const current = app.getVersion();
+	let newer: string | undefined;
+	try {
+		newer = await newerVersion(current);
+	} catch (cause) {
+		log(`update check failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+		if (asked) dialog.showErrorBox("Could not check for updates", "Check your internet connection and try again.");
+		return;
+	}
+	log(newer ? `uRun Live ${newer} is out` : "no newer uRun Live");
+	// A script that brings its own key has nobody to answer a dialog.
+	if (!asked && (!newer || findApiKey(process.env))) return;
+	const options = newer
+		? { type: "info" as const, message: `uRun Live ${newer} is out`, detail: `You have ${current}. Download the new one and drag it over this one in Applications.`, buttons: ["Download", "Later"], defaultId: 0, cancelId: 1 }
+		: { type: "info" as const, message: "You have the newest uRun Live", detail: `This is ${current}.`, buttons: ["OK"] };
+	const { response } = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
+	if (newer && response === 0) openExternal(DOWNLOAD_URL);
 }
 
 /** The call page's link: given, attached to, or served by an omp this app starts. */
@@ -268,6 +373,7 @@ function showMessage(heading: string, body: string): Promise<void> {
 function showFailure(heading: string, summary: string, detail: string): void {
 	pageOrigin = undefined;
 	void window?.loadURL(dataUrl(errorPage(heading, summary, `${detail}\n\nLog: ${logFile}`)));
+	sayAloud(summary);
 }
 
 /** Starts again after a failure: the service that stopped is stopped, and the whole start-up runs once more. */
@@ -410,6 +516,8 @@ function createWindow(): BrowserWindow {
 		// The app's own buttons. The key is read from the address and goes nowhere else: not logged, not opened.
 		if (url === RETRY_URL) return retry();
 		if (url === GO_ON_URL) return goOn?.();
+		if (url === CONTINUE_URL) return goAhead?.();
+		if (url === SWITCH_ACCOUNT_URL) return switchAccount();
 		if (url === REOPEN_URL) {
 			app.relaunch();
 			return app.quit();
@@ -419,13 +527,14 @@ function createWindow(): BrowserWindow {
 			if (grant in GRANTS) void askForGrant(grant as Grant);
 			return;
 		}
-		if (url.startsWith(`${KEY_URL}?`)) {
-			const submit = keySubmitted;
-			keySubmitted = undefined;
-			submit?.(new URL(url).searchParams.get("key") ?? "");
-			return;
-		}
+		if (url.startsWith(`${KEY_URL}?`)) return submitKey(new URL(url).searchParams.get("key") ?? "");
+		fetchingKey = keySubmitted !== undefined;
 		openExternal(url);
+	});
+	win.on("focus", async () => {
+		if (!fetchingKey) return;
+		const copied = copiedApiKey(await clipboard.readText());
+		if (copied) submitKey(copied);
 	});
 	win.on("closed", () => {
 		window = undefined;
@@ -468,15 +577,25 @@ function buildMenu(): void {
 			buildMenu();
 		},
 	};
+	const accountMenu: MenuItemConstructorOptions = {
+		label: "Account",
+		submenu: [
+			...(account.credits === undefined ? [] : [{ label: `${account.credits.toLocaleString("en-US")} credits left at the start`, enabled: false }]),
+			{ label: "Credits…", click: () => openExternal(CREDITS_URL) },
+			{ label: "Use Another Account…", enabled: account.ownKey, click: switchAccount },
+		],
+	};
 	const template: MenuItemConstructorOptions[] = [
 		...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
 		{ label: "File", submenu: [changeFolder, useDefaultFolder, { type: "separator" }, process.platform === "darwin" ? { role: "close" } : { role: "quit" }] },
+		accountMenu,
 		{ role: "editMenu" },
 		{ role: "viewMenu" },
 		{ role: "windowMenu" },
 		{
 			role: "help",
 			submenu: [
+				{ label: "Check for Updates…", click: () => void checkForUpdate(true) },
 				{
 					// FFmpeg is LGPL: its notice, source and the offer of it travel with the app (and Cisco's licence text on Linux).
 					label: process.platform === "linux" ? "FFmpeg and OpenH264 Notices…" : "FFmpeg Notice and Source…",
@@ -511,6 +630,7 @@ async function main(): Promise<void> {
 	log = openLog(logFile);
 	console.log(`uRun Live log: ${logFile}`);
 	log(`uRun Live ${app.getVersion()} on ${process.platform}-${process.arch}`);
+	void checkForUpdate(false);
 	await start();
 }
 
