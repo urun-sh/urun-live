@@ -28,19 +28,22 @@ export const GO_ON_URL = "urun-live://go-on";
 
 export const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
-const SHELL = (body: string): string => `<!doctype html><meta charset="utf-8"><title>uRun Live</title>
+// The call page's own colours (page/src/call.css, its --oc-* tokens): the app is one dark window from start to call.
+const SHELL = (body: string, busy = false): string => `<!doctype html><meta charset="utf-8"><title>uRun Live</title>
 <style>
-body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0d12;color:#e8eaf0;font:15px/1.5 system-ui,sans-serif}
-main{width:min(560px,100vw - 48px);padding:24px}h1{font-size:20px;font-weight:600;margin:0 0 12px}p{margin:0 0 16px;color:#c3c7d4}
-a{color:#8ab4ff}.button,button{display:inline-block;padding:8px 16px;border:0;border-radius:8px;background:#3b6cf6;color:#fff;font:inherit;cursor:pointer;text-decoration:none}form button{background:#232838}
-input{box-sizing:border-box;width:100%;margin:4px 0 16px;padding:8px 10px;border:1px solid #394055;border-radius:8px;background:#141824;color:inherit;font:inherit}
-.error{color:#ff9b9b}ul{list-style:none;margin:0 0 16px;padding:0}li{display:flex;gap:16px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid #232838}li p{margin:0}.on{color:#7ddc9b}
-details{margin-top:24px;color:#8b90a0}pre{white-space:pre-wrap;word-break:break-word;font:12px/1.5 ui-monospace,monospace}
-</style><body><main>${body}</main></body>`;
+:root{color-scheme:dark;--surface:oklch(22.64% 0 0);--raised:oklch(26.86% 0 0);--raised-hover:oklch(32.11% 0 0);--stroke:oklch(100% 0 0/10%);--sub:oklch(71.55% 0 0);--accent:oklch(55.5% .2449 266.68);--accent-hover:oklch(53.11% .2206 267.25);--link:oklch(78.95% .106 263.43)}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:oklch(20.46% 0 0);color:#fff;font:15px/1.5 system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+main{width:min(520px,100vw - 48px);padding:24px;box-sizing:border-box}h1{font-size:24px;line-height:32px;font-weight:600;letter-spacing:-.01em;margin:20px 0 8px}p{margin:0 0 20px;color:var(--sub)}strong{color:#fff;font-weight:600}
+.mark{display:block;width:40px;height:40px;fill:var(--link)}.busy .mark{animation:busy 1.6s ease-in-out infinite}@keyframes busy{50%{opacity:.35}}@media (prefers-reduced-motion:reduce){.busy .mark{animation:none}}
+a{color:var(--link)}.button,button{display:inline-block;flex:none;padding:10px 18px;border:0;border-radius:10px;background:var(--accent);color:#fff;font:inherit;font-weight:600;white-space:nowrap;cursor:pointer;text-decoration:none}.button:hover{background:var(--accent-hover)}form button{background:var(--raised)}form button:hover{background:var(--raised-hover)}
+input{box-sizing:border-box;width:100%;margin:8px 0 16px;padding:10px 12px;border:1px solid var(--stroke);border-radius:10px;background:var(--surface);color:inherit;font:inherit}label{color:var(--sub)}:focus-visible{outline:2px solid oklch(63.6% .1945 264.29);outline-offset:2px}
+.error{color:oklch(78.69% .125 14.78)}ul{list-style:none;margin:0 0 20px;padding:0}li{display:flex;gap:16px;align-items:center;justify-content:space-between;padding:14px 0;border-top:1px solid var(--stroke)}li p{margin:0}.on{color:var(--sub);white-space:nowrap}
+details{margin-top:24px;color:var(--sub)}pre{white-space:pre-wrap;word-break:break-word;font:12px/1.5 ui-monospace,monospace}
+</style><body${busy ? ` class="busy"` : ""}><main><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a1 1 0 0 1 2 0v2a1 1 0 0 1-2 0zM7 8a1 1 0 0 1 2 0v8a1 1 0 0 1-2 0zM11 5a1 1 0 0 1 2 0v14a1 1 0 0 1-2 0zM15 8a1 1 0 0 1 2 0v8a1 1 0 0 1-2 0zM19 11a1 1 0 0 1 2 0v2a1 1 0 0 1-2 0z"/></svg>${body}</main></body>`;
 
-/** Starting up: a heading and one line. */
+/** Starting up: a heading and one line, with the mark breathing while it works. */
 export function messagePage(heading: string, body: string): string {
-	return SHELL(`<h1>${escapeHtml(heading)}</h1><p>${escapeHtml(body)}</p>`);
+	return SHELL(`<h1>${escapeHtml(heading)}</h1><p>${escapeHtml(body)}</p>`, true);
 }
 
 /** A failure in plain words with a Retry; the technical account and the log's path are behind Details. */

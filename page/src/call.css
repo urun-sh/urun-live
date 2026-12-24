@@ -226,7 +226,13 @@ body {
 .oc-note {
   position: absolute;
   top: 88px;
-  margin: 0;
+  left: 0;
+  right: 0;
+  width: fit-content;
+  max-width: min(560px, calc(100% - 32px));
+  box-sizing: border-box;
+  margin: 0 auto;
+  text-align: center;
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--oc-glass);
@@ -2294,4 +2300,119 @@ body {
     right: calc(160px + 10%);
     bottom: calc(72px + env(safe-area-inset-bottom));
   }
+}
+
+/* uRun Live's own window (CallRoom's ownScreen): each control named under it, and what to say under the avatar. */
+.oc-btn-text {
+  display: none;
+}
+.oc-hint {
+  position: absolute;
+  top: calc(50% + 88px);
+  left: 0;
+  right: 0;
+  max-width: 52ch;
+  margin: 0 auto;
+  padding: 0 16px;
+  color: var(--oc-text-sub);
+  font-size: 15px;
+  line-height: 22px;
+  text-align: center;
+  text-wrap: balance;
+}
+.oc-avatar svg {
+  width: 56px;
+  height: 56px;
+}
+@media (min-width: 720px) {
+  .oc-room[data-app="true"] .oc-controls {
+    gap: 24px;
+    padding-bottom: 36px;
+  }
+  .oc-room[data-app="true"] .oc-btn-text {
+    display: block;
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 50%;
+    translate: -50% 0;
+    color: var(--oc-text-sub);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .oc-room[data-app="true"] .oc-captions {
+    bottom: 124px;
+  }
+}
+@media (max-width: 719px) {
+  /* Under the Pause and Stop chip, which takes the row beside it. */
+  .oc-room[data-app="true"] .oc-note {
+    top: 132px;
+  }
+}
+.oc-again {
+  margin-top: 16px;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: var(--oc-r-sm);
+  background: var(--oc-accent);
+  color: var(--oc-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.oc-again:hover {
+  background: var(--oc-accent-hover);
+}
+
+/* The bar over the app being worked in (CallBar.tsx), a window of its own: it drags by anything but its buttons. */
+.oc-bar {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 16px;
+  background: var(--oc-surface);
+  font-size: 13px;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+.oc-bar i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--oc-live);
+}
+.oc-bar[data-working="true"] i {
+  background: var(--oc-waiting);
+}
+.oc-bar p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-bar button {
+  flex: none;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--oc-r-sm);
+  background: var(--oc-raised);
+  color: var(--oc-text);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.oc-bar button:hover {
+  background: var(--oc-raised-hover);
+}
+.oc-bar .oc-bar-stop {
+  background: var(--oc-danger);
+}
+.oc-bar .oc-bar-stop:hover {
+  background: var(--oc-danger-hover);
 }

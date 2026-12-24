@@ -48,6 +48,7 @@
 			}
 		],
 		"mac": {
+			"icon": "build/icon.icns",
 			"executableName": "uRun Live",
 			"artifactName": "urun-live-${version}-${os}-${arch}.${ext}",
 			"identity": "-",
@@ -56,8 +57,8 @@
 			"entitlementsInherit": "build/entitlements.mac.inherit.plist",
 			"category": "public.app-category.productivity",
 			"extendInfo": {
-				"NSMicrophoneUsageDescription": "uRun Live listens to you on a call with your agent.",
-				"NSCameraUsageDescription": "uRun Live shows your camera to your agent when you turn it on."
+				"NSMicrophoneUsageDescription": "uRun Live listens to you during a call.",
+				"NSCameraUsageDescription": "uRun Live sees your camera during a call when you turn it on."
 			},
 			"target": ["dmg", "zip"]
 		},

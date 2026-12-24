@@ -86,7 +86,7 @@ import { joinSessionRoom, type SessionRoom } from "./sessionRoom";
 
 /** Why the microphone did not start, by the browser's error name. */
 const MIC_PROBLEMS: Record<string, string> = {
-  NotAllowedError: "Your microphone is turned off for uRun Live. Turn it on in your system or browser settings, then call again.",
+  NotAllowedError: "Your microphone is turned off for uRun Live. Turn it on in your computer's privacy settings, then call again.",
   NotFoundError: "No microphone was found. Connect one, then call again.",
   NotReadableError: "Your microphone could not be opened. Close other apps that use it, then call again.",
 };
