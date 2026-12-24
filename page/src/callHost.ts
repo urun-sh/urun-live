@@ -84,6 +84,12 @@ import { micFrames } from "./micFrames";
 import { MARK_SHAPES, MAX_POINTS, type MarkShape, type ScreenOverlay } from "./screenOverlay";
 import { joinSessionRoom, type SessionRoom } from "./sessionRoom";
 
+/** Why the microphone did not start, by the browser's error name. */
+const MIC_PROBLEMS: Record<string, string> = {
+  NotAllowedError: "Your microphone is turned off for uRun Live. Turn it on in your system or browser settings, then call again.",
+  NotFoundError: "No microphone was found. Connect one, then call again.",
+  NotReadableError: "Your microphone could not be opened. Close other apps that use it, then call again.",
+};
 const UNREACHABLE = "Could not reach the call host.";
 /** The bot looks at one camera still every 3 s, so a small, slow stream is plenty. */
 const CAMERA_W = 640;
@@ -134,7 +140,8 @@ export type { ScreenOverlay } from "./screenOverlay";
 
 export type CallNotice =
   | { type: "ready"; sessionId?: string }
-  | { type: "status"; text: string }
+  /** `say`: worth saying aloud too, while no voice is on the call yet. */
+  | { type: "status"; text: string; say?: boolean }
   | { type: "transcript"; who: "you" | "bot"; text: string }
   /** The bot's avatar as a WebRTC track while it flows; null when it stops. */
   | { type: "video-stream"; stream: MediaStream | null }
@@ -179,7 +186,8 @@ export type CallNotice =
   | { type: "trail"; x: number; y: number }
   /** The browser holds audio until a tap: call resumeAudio() from a click handler. */
   | { type: "audio-blocked" }
-  | { type: "ended"; reason: string };
+  /** `hungUp`: the caller ended it from this page. */
+  | { type: "ended"; reason: string; hungUp?: boolean };
 
 /** The caller's input on the bot's shared screen; `x`, `y` are 0..1 across the shared video frame. */
 export type HostInput =
@@ -480,7 +488,7 @@ export function startCall(options: CallHostOptions): HostCall {
     watchLevels();
   }
 
-  function end(reason: string) {
+  function end(reason: string, hungUp = false) {
     if (ended) return;
     ended = true;
     const pc = peer;
@@ -502,7 +510,7 @@ export function startCall(options: CallHostOptions): HostCall {
     clearInterval(levelTimer);
     if (remoteAudio) remoteAudio.srcObject = null;
     remoteAudio = null;
-    onNotice({ type: "ended", reason });
+    onNotice({ type: "ended", reason, ...(hungUp ? { hungUp } : {}) });
   }
 
   /** Tells the host why the page ends the call, what its media looked like and why it answered the
@@ -814,7 +822,7 @@ export function startCall(options: CallHostOptions): HostCall {
     // `rtc` opens the leg on a host from before every call was WebRTC.
     send({ type: "start", grant, botId, ...(warmId ? { warmId } : {}), rtc: true, screen: true });
     startMic().catch((error: unknown) =>
-      end(`Could not start the microphone: ${error instanceof Error ? error.message : String(error)}`),
+      end(MIC_PROBLEMS[(error as DOMException).name] ?? `Could not start the microphone: ${error instanceof Error ? error.message : String(error)}`),
     );
   };
   socket.onmessage = (event: MessageEvent<unknown>) => {
@@ -897,7 +905,7 @@ export function startCall(options: CallHostOptions): HostCall {
         if (aspect) send({ type: "aspect", ...aspect });
         return onNotice({ type: "ready", sessionId: frame.sessionId as string | undefined });
       case "status":
-        return onNotice({ type: "status", text: String(frame.text ?? "") });
+        return onNotice({ type: "status", text: String(frame.text ?? ""), ...(frame.say === true ? { say: true } : {}) });
       case "transcript":
         if (frame.who !== "you" && frame.who !== "bot") return;
         return onNotice({ type: "transcript", who: frame.who, text: String(frame.text ?? "") });
@@ -1132,7 +1140,7 @@ export function startCall(options: CallHostOptions): HostCall {
     },
     hangUp() {
       send({ type: "stop" });
-      end("You hung up.");
+      end("You hung up.", true);
     },
   };
 }

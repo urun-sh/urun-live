@@ -237,6 +237,8 @@ export function startOmp(options: OmpOptions): OmpServer {
 	const send = (frame: Record<string, unknown>) => {
 		if (child.stdin?.writable) child.stdin.write(`${JSON.stringify(frame)}\n`);
 	};
+	// An omp that ends right away breaks this pipe; its exit is what is reported.
+	child.stdin?.on("error", error => log(`omp stdin: ${error.message}`));
 
 	let buffered = "";
 	child.stdout?.setEncoding("utf8");

@@ -34,6 +34,11 @@ export function cleanApiKey(text: string): string | undefined {
 	return key && !/\s/.test(key) ? key : undefined;
 }
 
+/** The API key in what the caller copied, when it is one and nothing else. */
+export function copiedApiKey(text: string): string | undefined {
+	return /^urun_sk_[\w-]{20,}$/.exec(text.trim())?.[0];
+}
+
 export type KeyCheck = "ok" | "rejected" | "unreachable";
 
 /** The origin the key is for: `URUN_BASE_URL`, else the key file's, else uRun's (src/config.ts `resolveCredentials`). */

@@ -135,7 +135,7 @@ while (Date.now() < deadline && !exited && !verdict) {
 	if (firstRun) {
 		if (!pageTarget || !shown) continue;
 		if (/Could not reach uRun to check the key/.test(shown)) verdict = { text: shown };
-		else if (!pasted && /Connect uRun Live to your uRun account/.test(shown) && (await evaluate(pageTarget, "!!document.querySelector('form input[type=password][name=key]') && [...document.links].some(a => a.href.includes('console.urun.sh'))"))) {
+		else if (!pasted && /Connect your uRun account/.test(shown) && (await evaluate(pageTarget, "!!document.querySelector('form input[type=password][name=key]') && [...document.links].some(a => a.href.includes('console.urun.sh'))"))) {
 			pasted = true;
 			await evaluate(pageTarget, "document.querySelector('input[name=key]').value = 'urun_sk_smoke'; document.querySelector('form').requestSubmit(); true");
 		}
