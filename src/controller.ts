@@ -734,6 +734,7 @@ export class LiveController {
 		const body = agentFinalMessage(text || "The coding agent finished without a written summary.");
 		if (id) this.#speak(id, body);
 		else for (const chunk of chunkText(body)) this.#connection?.send(contextAppend("commentary", chunk, null));
+		if (!this.#open.length) this.#status(this.#idleStatus());
 	}
 
 	/** Spoken context for delegation `id`. One a replaced session announced goes session-wide. */
