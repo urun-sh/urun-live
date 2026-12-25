@@ -46,6 +46,11 @@ test("with the uRun key in the environment the key is the agent's model login: o
 	assert.doesNotMatch(JSON.stringify(only.config), /urun_sk_x/);
 });
 
+test("a model is offered before the listing answers: omp exits without one, so the app would never open", () => {
+	const [only] = register$({ URUN_API_KEY: "urun_sk_x" });
+	assert.ok(only.config.models.length > 0);
+});
+
 test("without a key there is no provider to offer", () => {
 	assert.deepEqual(register$({}), []);
 	assert.deepEqual(register$({ URUN_API_KEY: "  " }), []);
