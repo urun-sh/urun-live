@@ -2344,6 +2344,18 @@ body {
   .oc-room[data-app="true"] .oc-captions {
     bottom: 124px;
   }
+  /* With no self-view to keep clear of they take the window's width: beside the chat they were a word or two wide. */
+  .oc-room[data-app="true"][data-presenting="false"]:not(:has(.oc-self)) .oc-captions {
+    left: 20px;
+    right: 20px;
+  }
+  .oc-room[data-app="true"] .oc-captions p {
+    max-width: min(100%, 640px);
+  }
+  /* Both speakers' captions reach up into the hint: under it only the newest shows. */
+  .oc-room[data-app="true"]:has(.oc-hint:not(:empty)) .oc-captions p:not(:last-child) {
+    display: none;
+  }
 }
 @media (max-width: 719px) {
   /* Under the Pause and Stop chip, which takes the row beside it. */
