@@ -32,6 +32,7 @@ import { wireHome } from "./home/index";
 import { driverFor, parseJoinArgs } from "./join/driver";
 import { JoinRoom } from "./join/room";
 import { bakeInBackground } from "./join/room-browser";
+import { maskedInput } from "./masked-input";
 import { type PageHost, servePage } from "./page-host";
 
 const COMMAND = "urun-live";
@@ -203,7 +204,9 @@ export default function urunLive(pi: ExtensionAPI): void {
 			ctx.ui.notify(clearKeyFile(file) ? "uRun API key removed." : "No stored uRun API key.", "info");
 			return;
 		}
-		const typed = args || (await ctx.ui.input("uRun API key", "urun_sk_…", { secret: true }));
+		const typed =
+			args ||
+			("pi" in pi ? await ctx.ui.input("uRun API key", "urun_sk_…", { secret: true }) : await maskedInput(ctx, "uRun API key"));
 		const key = typed?.trim();
 		if (!key) {
 			ctx.ui.notify("No key entered; nothing saved.", "info");
@@ -408,7 +411,7 @@ export default function urunLive(pi: ExtensionAPI): void {
 
 	pi.on("session_start", (_event, ctx) => {
 		controller.bind(ctx);
-		const holder = pi.getShortcutConflict(SHORTCUT);
+		const holder = pi.getShortcutConflict?.(SHORTCUT); // omp's; Pi has none, and the call threw on every start.
 		if (holder) ctx.ui.notify(`${SHORTCUT} is already used (${holder.kind}); use /${COMMAND} instead.`, "warning");
 	});
 	// The process is ending: omp waits (2 s) for the call's Dexter session to be terminated.
