@@ -494,6 +494,8 @@ function guardSession(): void {
 /** The call page's bar (page/src/CallBar.tsx), by its window's name. */
 const BAR_WINDOW = "urun-live-bar";
 const BAR = { width: 460, height: 48, margin: 16 };
+/** The call page's row of buttons and their names, up from the window's bottom edge (.oc-controls in page/src/call.css). */
+const CONTROLS_HEIGHT = 104;
 
 /**
  * Over every app and every space, never taking the keyboard: the caller keeps typing where they were. In the corner
@@ -545,8 +547,20 @@ function createWindow(): BrowserWindow {
 	win.webContents.on("did-create-window", bar => {
 		bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 		let hiding: NodeJS.Timeout | undefined;
+		// The call's own buttons may still show behind the other app: the bar goes above them, not over them.
+		const clearControls = () => {
+			if (win.isMinimized() || win.isFullScreen()) return;
+			const at = bar.getBounds();
+			const behind = win.getContentBounds();
+			const bottom = behind.y + behind.height;
+			const controls = bottom - CONTROLS_HEIGHT;
+			const beside = at.x >= behind.x + behind.width || at.x + at.width <= behind.x;
+			if (beside || at.y >= bottom || at.y + at.height <= controls) return;
+			bar.setPosition(at.x, controls - at.height - BAR.margin);
+		};
 		const show = () => {
 			clearTimeout(hiding);
+			clearControls();
 			bar.showInactive();
 		};
 		const hide = () => {
