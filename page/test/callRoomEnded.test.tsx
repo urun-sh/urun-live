@@ -75,5 +75,6 @@ describe("CallRoom's end and price", () => {
     expect(container.textContent).toContain("Video costs 90 credits a second. Press again to turn it on.");
     await act(async () => button("Bot video on")?.click());
     expect(video).toEqual([true]);
+    expect(container.textContent).not.toContain("Press again");
   });
 });

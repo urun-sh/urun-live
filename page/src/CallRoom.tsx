@@ -507,16 +507,21 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       setSelfStream(stream);
       setLocal((current) => ({ ...current, camera: on ? "on" : "off" }));
     } catch (error) {
-      setStatus(`Camera unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      const none = error instanceof DOMException && error.name === "NotFoundError";
+      setStatus(none ? "No camera found" : `Camera unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
   /** The bot's video costs many times what talking does: the first press says the price, the next turns it on. */
   const videoPriceSaid = useRef(!videoPrice);
   function videoAgreed(): boolean {
-    if (videoPriceSaid.current) return true;
+    const price = `Video costs ${videoPrice}. Press again to turn it on.`;
+    if (videoPriceSaid.current) {
+      setStatus((current) => (current === price ? "Connected" : current));
+      return true;
+    }
     videoPriceSaid.current = true;
-    setStatus(`Video costs ${videoPrice}. Press again to turn it on.`);
+    setStatus(price);
     return false;
   }
 
