@@ -10,7 +10,8 @@ import { chatModels } from "../app/urun-models/index";
 import type { UrunCredentials } from "./config";
 
 export async function ensureAgentModel(pi: ExtensionAPI, ctx: ExtensionContext, { apiKey, baseUrl }: UrunCredentials): Promise<void> {
-	if (ctx.model) return;
+	// With no model omp has none and Pi holds a placeholder whose provider is "unknown".
+	if (ctx.model && ctx.model.provider !== "unknown") return;
 	try {
 		const response = await fetch(`${baseUrl}/v1/models`, {
 			headers: { Authorization: `Bearer ${apiKey}` },
