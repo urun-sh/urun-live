@@ -16,6 +16,8 @@ const MAX_OUTPUT = 32_768;
 const THINKING = { mode: "effort", efforts: ["low", "medium", "high"], defaultLevel: "medium", effortMap: { high: "xhigh" } } as const;
 /** The listing does not say which models take images: these do. */
 const SEES = /^qwen3\.8-/;
+/** What omp starts on until the key's listing answers: with no model at all it exits, and the app never opens. */
+const BUILT_IN = { data: [{ id: "qwen3.8-27b:nvfp4", context_length: 262_144, capabilities: { reasoning: true } }] };
 
 export interface ModelSpec {
 	id: string;
@@ -64,6 +66,7 @@ export default function (pi: { registerProvider(name: string, config: object): v
 		baseUrl: `${baseUrl}/v1`,
 		apiKey: "URUN_API_KEY",
 		api: "openai-completions",
+		models: chatModels(BUILT_IN),
 		// The key's own listing says which models it may use and which are serving.
 		fetchDynamicModels: async (apiKey: string | undefined) => {
 			const response = await fetch(`${baseUrl}/v1/models`, {
