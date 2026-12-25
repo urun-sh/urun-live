@@ -14,8 +14,10 @@
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const DIST = path.join(import.meta.dir, "..", "page", "dist");
+// Not `import.meta.dir`: that is Bun's, and Pi runs on Node, where it failed the whole extension at load.
+const DIST = fileURLToPath(new URL("../page/dist", import.meta.url));
 /** Frames the page sends before the bridge attaches (mute, camera on): a few at most. */
 const EARLY_FRAMES_MAX = 64;
 /** Close code for a socket this server refuses. */

@@ -29,6 +29,7 @@
  */
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { ensureAgentModel } from "./agent-model";
 import type { SessionEvent } from "@urun-sh/sense";
 import { type Act, framePath, parseAct } from "./act";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
@@ -392,6 +393,7 @@ export class LiveController {
 		this.#modules = [];
 		this.#room = undefined;
 		this.#status("connecting…");
+		await ensureAgentModel(this.#pi, ctx, credentials);
 		try {
 			if (options.bridge) this.#bridge = await this.#openBridge(options.bridge.url);
 			this.#connection = await this.#connect(credentials, { model: DEFAULT_MODEL, instructions: liveInstructions(Boolean(this.#bridge)) });

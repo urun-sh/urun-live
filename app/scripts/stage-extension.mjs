@@ -19,7 +19,7 @@ const prepared = process.env.URUN_LIVE_EXTENSION_DIR?.trim();
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 if (prepared) fs.cpSync(prepared, out, { recursive: true, verbatimSymlinks: true });
-for (const entry of prepared ? ["page/dist"] : ["src", "page/dist", "video", "package.json", "LICENSE"]) {
+for (const entry of prepared ? ["page/dist"] : ["src", "app/urun-models", "page/dist", "video", "package.json", "LICENSE"]) {
 	fs.cpSync(path.join(repo, entry), path.join(out, entry), {
 		recursive: true,
 		filter: source => path.basename(source) !== "node_modules",

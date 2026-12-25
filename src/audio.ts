@@ -6,6 +6,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { SAMPLE_RATE } from "./protocol";
 
 /** One microphone chunk is 100 ms of audio, the cadence the uRun voice agent expects. */
@@ -124,14 +125,19 @@ export class Microphone {
 	}
 }
 
-/** Plays PCM16 as it arrives and tracks when the queued audio will finish. */
+/** Plays PCM16 as it arrives and tracks when the agent's speech will finish. */
 export class Speaker {
 	#child: ChildProcess | undefined;
-	#playingUntil = 0;
+	#queuedUntil = 0;
+	#audibleUntil = 0;
 
-	/** Whether queued assistant audio is still audible (used to gate the microphone against echo). */
+	/**
+	 * Whether the agent is still audible (used to gate the microphone against echo). The session
+	 * streams audio all call long, silence included, so only speech counts, held over the pauses
+	 * inside a reply.
+	 */
 	get active(): boolean {
-		return Date.now() < this.#playingUntil;
+		return Date.now() < this.#audibleUntil;
 	}
 
 	write(pcm: Uint8Array, onError: (error: Error) => void): void {
@@ -145,15 +151,16 @@ export class Speaker {
 			});
 			this.#child = child;
 		}
-		const now = Date.now();
-		this.#playingUntil = Math.max(now, this.#playingUntil) + (pcm.byteLength / 2 / SAMPLE_RATE) * 1000;
+		this.#queuedUntil = Math.max(Date.now(), this.#queuedUntil) + (pcm.byteLength / 2 / SAMPLE_RATE) * 1000;
+		if (voiced(pcm)) this.#audibleUntil = this.#queuedUntil + REPLY_GAP_MS;
 		this.#child.stdin?.write(pcm);
 	}
 
 	stop(): void {
 		const child = this.#child;
 		this.#child = undefined;
-		this.#playingUntil = 0;
+		this.#queuedUntil = 0;
+		this.#audibleUntil = 0;
 		child?.stdin?.end();
 		child?.kill("SIGTERM");
 	}
