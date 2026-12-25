@@ -660,7 +660,8 @@ function buildMenu(): void {
 		accountMenu,
 		{ role: "editMenu" },
 		// No Reload: the call page has spent its code by then, so it would only end the call.
-		{ label: "View", submenu: [{ role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }] },
+		// macOS adds its own full screen item to a View menu; Electron's role would show there twice (electron/electron#52821).
+		{ label: "View", submenu: [{ role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, ...(process.platform === "darwin" ? [] : [{ type: "separator" } as const, { role: "togglefullscreen" } as const])] },
 		{ role: "windowMenu" },
 		{
 			role: "help",

@@ -56,6 +56,12 @@ it("offers nothing a Mac cannot do, and says what fast mode costs before it is o
   expect(container.querySelector(".oc-hint")?.textContent).toContain("80 credits more");
 });
 
+it("says what it is waiting for in a sentence of its own while the call connects", async () => {
+  await act(async () => root.render(<CallRoom key="again" hostUrl="https://host" grant="g" botId="b" botName="uRun" ownScreen={{ price: "x" }} />));
+  await act(async () => started.at(-1)?.onNotice({ type: "status", text: "connecting…" }));
+  expect(container.querySelector(".oc-hint")?.textContent).toBe("Connecting…");
+});
+
 it("says in the bar what fast mode does and asks, mutes and stops from it, and closes it with the call", async () => {
   const said = () => bar.document.querySelector("p")?.textContent;
   await notice({ type: "status", text: "listening" });

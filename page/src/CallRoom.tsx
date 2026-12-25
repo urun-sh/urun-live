@@ -629,7 +629,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       {ownScreen && !presenting && !botVideoOn ? (
         <p className="oc-hint">
           {phase === "connecting"
-            ? status
+            ? sentence(status)
             : phase === "live" && fast
               ? "Say what to do on this Mac, like “open my mail”. To stop me, say stop or use your mouse."
               : phase === "live" && fast === false && lines.length === 0
@@ -1292,8 +1292,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   );
 }
 
-/** A status as a line of its own. */
-const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+/** A status as a line of its own. The name uRun keeps its small u. */
+const sentence = (text: string) => (text.startsWith("uRun") ? text : text.charAt(0).toUpperCase() + text.slice(1));
 
 type Corner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 

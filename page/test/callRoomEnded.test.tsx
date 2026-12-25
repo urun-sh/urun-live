@@ -63,6 +63,11 @@ describe("CallRoom's end and price", () => {
     expect(speak).not.toHaveBeenCalled();
   });
 
+  it("keeps the name uRun as it is written where a reason starts with it", async () => {
+    await notice({ type: "ended", reason: "uRun did not accept your API key." });
+    expect(container.querySelector(".oc-ended p")?.textContent).toBe("uRun did not accept your API key.");
+  });
+
   it("turns the bot's video on only after its price was shown", async () => {
     await notice({ type: "ready" });
     await act(async () => button("Bot video on")?.click());

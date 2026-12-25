@@ -2363,6 +2363,35 @@ body {
     top: 132px;
   }
 }
+/* A short window (the smallest is 480x360, app/src/main.ts): no room for the hint beside fast mode's words and the
+   captions, or for the avatar behind a question. One caption, the window's width. */
+@media (max-height: 500px) {
+  .oc-room[data-app="true"][data-phase="live"] .oc-hint {
+    display: none;
+  }
+  /* The note goes above the avatar rather than across it, under the Pause and Stop chip while there is one. */
+  .oc-room[data-app="true"] .oc-avatar {
+    width: 80px;
+    height: 80px;
+  }
+  .oc-room[data-app="true"] .oc-avatar svg {
+    width: 40px;
+    height: 40px;
+  }
+  .oc-room[data-app="true"] .oc-stage:not(:has(> .oc-agent)) > .oc-note {
+    top: 60px;
+  }
+  .oc-room[data-app="true"] .oc-stage:has(> .oc-agent) > .oc-avatar {
+    visibility: hidden;
+  }
+  .oc-room[data-app="true"][data-presenting="false"]:not(:has(.oc-self)) .oc-captions {
+    left: 20px;
+    right: 20px;
+  }
+  .oc-room[data-app="true"] .oc-captions p:not(:last-child) {
+    display: none;
+  }
+}
 .oc-again {
   margin-top: 16px;
   padding: 10px 20px;
