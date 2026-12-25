@@ -708,6 +708,9 @@ async function main(): Promise<void> {
 if (!app.requestSingleInstanceLock()) {
 	app.quit();
 } else {
+	// For this, Chromium listens for the other devices on the network during a call, and macOS asks the caller to allow
+	// that. The page has the microphone, so its peers use the Mac's own address with or without it.
+	app.commandLine.appendSwitch("disable-features", "WebRtcHideLocalIpsWithMdns");
 	app.on("second-instance", () => {
 		if (!window) return;
 		if (window.isMinimized()) window.restore();
