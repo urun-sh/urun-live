@@ -140,7 +140,9 @@ body {
   font-size: 12px;
   line-height: 16px;
   letter-spacing: 0;
-  color: var(--oc-text-sub);
+  /* Over the bot's video too, which can be white. */
+  color: var(--oc-text);
+  text-shadow: 0 0 4px oklch(0% 0 0 / 80%);
 }
 .oc-conn i {
   width: 6px;
@@ -2432,9 +2434,13 @@ body {
   flex: 1;
   min-width: 0;
   margin: 0;
+  /* A question and its "Say yes or no" in full, up to the three lines the bar has room for. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 12px;
+  line-height: 15px;
 }
 .oc-bar button {
   flex: none;
