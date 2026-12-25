@@ -35,6 +35,13 @@ function onPath(bin: string): string | undefined {
 
 const RATE = String(SAMPLE_RATE);
 
+/**
+ * PulseAudio holds 2 s by default: the mic then arrives in 2 s bursts, whose gaps the server takes
+ * for pauses and answers mid-sentence, and the agent's voice lags the echo gate. Other backends
+ * ignore it, and a value already in the environment wins.
+ */
+const AUDIO_ENV = { PULSE_LATENCY_MSEC: "100" };
+
 /** First available microphone capture command writing raw PCM16 to stdout. */
 export function findRecorder(): Command | undefined {
 	if (onPath("rec")) {
@@ -96,7 +103,7 @@ export class Microphone {
 	start(onChunk: (pcm: Uint8Array) => void, onError: (error: Error) => void): void {
 		const command = findRecorder();
 		if (!command) throw new Error(audioSetupProblem() ?? "No recorder available");
-		const child = spawn(command.bin, command.args, { stdio: ["ignore", "pipe", "pipe"] });
+		const child = spawn(command.bin, command.args, { stdio: ["ignore", "pipe", "pipe"], env: { ...AUDIO_ENV, ...process.env } });
 		this.#child = child;
 		let stderr = "";
 		child.stderr?.on("data", (data: Buffer) => {
@@ -144,7 +151,7 @@ export class Speaker {
 		if (!this.#child) {
 			const command = findPlayer();
 			if (!command) throw new Error(audioSetupProblem() ?? "No player available");
-			const child = spawn(command.bin, command.args, { stdio: ["pipe", "ignore", "ignore"] });
+			const child = spawn(command.bin, command.args, { stdio: ["pipe", "ignore", "ignore"], env: { ...AUDIO_ENV, ...process.env } });
 			child.once("error", error => onError(error));
 			child.stdin?.on("error", () => {
 				// The player exiting early (stop) closes the pipe; nothing to report.
