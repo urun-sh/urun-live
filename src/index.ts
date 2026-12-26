@@ -127,7 +127,7 @@ export default function urunLive(pi: ExtensionAPI): void {
 			// URUN_LIVE_JOIN_SHOTS=<dir>: the join layer's checkpoint screenshots and trace, for a join that goes wrong.
 			onCheckpoint: shots ? (name, png) => void Bun.write(`${shots}/${Date.now()}-${name}.png`, png).catch(() => {}) : undefined,
 			trace: shots ? line => appendFileSync(`${shots}/join.log`, `${line}\n`) : undefined,
-			startCall: (url, by) => controller.start(ctx, creds, { audio: false, bridge: { url, by } }),
+			startCall: (url, by) => controller.start(ctx, creds, { audio: false, bridge: { url, by, meeting: true } }),
 			log: line => ctx.ui.notify(line, "info"),
 			onEnd: ended => {
 				if (room === ended) room = undefined;
