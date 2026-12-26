@@ -17,7 +17,7 @@ import { HumanizedInteractor, MOCAP_LIBRARY } from "./humanized";
 import { AdmissionError } from "../shared/admission";
 import { PINNED_UI_LOCALE, checkUiLocale } from "../shared/ui-locale";
 import { redactMeetingUrl, rethrowRedacted } from "../shared/url-redaction";
-import { watchGoogleJoinRefusal, throwIfGoogleJoinRefused, checkForGoogleJoinRefused } from "./refusal";
+import { watchGoogleJoinRefusal, throwIfGoogleJoinRefused, checkForGoogleJoinRefused, visibleEach } from "./refusal";
 
 /** Thrown when authenticated mode detects a signed-out browser profile. Extends AdmissionError so
  *  the JoinDriver's single `instanceof` catch maps the typed `auth_session_missing` outcome to a
@@ -157,13 +157,13 @@ async function firstVisibleSelector(
   page: Page,
   selectors: string[]
 ): Promise<{ handle: ElementHandle<Element>; selector: string } | null> {
-  for (const sel of selectors) {
+  const shown = await visibleEach(page, selectors);
+  for (const [i, sel] of selectors.entries()) {
+    if (!shown[i]) continue;
     try {
-      const loc = page.locator(sel).first();
-      if (!(await loc.isVisible())) continue;
-      const handle = await loc.elementHandle({ timeout: 2000 });
+      const handle = await page.locator(sel).first().elementHandle({ timeout: 2000 });
       if (handle) return { handle: handle as ElementHandle<Element>, selector: sel };
-    } catch { /* invalid selector or detached node — the next entry still gets its chance */ }
+    } catch { /* detached node — the next entry still gets its chance */ }
   }
   return null;
 }
@@ -342,9 +342,7 @@ export async function joinGoogleMeeting(
   await callJoiningCallback(botConfig);
   log("Joining callback sent successfully");
 
-  // Brief wait for page elements to settle (networkidle already ensures page loaded)
-  await page.waitForTimeout(1000);
-
+  // urun-live: no settling wait (Vexa had 1 s): the waits below are for the elements themselves.
   // The lobby must render in the pinned English; a page that does not (a signed-in
   // account's own language) is reported as ui_locale_mismatch (shared/ui-locale.ts).
   log(`Lobby locale (#856): ${await observedPageContext(page)}`);

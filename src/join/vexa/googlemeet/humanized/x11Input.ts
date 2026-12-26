@@ -118,12 +118,9 @@ export class X11Input {
     if (chain.length > 1) await this.run(chain);
   }
 
-  async buttonDown(button = 1): Promise<void> {
-    await this.run(["xdotool", "mousedown", String(button)]);
-  }
-
-  async buttonUp(button = 1): Promise<void> {
-    await this.run(["xdotool", "mouseup", String(button)]);
+  /** urun-live: press, hold holdS seconds and release as one xdotool chain: a remote display got them in two round trips. */
+  async click(holdS: number, button = 1): Promise<void> {
+    await this.run(["xdotool", "mousedown", String(button), "sleep", holdS.toFixed(4), "mouseup", String(button)]);
   }
 
   async key(keyName: string): Promise<void> {
