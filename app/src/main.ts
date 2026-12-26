@@ -10,7 +10,8 @@
  * origin: other links open in the browser, and the page gets the microphone and camera, nothing else.
  *
  * A global shortcut opens the "control computer" bar (bar.ts): what the caller types there goes to
- * the page as a `say` command (preload.ts), and from the page into the call as their chat.
+ * the page as a `say` command (preload.ts), and from the page into the call as their chat. Another
+ * mutes and unmutes the mic, and a held key (talk.ts) unmutes it while held: push to talk.
  */
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
@@ -46,6 +47,7 @@ import {
 	SWITCH_ACCOUNT_URL,
 } from "./pages.ts";
 import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, StartError, startOmp } from "./omp";
+import { startTalkKey } from "./talk";
 import { DOWNLOAD_URL, newerVersion } from "./updates.ts";
 import { resolveWorkspace } from "./workspace.ts";
 
@@ -54,12 +56,16 @@ const TITLE = "uRun Live";
 const PAGE_PERMISSIONS: Record<string, true> = { media: true, fullscreen: true, "clipboard-sanitized-write": true };
 /** Opens the "control computer" bar from any app, unless settings.json names another. */
 const DEFAULT_BAR_SHORTCUT = "CommandOrControl+Shift+Space";
+/** Mutes and unmutes the mic from any app. Three modifiers, so it seldom takes over an app's own shortcut. */
+const DEFAULT_MIC_SHORTCUT = "CommandOrControl+Shift+Alt+M";
+/** Push to talk, held: freefall's key. On macOS, ⌃Space also switches input sources when that is on. */
+const DEFAULT_TALK_KEY = "Control+Space";
+/** How long the app waits for Accessibility to be allowed after asking, to start push to talk. */
+const TRUST_WAIT_MS = 120_000;
 
 let window: BrowserWindow | undefined;
 let omp: OmpServer | undefined;
 let textBar: Bar | undefined;
-/** The text bar's shortcut as registered: global is false when it was taken, and only the menu item has it. */
-let barShortcut: { accelerator: string; global: boolean } | undefined;
 /** The page's origin, once it is known; the window never navigates elsewhere. */
 let pageOrigin: string | undefined;
 /** Waiting for the caller to submit the key form; the window's navigation to KEY_URL resolves it. */
@@ -77,6 +83,16 @@ let account: { ownKey: boolean; credits?: number } = { ownKey: false };
 let logFile = "";
 let log: (line: string) => void = () => {};
 
+/** A global shortcut as registered: global is false when it was taken, and only the menu item has it. */
+interface Shortcut {
+	accelerator: string;
+	global: boolean;
+}
+let shortcuts: { bar: Shortcut; mic: Shortcut } | undefined;
+/** Push to talk: running with its key, off, waiting for Accessibility (macOS), or why it cannot run. */
+type Talk = { state: "on"; key: string; stop: () => void } | { state: "off" } | { state: "untrusted"; key: string } | { state: "failed"; problem: string };
+let talk: Talk = { state: "off" };
+
 interface Settings {
 	/** The folder the coding agent works in. */
 	workspace?: string;
@@ -84,8 +100,11 @@ interface Settings {
 	omp?: string;
 	/** Linux: whether the user has OpenH264, Cisco's H.264 binary, downloaded and on. Unset until they have been asked. */
 	openh264?: boolean;
-	/** Global shortcuts, as Electron accelerators (e.g. "Alt+Space"). */
-	shortcuts?: { bar?: string };
+	/**
+	 * Global shortcuts, as Electron accelerators (e.g. "Alt+Space"). `talk` is the key held to talk:
+	 * modifiers and Space, a letter, a digit or F1–F24; "" turns push to talk off.
+	 */
+	shortcuts?: { bar?: string; mic?: string; talk?: string };
 }
 
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
@@ -683,18 +702,24 @@ function buildMenu(): void {
 			{ label: "Use Another Account…", enabled: account.ownKey, click: switchAccount },
 		],
 	};
+	// Each shows its global shortcut; it gets a working accelerator of its own only when that one is taken.
 	const controlComputer: MenuItemConstructorOptions = {
 		label: "Control Computer…",
-		accelerator: barShortcut?.accelerator,
-		// Shown for the global shortcut; a working accelerator of its own only when that one is taken.
-		registerAccelerator: !barShortcut?.global,
+		accelerator: shortcuts?.bar.accelerator,
+		registerAccelerator: !shortcuts?.bar.global,
 		click: () => textBar?.toggle(),
+	};
+	const mute: MenuItemConstructorOptions = {
+		label: "Mute or Unmute",
+		accelerator: shortcuts?.mic.accelerator,
+		registerAccelerator: !shortcuts?.mic.global,
+		click: () => sendCommand({ type: "mic", action: "toggle" }),
 	};
 	const template: MenuItemConstructorOptions[] = [
 		...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
 		{ label: "File", submenu: [changeFolder, useDefaultFolder, { type: "separator" }, process.platform === "darwin" ? { role: "close" } : { role: "quit" }] },
 		accountMenu,
-		{ label: "Call", submenu: [controlComputer] },
+		{ label: "Call", submenu: [controlComputer, mute, talkMenuItem()] },
 		{ role: "editMenu" },
 		// No Reload: the call page has spent its code by then, so it would only end the call.
 		// macOS adds its own full screen item to a View menu; Electron's role would show there twice (electron/electron#52821).
@@ -716,17 +741,67 @@ function buildMenu(): void {
 	Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-/** Registers the bar's global shortcut: settings.json's, else the default; global is false when neither is free. */
-function registerBarShortcut(): { accelerator: string; global: boolean } {
-	for (const accelerator of new Set([readSettings().shortcuts?.bar ?? DEFAULT_BAR_SHORTCUT, DEFAULT_BAR_SHORTCUT])) {
+function talkMenuItem(): MenuItemConstructorOptions {
+	switch (talk.state) {
+		case "on":
+			return { label: `Push to Talk: Hold ${talk.key}`, enabled: false };
+		case "off":
+			return { label: "Push to Talk: Off", enabled: false };
+		case "untrusted":
+			return { label: "Allow Push to Talk…", click: askForAccessibility };
+		case "failed": {
+			const detail = talk.problem;
+			return { label: "Push to Talk Unavailable…", click: () => void dialog.showMessageBox({ type: "warning", message: "Push to talk is unavailable", detail }) };
+		}
+	}
+}
+
+/**
+ * Registers a global shortcut: settings.json's, else the default. When neither is free (or settings
+ * names no shortcut Electron knows), it is the default for the menu item alone.
+ */
+function registerShortcut(name: "bar" | "mic", fallback: string, run: () => void): Shortcut {
+	for (const accelerator of new Set([readSettings().shortcuts?.[name] ?? fallback, fallback])) {
 		try {
-			if (globalShortcut.register(accelerator, () => textBar?.toggle())) return { accelerator, global: true };
+			if (globalShortcut.register(accelerator, run)) return { accelerator, global: true };
 			console.warn(`uRun Live: ${accelerator} is taken by another app.`);
 		} catch {
 			console.warn(`uRun Live: "${accelerator}" in settings.json is not a shortcut Electron knows.`);
 		}
 	}
-	return { accelerator: DEFAULT_BAR_SHORTCUT, global: false };
+	return { accelerator: fallback, global: false };
+}
+
+/** Starts push to talk on the key settings.json names, or the default; on macOS only once Accessibility allows it. */
+function startTalk(): void {
+	const key = readSettings().shortcuts?.talk ?? DEFAULT_TALK_KEY;
+	if (!key) talk = { state: "off" };
+	else if (process.platform === "darwin" && !systemPreferences.isTrustedAccessibilityClient(false)) talk = { state: "untrusted", key };
+	else {
+		const started = startTalkKey(
+			key,
+			() => sendCommand({ type: "mic", action: "hold" }),
+			() => sendCommand({ type: "mic", action: "release" }),
+		);
+		talk = typeof started === "string" ? { state: "failed", problem: started } : { state: "on", key, stop: started };
+		if (typeof started === "string") console.warn(`uRun Live: push to talk is unavailable. ${started}`);
+	}
+}
+
+let askingTrust: NodeJS.Timeout | undefined;
+
+/** Has macOS ask the caller to allow Accessibility, and starts push to talk once they do. */
+function askForAccessibility(): void {
+	systemPreferences.isTrustedAccessibilityClient(true);
+	if (askingTrust) return;
+	const until = Date.now() + TRUST_WAIT_MS;
+	askingTrust = setInterval(() => {
+		if (!systemPreferences.isTrustedAccessibilityClient(false) && Date.now() < until) return;
+		clearInterval(askingTrust);
+		askingTrust = undefined;
+		startTalk();
+		buildMenu();
+	}, 1000);
 }
 
 async function start(): Promise<void> {
@@ -746,7 +821,11 @@ async function main(): Promise<void> {
 	await app.whenReady();
 	nativeTheme.themeSource = "dark";
 	guardSession();
-	barShortcut = registerBarShortcut();
+	shortcuts = {
+		bar: registerShortcut("bar", DEFAULT_BAR_SHORTCUT, () => textBar?.toggle()),
+		mic: registerShortcut("mic", DEFAULT_MIC_SHORTCUT, () => sendCommand({ type: "mic", action: "toggle" })),
+	};
+	startTalk();
 	buildMenu();
 	window = createWindow();
 	textBar = createBar(text => sendCommand({ type: "say", text }));
@@ -771,6 +850,7 @@ if (!app.requestSingleInstanceLock()) {
 	});
 	app.on("will-quit", () => {
 		globalShortcut.unregisterAll();
+		if (talk.state === "on") talk.stop();
 		omp?.stop();
 	});
 	main().catch((error: unknown) => {

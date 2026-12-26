@@ -45,7 +45,21 @@ The window shows only the page's origin. Other links open in your browser. The p
 
 The path: the bar window → the main process → the call page's preload (`window.urunDesktop.onCommand`) → `CallRoom`'s chat → the host's `{type:"chat"}` frame → `controller.say` in `src/page-host.ts`. The page echoes the text in its in-call messages, marked sent or not.
 
-To use another shortcut, set `shortcuts.bar` to an [Electron accelerator](https://www.electronjs.org/docs/latest/api/accelerator) in `settings.json` in the app's user data folder (on macOS, `~/Library/Application Support/uRun Live/`). If the shortcut is taken, the app falls back to the default. If both are taken, only the menu item works.
+## Mic and push to talk
+
+⌘⇧⌥M (Ctrl+Shift+Alt+M) mutes and unmutes the call's mic from any app, as does Call > Mute or Unmute. Holding ⌃Space (Ctrl+Space) in any app unmutes a muted mic until you let go: push to talk. When the mic is already on, holding the key changes nothing. If you mute or unmute while holding it, letting go keeps your choice.
+
+Electron's global shortcuts report only key presses, never releases, so push to talk uses [uiohook-napi](https://github.com/SnosMe/uiohook-napi)'s system-wide key hook (`app/src/talk.ts`). It is a native module that ships prebuilt N-API binaries, so `npmRebuild` is off.
+- macOS: the hook needs Accessibility. Until you allow it, the Call menu shows Allow Push to Talk…. That item asks for Accessibility and starts push to talk once you allow it.
+- Linux: the hook sees X11 and XWayland keys only, and needs libXtst and libXt.
+- If the hook cannot load, the menu says Push to Talk Unavailable and shows why. The rest of the app keeps working.
+- macOS also uses ⌃Space to switch input sources when you have more than one. That still happens when you hold the key.
+
+## Shortcut settings
+
+All three shortcuts are set in `settings.json` in the app's user data folder (on macOS, `~/Library/Application Support/uRun Live/`):
+- `shortcuts.bar` and `shortcuts.mic` take [Electron accelerators](https://www.electronjs.org/docs/latest/api/accelerator). If a shortcut is taken, the app falls back to the default. If both are taken, only the menu item works.
+- `shortcuts.talk` takes modifiers plus Space, a letter, a digit or F1–F24, for example `"Alt+F5"`. `""` turns push to talk off.
 
 ## Build
 
