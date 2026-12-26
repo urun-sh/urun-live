@@ -503,14 +503,8 @@ export async function joinGoogleMeeting(
 
     await fillField(nameHandle!, nameFieldSelector, botName, "name");
 
-    // Mute mic and camera if available
-    try {
-      const micHandle = await page.waitForSelector(googleMicrophoneButtonSelectors[0], { timeout: 1000 });
-      if (micHandle) await clickHandle(micHandle, "microphone");
-    } catch (e) {
-      log("Microphone already muted or not found.");
-    }
-
+    // urun-live: the microphone is left as Meet offers it (Vexa's recorder muted it here): the bot speaks, and muting
+    // to unmute once admitted cost join time. The camera still goes off.
     try {
       const cameraHandle = await page.waitForSelector(googleCameraButtonSelectors[0], { timeout: 1000 });
       if (cameraHandle) await clickHandle(cameraHandle, "camera");
