@@ -54,7 +54,8 @@
 // with `timeline`, its whole workspace, again after every change. `create-play {id}` asks for a
 // clip's or export's mp4, which arrives as `clip-data` chunks on the socket; `create-edit {version,
 // op}` and `create-export {aspect}` change the workspace, and a stale or bad edit is answered with
-// `create-refused`.
+// `create-refused`. `create-seek {clip, clipTime, at}` (bot to page) moves the program's playhead to `at`, `clipTime`
+// into `clip`; the monitor opens there, or moves there if it is already open.
 //
 // Screen shape: `{type: "aspect", width, height}` is the caller's screen shape as a ratio (the call's stage, or
 // the shape picked in the aspect menu), sent at every `ready` and again at every change: the bot sizes its shared
@@ -178,6 +179,8 @@ export type CallNotice =
   | ({ type: "create-media" } & CreateMedia)
   /** The bot refused a Create edit or request (a stale version, a clip that is gone). */
   | { type: "create-refused"; reason: string }
+  /** The bot moves the program's playhead to `at` seconds: `clipTime` into `clip`. */
+  | { type: "create-seek"; clip: string; clipTime: number; at: number }
   /** ⚡ fast mode is on or off; a bot that never sends it has no fast mode. */
   | { type: "fast"; on: boolean }
   /** A mark on the shared screen, or the mark `id` cleared (`overlay` null; id "*" clears every mark). */
@@ -1021,6 +1024,12 @@ export function startCall(options: CallHostOptions): HostCall {
       case "clip-data": {
         const whole = media.push(frame);
         return whole ? onNotice({ type: "create-media", ...whole }) : undefined;
+      }
+      case "create-seek": {
+        const at = Number(frame.at);
+        const clipTime = Number(frame.clipTime);
+        if (typeof frame.clip !== "string" || !Number.isFinite(at) || !Number.isFinite(clipTime)) return;
+        return onNotice({ type: "create-seek", clip: frame.clip, clipTime, at });
       }
       case "create-refused":
         return onNotice({ type: "create-refused", reason: typeof frame.reason === "string" ? frame.reason : "" });
