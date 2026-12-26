@@ -227,3 +227,37 @@ export function useControlKeyboard(
     };
   }, [active, send, typing]);
 }
+
+/** Keys that never take the bot's screen: bare modifiers, and the page's own Escape (leaves full screen) and Tab (moves focus). */
+const PAGE_KEYS = new Set(["Escape", "Tab", "Shift", "Control", "Alt", "Meta", "CapsLock", "Fn", "Unidentified", "Process"]);
+
+/**
+ * While the bot's screen is shown and the bot drives it (`take`), a key the caller presses outside
+ * the page's own controls takes the screen with that key: `take` sends it, and the bot takes control
+ * before it lands. Browser shortcuts (Ctrl, Cmd, Alt) stay the page's. The key's release goes with
+ * `send` unless control arrived first, when useControlKeyboard sends it.
+ */
+export function useKeyTakesControl(take: ((input: HostInput) => void) | null, send: (input: HostInput) => void) {
+  useEffect(() => {
+    if (!take) return;
+    const taken = new Set<string>();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.repeat || event.ctrlKey || event.metaKey || event.altKey || PAGE_KEYS.has(event.key)) return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, button, a, [contenteditable], [role=button]")) return;
+      event.preventDefault();
+      taken.add(event.code);
+      take({ kind: "key", action: "down", key: event.key, code: event.code, mods: modifierBits(event) });
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (!taken.delete(event.code)) return;
+      event.preventDefault();
+      send({ kind: "key", action: "up", key: event.key, code: event.code, mods: modifierBits(event) });
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+    };
+  }, [take, send]);
+}

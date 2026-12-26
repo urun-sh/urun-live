@@ -24,8 +24,10 @@ const POLL_MS = 50;
 export async function findControl(tab: BrowserTab, role: string, name: string): Promise<number> {
 	const { root } = (await tab.send("DOM.getDocument", { depth: 0 })) as { root: { nodeId: number } };
 	const { nodes } = (await tab.send("Accessibility.queryAXTree", { nodeId: root.nodeId, role })) as { nodes: AXNode[] };
-	const want = name.toLowerCase();
-	const named = nodes.filter(node => !node.ignored && node.backendDOMNodeId !== undefined).map(node => ({ id: node.backendDOMNodeId as number, name: String(node.name?.value ?? "").toLowerCase() }));
+	// Names compare with their whitespace folded: pages put a no-break space in "98&nbsp;comments".
+	const fold = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+	const want = fold(name);
+	const named = nodes.filter(node => !node.ignored && node.backendDOMNodeId !== undefined).map(node => ({ id: node.backendDOMNodeId as number, name: fold(String(node.name?.value ?? "")) }));
 	const hit = named.find(node => node.name === want) ?? named.find(node => node.name.includes(want));
 	if (!hit) throw new Error(`no ${role} named "${name}" on the page`);
 	return hit.id;

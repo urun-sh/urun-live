@@ -38,7 +38,7 @@ export function createBar(submit: (text: string) => string | null): Bar {
 		webPreferences: { preload: path.join(__dirname, "bar-preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
 	});
 	win.setAlwaysOnTop(true, "floating");
-	win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+	win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 	win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 	win.webContents.on("will-navigate", event => event.preventDefault());
 	win.on("blur", () => win.hide());

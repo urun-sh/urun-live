@@ -2,7 +2,7 @@
  * ⚡ marks on this machine's own screen, while the computer share shows it (the omp this app starts
  * drives this screen: URUN_LIVE_OWN_SCREEN in omp.ts). A picture of the screen beside the screen
  * would point the marks at a copy, so they go on the screen itself: the page renders them
- * (page/src/screenOverlay.tsx) into a popup named OVERLAY_WINDOW while there are any, and this file
+ * (page/src/screenOverlayWindow.tsx) into a popup named OVERLAY_WINDOW while there are any, and this file
  * lets that one popup through as a transparent window over the whole captured screen at its true
  * coordinates, on top of every app and taking no input: the caller's clicks reach their apps.
  *
@@ -58,7 +58,7 @@ export function attachOverlay(overlay: BrowserWindow): void {
 	// On Linux X11 this needs Electron 44.5 or later (electron/electron#52456).
 	overlay.setIgnoreMouseEvents(true);
 	overlay.setAlwaysOnTop(true, "screen-saver");
-	overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+	overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 	overlay.setContentProtection(true);
 	// It only ever shows the page's own rendering: nothing in it opens or loads anything.
 	overlay.webContents.setWindowOpenHandler(() => ({ action: "deny" }));

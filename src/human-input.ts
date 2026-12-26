@@ -1,6 +1,7 @@
 /**
- * The caller's own input on the bot's shared screen, while the caller has control (a captcha, a
- * login). The call page sends `input` frames with points as fractions of the shared video frame
+ * The caller's own input on the bot's shared screen (a captcha, a login). A press (a pointer down,
+ * a key down, a paste) takes control from the agent at once (`takesControl`); a move, a release or
+ * a wheel lands only while the caller has control. The call page sends `input` frames with points as fractions of the shared video frame
  * (1920x1080, letterbox included); they land on the shown source at its real resolution: CDP Input
  * events on the browser's tab, or the desktop's own input (screen-input.ts) on the computer share.
  *   input {kind:"pointer", action:"down"|"up"|"move", x, y, button: 0 left | 1 middle | 2 right}
@@ -28,6 +29,11 @@ export type HumanInput =
 	| { kind: "wheel"; x: number; y: number; dx: number; dy: number }
 	| { kind: "key"; action: "down" | "up"; key: string; code: string; mods: number }
 	| { kind: "text"; text: string };
+
+/** Whether `input` takes the shared screen from the agent: a click, a key or a paste; never a move, a release or a wheel. */
+export function takesControl(input: HumanInput): boolean {
+	return input.kind === "text" || ((input.kind === "pointer" || input.kind === "key") && input.action === "down");
+}
 
 function fraction(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : undefined;

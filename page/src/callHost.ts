@@ -62,8 +62,13 @@
 //
 // ⚡ Fast mode: a bot that has it sends `{type: "fast", on}` after `ready` and after every change;
 // `{type: "fast", on}` from the page asks for it. While it is on, the voice session acts on the shared
-// screen itself, and `overlay {id, shape, x?, y?, w?, h?, text?, style?: {color?}}` draws on it: points
-// are pixels of the 1920x1080 screen frame, `shape: "clear"` removes `id`.
+// screen itself.
+//
+// Marks: `overlay {id, shape, x?, y?, w?, h?, points?, text?, style?: {color?, size?, width?}, duration?, by?}`
+// draws on the shared screen (browser or computer), from ⚡ or from the coding agent's `overlay` tool
+// (`by: "agent"`, kept when ⚡ goes off): points are pixels of the shared screen's frame, `duration`
+// seconds, `shape: "clear"` removes `id` (`"*"`: every mark). `trail {x, y}` (0-1 of the frame) is where
+// the agent is about to click: the page's cursor flies there with a trail.
 
 import { type AvatarRoom, browserReceivesH264, joinAvatarRoom, roomGrantOf, sameLeg } from "./avatarRoom";
 import { cameraStills } from "./cameraStills";
@@ -75,8 +80,16 @@ import {
   MediaAssembler,
   timelineOf,
 } from "./create/createTimeline";
+import { micFrames } from "./micFrames";
+import { MARK_SHAPES, MAX_POINTS, type MarkShape, type ScreenOverlay } from "./screenOverlay";
 import { joinSessionRoom, type SessionRoom } from "./sessionRoom";
 
+/** Why the microphone did not start, by the browser's error name. */
+const MIC_PROBLEMS: Record<string, string> = {
+  NotAllowedError: "Your microphone is turned off for uRun Live. Turn it on in your computer's privacy settings, then call again.",
+  NotFoundError: "No microphone was found. Connect one, then call again.",
+  NotReadableError: "Your microphone could not be opened. Close other apps that use it, then call again.",
+};
 const UNREACHABLE = "Could not reach the call host.";
 /** The bot looks at one camera still every 3 s, so a small, slow stream is plenty. */
 const CAMERA_W = 640;
@@ -123,23 +136,12 @@ export type BrowserTab = { id: string; title: string; url: string };
 
 export type AgentState = "idle" | "working" | "paused";
 
-/** A mark fast mode draws on the shared screen; points are pixels of its 1920x1080 frame. */
-export type ScreenOverlay = {
-  id: string;
-  shape: "circle" | "arrow" | "box" | "text";
-  x: number;
-  y: number;
-  w?: number;
-  h?: number;
-  text?: string;
-  color?: string;
-  /** Text size in px of the 1920x1080 frame (the bot's `style.size`). */
-  size?: number;
-};
+export type { ScreenOverlay } from "./screenOverlay";
 
 export type CallNotice =
   | { type: "ready"; sessionId?: string }
-  | { type: "status"; text: string }
+  /** `say`: worth saying aloud too, while no voice is on the call yet. */
+  | { type: "status"; text: string; say?: boolean }
   | { type: "transcript"; who: "you" | "bot"; text: string }
   /** The bot's avatar as a WebRTC track while it flows; null when it stops. */
   | { type: "video-stream"; stream: MediaStream | null }
@@ -158,6 +160,8 @@ export type CallNotice =
   | { type: "state"; state: CallState }
   | { type: "voices"; voices: CallVoice[]; voice: string }
   | { type: "speaking"; speaking: boolean }
+  /** The caller's mic: lost (false) when the device ended it, until the device's next mic is up. */
+  | { type: "mic"; live: boolean }
   /** The bot's coding agent: working, paused from the call, or idle. */
   | { type: "agent"; state: AgentState }
   /** A line for the action log: a step the agent narrated, or its input on the shared browser. */
@@ -178,11 +182,14 @@ export type CallNotice =
   | { type: "create-refused"; reason: string }
   /** ⚡ fast mode is on or off; a bot that never sends it has no fast mode. */
   | { type: "fast"; on: boolean }
-  /** Fast mode draws `overlay` on the shared screen, or clears the mark `id` (`overlay` null). */
+  /** A mark on the shared screen, or the mark `id` cleared (`overlay` null; id "*" clears every mark). */
   | { type: "overlay"; id: string; overlay: ScreenOverlay | null }
+  /** The agent is about to click at (x, y), 0-1 of the shared screen's frame. */
+  | { type: "trail"; x: number; y: number }
   /** The browser holds audio until a tap: call resumeAudio() from a click handler. */
   | { type: "audio-blocked" }
-  | { type: "ended"; reason: string };
+  /** `hungUp`: the caller ended it from this page. */
+  | { type: "ended"; reason: string; hungUp?: boolean };
 
 /** The caller's input on the bot's shared screen; `x`, `y` are 0..1 across the shared video frame. */
 export type HostInput =
@@ -222,6 +229,8 @@ export type HostCall = {
   controlAgent(action: "pause" | "resume" | "stop"): void;
   /** Put tab `id` of the shared browser on the stage. */
   showTab(id: string): void;
+  /** Close tab `id` of the shared browser; the browser keeps a page open. */
+  closeTab(id: string): void;
   /** The caller finished the step the agent handed them. */
   handoffDone(): void;
   /** The caller's screen shape (a ratio): the bot sizes its shared browser and its avatar to it. */
@@ -230,6 +239,8 @@ export type HostCall = {
   setCreate(on: boolean): void;
   /** Turn ⚡ fast mode on or off; the bot answers with `fast`. */
   setFast(on: boolean): void;
+  /** Move the bot into the meeting at `url` (a Google Meet link); this call ends when it goes. */
+  joinCall(url: string): void;
   /** Ask for a ready clip's or export's mp4; it comes as `create-media`. */
   fetchCreateMedia(id: string): void;
   /** One edit of the workspace at `version`, the one the page shows. */
@@ -278,10 +289,13 @@ export function startCall(options: CallHostOptions): HostCall {
   let ended = false;
   let opened = false;
   let stream: MediaStream | null = null;
-  /** The mic's copy for the session room: silent while ⚡ fast mode is on (the bot's Sense front door
-   *  hears the mic over the peer then, and the planner only what Sense routes to it) or the mic is muted. */
+  /** The mic's copy for the session room: out of the room while ⚡ fast mode is on (the bot's Sense
+   *  front door hears the mic over the peer then, and the hub takes the bot's audio only while no
+   *  browser publishes), silent while the mic is muted. */
   let roomMic: MediaStreamTrack | null = null;
   let micMuted = false;
+  /** ⚡ on a host with no peer: the mic's audio goes to the bot as binary frames on the socket. */
+  let socketMic: { track: MediaStreamTrack; stop(): void } | null = null;
   /** ⚡ fast mode is on (the bot's `fast` frames). */
   let fastOn = false;
   let speaking = false;
@@ -470,13 +484,13 @@ export function startCall(options: CallHostOptions): HostCall {
       onAudioBlocked: () => onNotice({ type: "audio-blocked" }),
     });
     sessionRoom = room;
-    room.setMic(roomMicTrack());
+    syncRoomMic();
     awaitDirect("voice", DIRECT_JOIN_MS);
     if (screenOn && !screenDirect) awaitDirect("screen", DIRECT_JOIN_MS);
     watchLevels();
   }
 
-  function end(reason: string) {
+  function end(reason: string, hungUp = false) {
     if (ended) return;
     ended = true;
     const pc = peer;
@@ -488,6 +502,7 @@ export function startCall(options: CallHostOptions): HostCall {
     directWaits.forEach((timer) => clearTimeout(timer));
     directWaits.clear();
     stream?.getTracks().forEach((track) => track.stop());
+    socketMic?.stop();
     roomMic?.stop();
     stopCamera();
     peer = null;
@@ -497,7 +512,7 @@ export function startCall(options: CallHostOptions): HostCall {
     clearInterval(levelTimer);
     if (remoteAudio) remoteAudio.srcObject = null;
     remoteAudio = null;
-    onNotice({ type: "ended", reason });
+    onNotice({ type: "ended", reason, ...(hungUp ? { hungUp } : {}) });
   }
 
   /** Tells the host why the page ends the call, what its media looked like and why it answered the
@@ -573,18 +588,43 @@ export function startCall(options: CallHostOptions): HostCall {
   }
 
   /** The mic goes on the peer's audio sender, whichever of the two is ready second, unless it runs
-   *  through the session room (with ⚡ on it never does). */
+   *  through the session room (with ⚡ on it never does: ⚡ answers the peer for it). */
   function attachMic() {
     const track = voiceDirect && !fastOn ? null : stream?.getAudioTracks()[0];
     const audio = peer?.getTransceivers().find((t) => t.receiver.track.kind === "audio");
     if (track !== undefined && audio) void audio.sender.replaceTrack(track).catch(() => undefined);
   }
 
-  /** The room's copy of the mic, made once the mic is up, and on only while ⚡ is off and the mic is not muted. */
-  function roomMicTrack(): MediaStreamTrack | null {
-    roomMic ??= stream?.getAudioTracks()[0]?.clone() ?? null;
-    if (roomMic) roomMic.enabled = !fastOn && !micMuted;
-    return roomMic;
+  /** ⚡ hears the mic itself, over the peer or, with none, over the socket. */
+  function syncSocketMic() {
+    const track = fastOn && !offered && !ended ? (stream?.getAudioTracks()[0] ?? null) : null;
+    if (track === (socketMic?.track ?? null)) return;
+    socketMic?.stop();
+    const stop = track && micFrames(track, (pcm) => socket.readyState === WebSocket.OPEN && socket.send(pcm));
+    socketMic = track && stop && { track, stop };
+  }
+
+  /** The room carries a copy of the mic, made once the mic is up and on unless the mic is muted, but
+   *  for ⚡ with a peer: the mic rides the peer then, and the copy leaves the room, since the hub hears
+   *  nothing the bot sends while a browser publishes audio (a host that offers no peer keeps it in
+   *  the room, the session's only way to hear it). */
+  function syncRoomMic() {
+    syncSocketMic();
+    if (fastOn && offered) {
+      sessionRoom?.setMic(null);
+      roomMic?.stop();
+      roomMic = null;
+      return;
+    }
+    // The room's copy of a mic the device ended is dead: the room takes a copy of the next mic.
+    if (roomMic?.readyState === "ended") {
+      roomMic = null;
+      sessionRoom?.setMic(null);
+    }
+    const mic = stream?.getAudioTracks()[0];
+    roomMic ??= mic && mic.readyState !== "ended" ? mic.clone() : null;
+    if (roomMic) roomMic.enabled = !micMuted;
+    sessionRoom?.setMic(roomMic);
   }
 
   /** The camera (or nothing, when it is off) goes on the peer's camera sender once it is negotiated. */
@@ -714,13 +754,49 @@ export function startCall(options: CallHostOptions): HostCall {
     if (pc === peer && pc.localDescription) send({ type: "rtc.answer", sdp: pc.localDescription.sdp });
   }
 
+  /** The caller's mic from the device. Its track's end starts renewMic: the device took it back. */
+  function watchMic(media: MediaStream) {
+    media.getAudioTracks().forEach((track) => track.addEventListener("ended", () => void renewMic()));
+  }
+
   async function startMic() {
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
+    watchMic(stream);
     if (ended) return end("Call ended.");
     attachMic();
-    sessionRoom?.setMic(roomMicTrack());
+    syncRoomMic();
+  }
+
+  /** The device ended the mic (unplugged, or taken while the caller was muted): the device's next mic
+   *  replaces it, and the room and the peer take the new track. The caller's mic shows as lost until
+   *  then; a mic the device refuses stays lost until the next unmute asks again. */
+  let micRenewing = false;
+  async function renewMic() {
+    if (micRenewing || ended) return;
+    micRenewing = true;
+    onNotice({ type: "mic", live: false });
+    try {
+      const next = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
+      watchMic(next);
+      if (ended) {
+        next.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      stream?.getTracks().forEach((track) => track.stop());
+      stream = next;
+      next.getAudioTracks().forEach((track) => (track.enabled = !micMuted));
+      attachMic();
+      syncRoomMic();
+      onNotice({ type: "mic", live: true });
+    } catch {
+      // The device refused the mic: it stays lost, and the next unmute asks again.
+    } finally {
+      micRenewing = false;
+    }
   }
 
   async function startCamera(): Promise<MediaStream> {
@@ -748,7 +824,7 @@ export function startCall(options: CallHostOptions): HostCall {
     // `rtc` opens the leg on a host from before every call was WebRTC.
     send({ type: "start", grant, botId, ...(warmId ? { warmId } : {}), rtc: true, screen: true });
     startMic().catch((error: unknown) =>
-      end(`Could not start the microphone: ${error instanceof Error ? error.message : String(error)}`),
+      end(MIC_PROBLEMS[(error as DOMException).name] ?? `Could not start the microphone: ${error instanceof Error ? error.message : String(error)}`),
     );
   };
   socket.onmessage = (event: MessageEvent<unknown>) => {
@@ -759,17 +835,37 @@ export function startCall(options: CallHostOptions): HostCall {
     const { id, shape } = frame;
     if (typeof id !== "string" || !id) return;
     if (shape === "clear") return onNotice({ type: "overlay", id, overlay: null });
-    if (shape !== "circle" && shape !== "arrow" && shape !== "box" && shape !== "text") return;
-    const x = Number(frame.x);
-    const y = Number(frame.y);
+    if (typeof shape !== "string" || !MARK_SHAPES.includes(shape as MarkShape)) return;
+    const points: [number, number][] = [];
+    if (Array.isArray(frame.points)) {
+      for (const point of (frame.points as unknown[]).slice(0, MAX_POINTS)) {
+        if (!Array.isArray(point)) continue;
+        const [px, py] = point.map(Number);
+        if (Number.isFinite(px) && Number.isFinite(py)) points.push([px, py]);
+      }
+    }
+    const x = Number(frame.x ?? points[0]?.[0]);
+    const y = Number(frame.y ?? points[0]?.[1]);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    const overlay: ScreenOverlay = { id, shape, x, y };
+    if (shape === "freehand" && points.length < 2) return;
+    const overlay: ScreenOverlay = { id, shape: shape as MarkShape, x, y };
+    if (shape === "freehand") overlay.points = points;
     if (Number.isFinite(frame.w)) overlay.w = frame.w as number;
     if (Number.isFinite(frame.h)) overlay.h = frame.h as number;
     if (typeof frame.text === "string" && frame.text) overlay.text = frame.text;
+    if (shape === "checklist") {
+      // ⚡'s `mark list`: its lines are drawn from `items` and `done`, ☐/☑ each; `text` already holds them otherwise.
+      const items = Array.isArray(frame.items) ? frame.items.filter((item): item is string => typeof item === "string") : [];
+      const done = Array.isArray(frame.done) ? frame.done : [];
+      if (items.length > 0) overlay.text = items.map((item, at) => `${done[at] === true ? "☑" : "☐"} ${item}`).join("\n");
+    }
+    if ((shape === "text" || shape === "checklist") && !overlay.text) return;
     const style = frame.style as Record<string, unknown> | undefined;
     if (typeof style?.color === "string" && style.color) overlay.color = style.color;
     if (typeof style?.size === "number" && style.size > 0) overlay.size = style.size;
+    if (typeof style?.width === "number" && style.width > 0) overlay.width = style.width;
+    if (typeof frame.duration === "number" && frame.duration > 0) overlay.duration = frame.duration;
+    if (frame.by === "agent") overlay.by = "agent";
     return onNotice({ type: "overlay", id, overlay });
   }
 
@@ -793,6 +889,7 @@ export function startCall(options: CallHostOptions): HostCall {
         // Held for the fallback; answered at once when the page already needs it.
         offered = true;
         heldOffer = { sdp: frame.sdp, iceServers: iceServersOf(frame.iceServers) };
+        syncRoomMic();
         return answerHeldOffer();
       case "rtc.candidate":
         if (peer && frame.candidate && typeof frame.candidate === "object") {
@@ -810,7 +907,7 @@ export function startCall(options: CallHostOptions): HostCall {
         if (aspect) send({ type: "aspect", ...aspect });
         return onNotice({ type: "ready", sessionId: frame.sessionId as string | undefined });
       case "status":
-        return onNotice({ type: "status", text: String(frame.text ?? "") });
+        return onNotice({ type: "status", text: String(frame.text ?? ""), ...(frame.say === true ? { say: true } : {}) });
       case "transcript":
         if (frame.who !== "you" && frame.who !== "bot") return;
         return onNotice({ type: "transcript", who: frame.who, text: String(frame.text ?? "") });
@@ -937,11 +1034,20 @@ export function startCall(options: CallHostOptions): HostCall {
       case "fast":
         if (typeof frame.on !== "boolean") return;
         fastOn = frame.on;
+        // Rooms first never answers the peer on its own: with ⚡ on the mic rides it to the bot (for
+        // the session and Sense's front door), so answer it now or the mic reaches no one.
+        if (fastOn) usePeer("fast");
         attachMic();
-        roomMicTrack();
+        syncRoomMic();
         return onNotice({ type: "fast", on: frame.on });
       case "overlay":
         return onOverlay(frame);
+      case "trail": {
+        const x = Number(frame.x);
+        const y = Number(frame.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        return onNotice({ type: "trail", x, y });
+      }
       default:
         return; // Unknown types are ignored (schema v2).
     }
@@ -956,7 +1062,9 @@ export function startCall(options: CallHostOptions): HostCall {
       // A disabled track sends silence.
       stream?.getAudioTracks().forEach((track) => (track.enabled = !next));
       micMuted = next;
-      roomMicTrack();
+      // A mic the device ended while muted is renewed at the unmute, so the caller is heard at once.
+      if (!next && stream?.getAudioTracks().some((track) => track.readyState === "ended")) void renewMic();
+      syncRoomMic();
       send({ type: "mute", muted: next });
     },
     async setCamera(on: boolean) {
@@ -995,6 +1103,9 @@ export function startCall(options: CallHostOptions): HostCall {
     showTab(id: string) {
       send({ type: "tab", id });
     },
+    closeTab(id: string) {
+      send({ type: "tab-close", id });
+    },
     handoffDone() {
       send({ type: "handoff-done" });
     },
@@ -1009,6 +1120,9 @@ export function startCall(options: CallHostOptions): HostCall {
     },
     setFast(on: boolean) {
       send({ type: "fast", on });
+    },
+    joinCall(url: string) {
+      send({ type: "join", url });
     },
     fetchCreateMedia(id: string) {
       send({ type: "create-play", id });
@@ -1033,7 +1147,7 @@ export function startCall(options: CallHostOptions): HostCall {
     },
     hangUp() {
       send({ type: "stop" });
-      end("You hung up.");
+      end("You hung up.", true);
     },
   };
 }

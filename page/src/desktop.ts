@@ -3,7 +3,7 @@
  * `window.urunDesktop`, and the standalone page hands it to CallRoom. Commands come from the app's
  * global shortcuts and its own windows, such as the "control computer" bar. With a bridge, the page
  * also opens popups the app lets through by their names: the shared screen's mirror
- * (screenMirror.tsx), or the marks' overlay on the caller's own screen (screenOverlay.tsx).
+ * (screenMirror.tsx), or the marks' overlay on the caller's own screen (screenOverlayWindow.tsx).
  */
 
 /** The mirror popup's window name. */

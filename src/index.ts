@@ -7,8 +7,10 @@
  * Derived from the built-in `/live` module of oh-my-pi (MIT); it registers its own command and
  * shortcut and never touches the built-in `/live` or ctrl+l.
  */
+import { appendFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import {
+	agentDir as resolveAgentDir,
 	clearKeyFile,
 	clearPageLink,
 	DEFAULT_BASE_URL,
@@ -27,24 +29,30 @@ import { LiveController, lastAssistantText, messageText } from "./controller";
 import { parseEditOp } from "./create/workspace";
 import { composeLtxPrompt } from "./ltxDirector";
 import { wireHome } from "./home/index";
+import { driverFor, parseJoinArgs } from "./join/driver";
+import { JoinRoom } from "./join/room";
+import { bakeInBackground } from "./join/room-browser";
+import { maskedInput } from "./masked-input";
 import { type PageHost, servePage } from "./page-host";
 
 const COMMAND = "urun-live";
 const SHORTCUT = "ctrl+alt+u";
-const SUBCOMMANDS = ["start", "stop", "key", "status", "say", "play", "mute", "unmute", "headphones", "endpoint", "text", "bridge", "page", "video", "avatar", "fast", "home"];
+const SUBCOMMANDS = ["start", "stop", "key", "status", "say", "play", "mute", "unmute", "headphones", "endpoint", "text", "bridge", "page", "join", "leave", "video", "avatar", "fast", "home"];
 
-const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|mute|unmute|headphones [on|off]|endpoint [url|reset]|text|page|video [on|off|clip 65|121]|avatar [prompt|reset]|fast [on|off]|home [new|forget <fact>|remember <fact>]>
+const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|mute|unmute|headphones [on|off]|endpoint [url|reset]|text|page|join <link>|leave|video [on|off|clip 65|121]|avatar [prompt|reset]|fast [on|off]|home [new|forget <fact>|remember <fact>]>
   key              paste your uRun API key (masked prompt; also: URUN_API_KEY env var)
   start            start a voice session with microphone and speaker
   text             start a session without audio devices (drive with say/play)
   bridge <ws-url> [by]  voice call whose audio comes from and goes to that socket (a call host's loopback bridge)
   page             open the call page in your browser (served from this machine): voice, avatar, camera, screen and chat
+  join <link> [--name <name>]  join a meeting as a guest from a browser in a uRun sandbox and talk in it (Google Meet)
+  leave            leave the meeting /${COMMAND} join is in
   say <text>       type what you would say
   play <file>      stream an audio file as if spoken (needs ffmpeg)
   video on|off     the bot's LTX avatar video beside the voice call (same voice session); down the bridge, speaking in its own voice
   video clip 65|121  frames per avatar clip: 65 (default) starts speaking sooner, 121 runs longer shots
   avatar [prompt|reset]  show or set the avatar's look and scene (kept in the key file)
-  fast [on|off]    ⚡ fast mode: the voice session sees the shared screen and clicks, types and points on it itself
+  fast [on|off]    ⚡ fast mode: Sense arms modules on the caller's words and their programs act on the shared screen; with no module that fits, a planner session takes the request
   home [new|forget <fact>|remember <fact>]  the agent's home (SOUL.md, MEMORY.md, skills): show it, start a fresh Home Chat, or forget or add a fact`;
 
 /** Best effort: the link is in the notice too, for a machine with no browser opener. */
@@ -82,7 +90,58 @@ export default function urunLive(pi: ExtensionAPI): void {
 	function credentials(ctx: ExtensionContext): UrunCredentials | undefined {
 		const found = resolveCredentials(agentDir);
 		if (!found) ctx.ui.notify(`No uRun API key. Run /${COMMAND} key (or set URUN_API_KEY).`, "warning");
+		// The meeting browser's snapshot takes minutes to bake: the first call bakes it, so a first join need not wait.
+		else bakeInBackground(found.apiKey, resolveAgentDir(agentDir), message => ctx.ui.notify(message, "warning"));
 		return found;
+	}
+
+	let room: JoinRoom | undefined;
+
+	/** `/urun-live join <link>`: a browser in a uRun sandbox joins the meeting, then the call runs there. */
+	async function join(ctx: ExtensionContext, text: string): Promise<void> {
+		const args = parseJoinArgs(text);
+		if (!args) {
+			ctx.ui.notify(`Usage: /${COMMAND} join <meeting link> [--name <name>] [--relay <ws-url>]`, "info");
+			return;
+		}
+		const target = driverFor(args.link);
+		if ("refused" in target) {
+			ctx.ui.notify(target.refused, "warning");
+			return;
+		}
+		if (room) {
+			ctx.ui.notify(`Already in ${room.label} (${room.state}); /${COMMAND} leave first.`, "warning");
+			return;
+		}
+		const creds = credentials(ctx);
+		if (!creds) return;
+		if (controller.active) await controller.stop();
+		const shots = process.env.URUN_LIVE_JOIN_SHOTS;
+		const joining = new JoinRoom({
+			driver: target.driver,
+			url: target.url,
+			name: args.name ?? "uRun Live",
+			apiKey: creds.apiKey,
+			agentDir: resolveAgentDir(agentDir),
+			relay: args.relay,
+			// URUN_LIVE_JOIN_SHOTS=<dir>: the join layer's checkpoint screenshots and trace, for a join that goes wrong.
+			onCheckpoint: shots ? (name, png) => void Bun.write(`${shots}/${Date.now()}-${name}.png`, png).catch(() => {}) : undefined,
+			trace: shots ? line => appendFileSync(`${shots}/join.log`, `${line}\n`) : undefined,
+			startCall: (url, by) => controller.start(ctx, creds, { audio: false, bridge: { url, by } }),
+			log: line => ctx.ui.notify(line, "info"),
+			onEnd: ended => {
+				if (room === ended) room = undefined;
+			},
+		});
+		room = joining;
+		void joining.run();
+	}
+
+	async function leave(reason: string): Promise<string> {
+		if (!room) return "Not in a meeting.";
+		const leaving = room;
+		await leaving.leave(reason);
+		return `Left ${leaving.label}.`;
 	}
 
 	async function start(ctx: ExtensionContext, audio: boolean): Promise<void> {
@@ -148,7 +207,9 @@ export default function urunLive(pi: ExtensionAPI): void {
 			ctx.ui.notify(clearKeyFile(file) ? "uRun API key removed." : "No stored uRun API key.", "info");
 			return;
 		}
-		const typed = args || (await ctx.ui.input("uRun API key", "urun_sk_…", { secret: true }));
+		const typed =
+			args ||
+			("pi" in pi ? await ctx.ui.input("uRun API key", "urun_sk_…", { secret: true }) : await maskedInput(ctx, "uRun API key"));
 		const key = typed?.trim();
 		if (!key) {
 			ctx.ui.notify("No key entered; nothing saved.", "info");
@@ -255,13 +316,15 @@ export default function urunLive(pi: ExtensionAPI): void {
 	}
 
 	pi.registerCommand(COMMAND, {
-		description: "uRun voice: start|stop|key|status|say|play|mute|headphones|endpoint|video|avatar",
+		description: "uRun voice: start|stop|key|status|say|play|mute|headphones|endpoint|join|leave|video|avatar",
 		getArgumentCompletions: prefix =>
 			SUBCOMMANDS.filter(name => name.startsWith(prefix.trim())).map(name => ({ value: name, label: name })),
 		handler: async (rawArgs: string, ctx: ExtensionCommandContext) => {
 			const [sub = "", ...restParts] = rawArgs.trim().split(/\s+/);
 			const rest = rawArgs.trim().slice(sub.length).trim();
 			controller.bind(ctx);
+			// The call page's "Join a call" moves the call into that meeting.
+			controller.onJoinRequest = link => void join(ctx, link);
 			try {
 				switch (sub) {
 					case "":
@@ -279,6 +342,12 @@ export default function urunLive(pi: ExtensionAPI): void {
 						return;
 					case "page":
 						await page(ctx);
+						return;
+					case "join":
+						await join(ctx, rest);
+						return;
+					case "leave":
+						ctx.ui.notify(await leave("asked to leave"), "info");
 						return;
 					case "home":
 						await home.command(rest, ctx);
@@ -345,14 +414,18 @@ export default function urunLive(pi: ExtensionAPI): void {
 
 	pi.on("session_start", (_event, ctx) => {
 		controller.bind(ctx);
-		const holder = pi.getShortcutConflict(SHORTCUT);
+		const holder = pi.getShortcutConflict?.(SHORTCUT); // omp's; Pi has none, and the call threw on every start.
 		if (holder) ctx.ui.notify(`${SHORTCUT} is already used (${holder.kind}); use /${COMMAND} instead.`, "warning");
 	});
-	pi.on("session_shutdown", () => {
-		controller.stop();
+	// The process is ending: omp waits (2 s) for the call's Dexter session to be terminated.
+	pi.on("session_shutdown", async () => {
+		const released = controller.stop();
+		// A meeting's sandbox is killed here; one left behind dies when its keepalive stops.
+		const left = room?.leave("omp is shutting down");
 		pageHost?.stop();
 		if (pageHost) clearPageLink(pageLinkFile(agentDir));
 		pageHost = undefined;
+		await Promise.all([released, left]);
 	});
 	// Progress text (assistant turns that end in tool calls) is quiet context for the voice model.
 	pi.on("message_end", (event, ctx) => {
@@ -388,6 +461,38 @@ export default function urunLive(pi: ExtensionAPI): void {
 					return text(`${browser}; computer ${now.computer ? "on: the computer helpers in eval drive the shared desktop; computer.apps.list() lists its apps and computer.apps.open(name) starts one (the helpers load a moment after this call; if `computer` is not defined yet, wait a second and retry)" : "off"}.`);
 				} catch (error) {
 					return text(`Screen share unavailable: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			},
+		});
+		// Someone in the meeting says "leave": the agent hangs up the meeting it joined.
+		pi.registerTool({
+			name: "leave_call",
+			label: "Leave meeting",
+			description:
+				"Leave the meeting this agent joined with /urun-live join (Google Meet): the bot hangs up as a guest, the voice call ends and its browser sandbox is closed. Use it when someone in the meeting asks you to leave.",
+			parameters: Type.Object({}),
+			loadMode: "essential",
+			approval: "read",
+			async execute() {
+				return { content: [{ type: "text" as const, text: await leave("asked to leave in the meeting") }], details: undefined };
+			},
+		});
+		// A meeting the call joined (`/urun-live join`): the agent posts in the meeting's own chat.
+		pi.registerTool({
+			name: "meeting_chat",
+			label: "Meeting chat",
+			description:
+				"On a uRun Live call that joined a meeting (Google Meet), post `text` in the meeting's own chat, which everyone in the meeting sees. Use it for links, code, exact strings and anything that reads badly aloud, and to answer a request that came from the meeting chat or asks for the answer in chat; then say only that it is in the chat.",
+			parameters: Type.Object({ text: Type.String({ description: "The message, exactly as the meeting should read it." }) }),
+			loadMode: "essential",
+			approval: "read",
+			async execute(_id, params) {
+				const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
+				try {
+					await controller.postMeetingChat(params.text);
+					return text("Posted in the meeting chat.");
+				} catch (error) {
+					return text(`Not posted: ${error instanceof Error ? error.message : String(error)}`);
 				}
 			},
 		});

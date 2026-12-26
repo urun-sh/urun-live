@@ -194,13 +194,24 @@ describe("CallRoom in the desktop app", () => {
     );
     expect(popups).toEqual([]);
 
-    // A 1280x1024 screen sits 1350x1080 in the middle of the 1920x1080 frame the marks are in.
+    // A 1280x1024 screen sits 1350x1080 in the middle of the 1920x1080 frame the marks are in, so the frame is laid
+    // over the window with that box covering it and the bars outside.
     await notice({ type: "screen", on: true, source: "desktop", own: { width: 1280, height: 1024, overlay: true } });
+    await notice(
+      { type: "overlay", id: "o1", overlay: { id: "o1", shape: "circle", x: 960, y: 540 } },
+      { type: "overlay", id: "o2", overlay: { id: "o2", shape: "text", x: 960, y: 200, text: "here" } },
+    );
     expect(popups.map((popup) => popup.name)).toEqual([OVERLAY_WINDOW]);
     const overlay = popups[0].document.body;
     expect(overlay.className).toBe("oc-room oc-overlay");
-    expect(overlay.querySelector(".oc-overlays")?.getAttribute("viewBox")).toBe("285 0 1350 1080");
+    const frame = overlay.querySelector<HTMLElement>(".oc-ownframe")?.style;
+    expect(parseFloat(frame?.left ?? "")).toBeCloseTo((-285 / 1350) * 100);
+    expect(parseFloat(frame?.width ?? "")).toBeCloseTo((1920 / 1350) * 100);
+    expect(parseFloat(frame?.top ?? "")).toBe(0);
+    expect(parseFloat(frame?.height ?? "")).toBe(100);
+    expect(overlay.querySelector(".oc-overlays")?.getAttribute("viewBox")).toBe("0 0 1920 1080");
     expect(overlay.querySelectorAll(".oc-overlays circle")).toHaveLength(1);
+    expect(overlay.querySelector(".oc-pill")?.textContent).toBe("here");
     expect(overlay.querySelector("video")).toBeNull();
 
     // Fast mode off takes the marks away, and the window with them.

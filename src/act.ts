@@ -1,15 +1,14 @@
 /**
- * ⚡ fast mode's `act`: one mouse, keyboard or navigation action the session asks for, run on the
- * call's shown screen. On the shared browser it runs over CDP on the tab the call shows (the
- * Chromium omp's browser helper drives): `target.css` (or `target.ax_ref`, a CDP backend node id)
- * first, and the element's centre is the point; without a target, or when it no longer resolves,
- * the point is `x`, `y`. On the computer share's desktop it runs through that desktop's input
- * (XTest on an X display, the path omp's computer helpers use); a desktop act needs `x`, `y`.
- * Points are pixels of the published screen frame (SCREEN_WIDTH x SCREEN_HEIGHT), the frame the
- * session sees.
+ * ⚡ fast mode's `act`: one mouse, keyboard or navigation action a module's program runs (its keys,
+ * pointer and browser.go actions), on the call's shown screen. On the shared browser it runs over CDP
+ * on the tab the call shows (the Chromium omp's browser helper drives): `target.css` (or
+ * `target.ax_ref`, a CDP backend node id) first, and the element's centre is the point; without a
+ * target, or when it no longer resolves, the point is `x`, `y`. On the computer share's desktop it
+ * runs through that desktop's input (XTest on an X display, the path omp's computer helpers use); a
+ * desktop act needs `x`, `y`. Points are pixels of the screen frame (SCREEN_WIDTH x SCREEN_HEIGHT).
  *
- *   act({kind: click|double_click|right_click|drag|scroll|move|type|key|navigate, x?, y?, path?,
- *        dx?, dy?, text?, keys?, url?, target?: {css?, ax_ref?}}) -> {ok, error?, ms}
+ *   {kind: click|double_click|right_click|drag|scroll|move|type|key|navigate, x?, y?, path?,
+ *    dx?, dy?, text?, keys?, url?, target?: {css?, ax_ref?}}
  *
  * `path` is [[x, y], ...]: a drag presses at its first point and releases at its last, a move
  * passes through every point. Without a path a drag goes from (x, y) by (dx, dy). `scroll` wheels
@@ -52,6 +51,8 @@ export interface ActResult {
 
 /** The longest text one act types. */
 export const MAX_ACT_TEXT = 2000;
+/** A navigate waits at most this long for the new page to load; a slow page then goes on loading as the next step starts. */
+const NAVIGATE_LOAD_MS = 10_000;
 /** A drag or move steps at most this far between pointer events, so drag handlers see it move. */
 const STEP_PX = 40;
 const MAX_STEPS = 25;
@@ -282,8 +283,19 @@ export async function runBrowserAct(tab: BrowserTab, act: Act, signal: AbortSign
 	let commands: CdpCommand[];
 	if (act.kind === "navigate") {
 		aborted(signal);
+		// The old page is marked, so the load wait below ends only on the new one.
+		await tab.send("Runtime.evaluate", { expression: "window.__urunLiveLeft = true" }).catch(() => undefined);
 		const { errorText } = (await tab.send("Page.navigate", { url: act.url })) as { errorText?: string };
 		if (errorText) throw new Error(`navigate to ${act.url} failed: ${errorText}`);
+		// The next step acts on the new page: wait for it to load. While another site's renderer takes over,
+		// the tab answers nothing ("Not attached to an active page").
+		const deadline = Date.now() + NAVIGATE_LOAD_MS;
+		while (Date.now() < deadline) {
+			aborted(signal);
+			const state = await tab.send("Runtime.evaluate", { expression: "!window.__urunLiveLeft && document.readyState", returnByValue: true }).catch(() => undefined);
+			if ((state as { result?: { value?: unknown } } | undefined)?.result?.value === "complete") return;
+			await Bun.sleep(100);
+		}
 		return;
 	}
 	if (act.kind === "type") {

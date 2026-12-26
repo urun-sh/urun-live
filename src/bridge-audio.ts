@@ -12,7 +12,8 @@
  *        media-tags | share {target:"browser"|"computer", on} | control {human} |
  *        input {kind, ...} (human-input.ts) | avatar-direct {room, on} | stop |
  *        create {on} | create-play {id} | create-edit {version, op} | create-export {aspect} |
- *        fast {on}
+ *        fast {on} | join {url} | meeting {url} | meeting-chat {from, text, at} |
+ *        meeting-chat-sent {id, ok, detail?}
  *   out: status | ready {sessionId} | transcript {who, text} |
  *        state {mic, camera, botVideo} | voices {voices: [{id, label, hint?}], voice} |
  *        share {browser, computer} | screen {on, title, source, own?} | control {human, source?} |
@@ -21,11 +22,13 @@
  *        timeline {on, version, title, clips, program, overlays, exports, seconds} |
  *        clip-data {id, kind:"clip"|"export", seq, last, b64} | create-refused {version, reason} |
  *        fast {on} | overlay {id, shape, x?, y?, w?, h?, text?, style?} | pointer {x, y, click} |
- *        activity {kind:"action", text} | tabs {tabs: [{id, title, url}], shown?}
+ *        activity {kind:"action", text} | tabs {tabs: [{id, title, url}], shown?} |
+ *        meeting-chat-send {id, text}
  * `voices` follows `ready` and answers every `voice` pick with the voice now speaking. `control`
  * {human:true} is the caller taking the shared screen (the agent's browser and computer pause), and
- * {human:false} giving it back; the bot answers each, and sends {human:false} after `ready`, so the
- * page shows who drives. Input counts only while the caller has control.
+ * {human:false} giving it back; the bot answers each, and sends {human:false} after `ready` and
+ * whenever it takes the screen back itself, so the page shows who drives. A press in `input` (a
+ * click, a key) takes control first; other input counts only while the caller has control.
  * Avatar direct: with participant tokens, `avatar` hands the page a play-only token
  * for the avatar's SFU room (after `ready`, and again at each token refresh or new room). A page that
  * plays the room itself answers `avatar-direct {room, on:true}`; from then the avatar's video and
@@ -42,14 +45,17 @@
  * with `create-refused`, then a fresh `timeline`.
  * `create-export {aspect:"16:9"|"1:1"|"9:16"}` renders the program to an mp4.
  * ⚡ fast mode: `fast {on}` follows `ready` (off) and answers every `fast` toggle with the state now
- * in force; a page shows its ⚡ toggle only once it has one. While it is on, the session acts on the
- * shared screen (act.ts): each act's point goes out as `pointer` (fractions of the frame, `click` on
- * a press) and each of the session's marks as `overlay` (overlay.ts; frame pixels). The page clears
+ * in force; a page shows its ⚡ toggle only once it has one. While it is on, the programs of ⚡'s modules
+ * act on the shared screen (act.ts): each act's point goes out as `pointer` (fractions of the frame,
+ * `click` on a press) and each mark a program draws as `overlay` (overlay.ts; frame pixels). The page clears
  * its marks when fast mode or the screen goes off.
  * The shared browser (browser-activity.ts): input on its shown tab goes out as `pointer` (fractions of
  * the tab's viewport) and as `activity` lines for the action log (a click on something named, typing,
  * a key, a scroll, a tab opening a page); `tabs` lists its tabs other than the start page and names
  * the one on the stage, sent on every change (empty once the browser is off).
+ * A meeting room host (join/room.ts) sends `meeting {url}` once the call is in the meeting and
+ * `meeting-chat` for each message someone else posts in the meeting's own chat; `meeting-chat-send`
+ * asks it to post in that chat, and it answers `meeting-chat-sent` with the same id.
  */
 import type { AvatarViewerGrant } from "./avatar-video";
 import type { CreateFrame } from "./create/session";
@@ -106,8 +112,22 @@ export interface BridgeHandlers {
 	onCreate(frame: CreateIn): void;
 	/** The caller's ⚡ toggle: fast mode on or off. */
 	onFast(on: boolean): void;
+	/** The caller's "Join a call": move the call into the meeting at `url`. */
+	onJoin(url: string): void;
 	/** The socket closed (either side); not called after a local `end()`. */
 	onClose(): void;
+	/** Someone in the meeting the call joined posted in the meeting's chat. */
+	onMeetingChat(message: MeetingChat): void;
+	/** The call is in the meeting at `url` (a room host joined it). */
+	onMeeting(url: string): void;
+	/** The meeting room's answer to `meeting-chat-send` `id`. */
+	onMeetingChatSent(id: string, ok: boolean, detail: string | undefined): void;
+}
+
+export interface MeetingChat {
+	from: string;
+	text: string;
+	at: number;
 }
 
 export type CreateIn =
@@ -142,6 +162,7 @@ export type BridgeEvent =
 	| { type: "pointer"; x: number; y: number; click: boolean }
 	| { type: "activity"; kind: "action"; text: string }
 	| { type: "tabs"; tabs: CallTab[]; shown?: string }
+	| { type: "meeting-chat-send"; id: string; text: string }
 	| CreateFrame;
 
 export class BridgeAudio {
@@ -214,6 +235,14 @@ export class BridgeAudio {
 				if (op) handlers.onCreate({ type: "create-edit", version: record.version as number, op });
 			} else if (record.type === "create-export" && isAspect(record.aspect)) handlers.onCreate({ type: "create-export", aspect: record.aspect });
 			else if (record.type === "fast" && typeof record.on === "boolean") handlers.onFast(record.on);
+			else if (record.type === "join" && typeof record.url === "string") handlers.onJoin(record.url);
+			else if (record.type === "meeting-chat" && typeof record.text === "string" && record.text.trim()) {
+				handlers.onMeetingChat({ from: typeof record.from === "string" && record.from ? record.from : "Someone", text: record.text, at: typeof record.at === "number" ? record.at : Date.now() });
+			} else if (record.type === "meeting" && typeof record.url === "string") {
+				handlers.onMeeting(record.url);
+			} else if (record.type === "meeting-chat-sent" && typeof record.id === "string" && typeof record.ok === "boolean") {
+				handlers.onMeetingChatSent(record.id, record.ok, typeof record.detail === "string" ? record.detail : undefined);
+			}
 		});
 		socket.addEventListener("error", () => {
 			// The close event that follows reports the failure.
