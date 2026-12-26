@@ -147,8 +147,10 @@ export type CallNotice =
   | { type: "video-stream"; stream: MediaStream | null }
   /** The bot's shared screen as a WebRTC track while it flows; null when it stops. */
   | { type: "screen-stream"; stream: MediaStream | null }
-  /** The bot starts (on) or stops sharing its screen; `title` names the page or window. */
-  | { type: "screen"; on: boolean; title?: string; source?: "browser" | "desktop" }
+  /** The bot starts (on) or stops sharing its screen; `title` names the page or window. `own`: the
+   *  shown desktop is the screen the caller's desktop app runs on, this size (its pixels or points);
+   *  `overlay` says a see-through window can show on it. */
+  | { type: "screen"; on: boolean; title?: string; source?: "browser" | "desktop"; own?: { width: number; height: number; overlay: boolean } }
   /** What the bot is actually sharing; both false until the first frame and whenever off. */
   | { type: "share"; browser: boolean; computer: boolean }
   /** Who drives the shared screen: the caller (human) or the bot. */
@@ -909,16 +911,21 @@ export function startCall(options: CallHostOptions): HostCall {
       case "transcript":
         if (frame.who !== "you" && frame.who !== "bot") return;
         return onNotice({ type: "transcript", who: frame.who, text: String(frame.text ?? "") });
-      case "screen":
+      case "screen": {
         screenOn = frame.on === true;
         if (!screenOn) stopWaiting("screen");
         else if (!screenDirect) awaitDirect("screen", DIRECT_JOIN_MS);
+        const own = typeof frame.own === "object" && frame.own !== null ? (frame.own as Record<string, unknown>) : undefined;
         return onNotice({
           type: "screen",
           on: frame.on === true,
           ...(typeof frame.title === "string" && frame.title ? { title: frame.title } : {}),
           ...(frame.source === "browser" || frame.source === "desktop" ? { source: frame.source } : {}),
+          ...(own && typeof own.width === "number" && own.width > 0 && typeof own.height === "number" && own.height > 0
+            ? { own: { width: own.width, height: own.height, overlay: own.overlay === true } }
+            : {}),
         });
+      }
       case "share":
         if (typeof frame.browser !== "boolean" || typeof frame.computer !== "boolean") return;
         return onNotice({ type: "share", browser: frame.browser, computer: frame.computer });

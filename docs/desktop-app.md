@@ -32,7 +32,7 @@ The app also bundles ffmpeg, an LGPL build with no GPL or non-free part (the app
 - Windows: `h264_mf`, Media Foundation's, the encoder Windows has.
 - Linux: `libopenh264`, with Cisco's own binary, so that Cisco's H.264 patent licence for it applies (https://www.openh264.org/BINARY_LICENSE.txt). The app does not ship it. On the first start the app asks, in a plain dialog, whether to download it from `ciscobinary.openh264.org` (about 0.6 MB); it checks the file against a SHA-256 pinned in `app/src/openh264.ts`, keeps it in the app's data folder, and checks it again at each start. Help > "OpenH264 Video Codec provided by Cisco Systems, Inc." turns it off and on, as Cisco's licence requires, and Cisco's licence text is in the notices. ffmpeg links to `lib/libopenh264.so.8`, a loader of uRun's (`app/scripts/openh264-loader.c`) that has OpenH264's name and entry points and none of its code, and opens Cisco's binary from the link `URUN_OPENH264_LIBRARY` names (it exists only while the codec is downloaded and on, so switching takes effect at the next encode). Without it, ffmpeg runs, and only an H.264 encode says why it cannot. `URUN_LIVE_OPENH264=on` or `off` answers the question for a script.
 
-`URUN_LIVE_H264_ENCODER` names an encoder instead (`libx264`, `h264_videotoolbox`, `h264_mf`, `libopenh264`). Help > FFmpeg Notice and Source… opens `NOTICE.txt`: the licence, where the source is, and the written offer. The libraries can be replaced with your own build of FFmpeg. The Linux build has x11grab only if the machine that builds it has libxcb's headers, and no PulseAudio or ALSA. sox is not bundled.
+`URUN_LIVE_H264_ENCODER` names an encoder instead (`libx264`, `h264_videotoolbox`, `h264_mf`, `libopenh264`). Help > FFmpeg Notice and Source… opens `NOTICE.txt`: the licence, where the source is, and the written offer. The libraries can be replaced with your own build of FFmpeg. The Linux build has x11grab (building it needs libxcb's headers: `libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev libxcb-shape0-dev`), and no PulseAudio or ALSA. sox is not bundled.
 
 
 The app logs how it started omp and what omp said to `omp.log` in its logs folder (`~/Library/Logs/uRun Live/` on macOS), rewritten at each launch. The page's code is not logged.
@@ -67,13 +67,21 @@ Three more shortcuts work from any app, and each has an item in the Call menu:
 
 Stop does not use Esc, as Skydive's double Esc does. A global Esc would stop every other app from getting Esc. If the page comes from an omp you started yourself, or from `URUN_LIVE_PAGE_URL`, the app cannot reach that agent. Stop then tells you to stop it where it runs.
 
-## Screen mirror
+## Screen mirror and your own screen
 
-While the bot shares a screen (its browser or the call's own desktop) and the call window is hidden, minimized or behind another app, a small mirror of that screen stays on top of your other apps. It is on every desktop, full-screen apps included. It shows the agent's pointer on the browser and the agent's marks (box, circle, arrow, freehand, text). The marks land on what they point at because they are drawn on the screen's own picture.
+While the bot shares a screen it runs itself (its browser, or a call desktop on an Xvfb display) and the call window is hidden, minimized or behind another app, a small mirror of that screen stays on top of your other apps. It is on every desktop, full-screen apps included. It shows the agent's pointer on the browser and the agent's marks (box, circle, arrow, freehand, text). The marks land on what they point at because they are drawn on the screen's own picture. The mirror hides when the call window comes to the front, where the stage shows the same screen. You can move it and resize it. Once you close it, it stays closed until the next share.
 
-The app never draws the marks over your own apps. The mirror hides when the call window comes to the front, where the stage shows the same screen. You can move it and resize it. Once you close it, it stays closed until the next share.
+When the app starts omp itself, the computer share is your own screen: omp gets `URUN_LIVE_OWN_SCREEN=1`, and the agent sees and drives the machine you sit at.
 
-The page renders the mirror into a same-origin popup (`page/src/screenMirror.tsx`), so the stream plays there just as it does on the stage. The app lets that one popup through by its name (`MIRROR_WINDOW`), then places it and shows or hides it (`app/src/mirror.ts`).
+| OS | What is shared | Input | Needs |
+| --- | --- | --- | --- |
+| Linux | the X display in `DISPLAY` (every monitor) | XTest, with the `~/.Xauthority` cookie | an X11 session (not Wayland) |
+| macOS | the main display (ffmpeg avfoundation) | CoreGraphics events (an `osascript` helper) | Accessibility and Screen Recording for the app |
+| Windows | every monitor (ffmpeg gdigrab) | `SendInput` (a PowerShell helper) | nothing more |
+
+All three need `ffmpeg` on `PATH`. No mirror opens for your own screen. In ⚡ fast mode its marks go on the screen itself instead, in a transparent window over the shared area that takes no clicks. That window is open only while there are marks, and closes when the share stops. macOS and Windows keep it out of the capture, so the agent does not see its own marks; on Linux the capture shows them too. On Linux it needs a compositing manager (GNOME, KDE and Xfce run one; a bare window manager such as i3 may not): without one a transparent window is black, so there are no marks at all. An omp you started yourself and the app attaches to keeps the call desktop and the mirror.
+
+The page renders both windows into same-origin popups (`page/src/screenMirror.tsx`, `page/src/screenOverlayWindow.tsx`). The app lets those two popups through by their names (`MIRROR_WINDOW`, `OVERLAY_WINDOW`), then places them (`app/src/mirror.ts`, `app/src/overlay.ts`). The share's side is `src/desktop.ts` (`OwnScreen`) and `src/native-input.ts`.
 
 ## Shortcut settings
 
@@ -89,7 +97,7 @@ Builds and tests run in a uRun sandbox or in CI, not on shared machines.
 cd app
 npm ci
 npm run typecheck && npm test
-npm run package          # release/<platform>-unpacked; downloads the pinned omp and FFmpeg's source into build/omp-cache and build/ffmpeg-cache, and builds ffmpeg here (a few minutes; needs xz for `tar`, and gcc, make and pkg-config on Linux)
+npm run package          # release/<platform>-unpacked; downloads the pinned omp and FFmpeg's source into build/omp-cache and build/ffmpeg-cache, and builds ffmpeg here (a few minutes; needs xz for `tar`, and on Linux gcc, make, pkg-config and libxcb's headers)
 npm run dist             # dmg + zip (macOS), AppImage + deb (Linux), nsis (Windows)
 node scripts/smoke-test-packaged-app.mjs <packaged binary> [--call]
 ```

@@ -16,7 +16,7 @@
  *        meeting-chat-sent {id, ok, detail?}
  *   out: status | ready {sessionId} | transcript {who, text} |
  *        state {mic, camera, botVideo} | voices {voices: [{id, label, hint?}], voice} |
- *        share {browser, computer} | screen {on, title, source} | control {human, source?} |
+ *        share {browser, computer} | screen {on, title, source, own?} | control {human, source?} |
  *        media {video:"h264", camera?:"h264"} | avatar {url, token, gen, room, expiresAt} |
  *        avatar-voice {on} | ended {reason} |
  *        timeline {on, version, title, clips, program, overlays, exports, seconds} |
@@ -152,7 +152,7 @@ export type BridgeEvent =
 	| { type: "voices"; voices: readonly VoiceOption[]; voice: string }
 	| { type: "media"; video: "h264"; camera?: "h264" }
 	| ({ type: "share" } & ShareState)
-	| { type: "screen"; on: boolean; title: string; source: "browser" | "desktop" }
+	| { type: "screen"; on: boolean; title: string; source: "browser" | "desktop"; own?: { width: number; height: number; overlay: boolean } }
 	| { type: "control"; human: boolean; source?: "browser" | "desktop" }
 	| ({ type: "avatar"; expiresAt: number | null } & AvatarViewerGrant)
 	| { type: "avatar-voice"; on: boolean }

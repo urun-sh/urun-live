@@ -981,6 +981,17 @@ body {
 .oc-room.oc-mirror {
   background: #000;
 }
+/* The desktop app's overlay on the caller's own screen (screenOverlayWindow.tsx): marks on a see-through window. */
+html:has(> body.oc-overlay),
+.oc-room.oc-overlay {
+  background: transparent;
+  overflow: hidden;
+}
+/* The marks' frame, laid so the screen's box inside it covers the window; the mark layer sizes itself to it. */
+.oc-ownframe {
+  position: fixed;
+  container-type: size;
+}
 /* The stage's top bar: what is shown on the left (cut short first), its buttons on the right. */
 .oc-stage-bar {
   position: absolute;

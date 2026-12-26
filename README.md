@@ -93,6 +93,7 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `URUN_LIVE_CHROMIUM` | auto-detected | The Chromium binary for the browser share |
 | `URUN_LIVE_XVFB` | `Xvfb` on `PATH` | The X server binary for the desktop share |
 | `URUN_LIVE_DESKTOP_SESSION` | `urun-desktop-session` on `PATH` | The desktop session started on the shared desktop |
+| `URUN_LIVE_OWN_SCREEN` | unset | `1`: the desktop share is this machine's own screen, not a new Xvfb display. The desktop app sets it for the omp it starts. |
 | `URUN_LIVE_NODE` | `node` | The Node.js binary that runs avatar video |
 | `URUN_LIVE_HOME` | `<agent dir>/urun-live/home` | The agent's home: `SOUL.md`, `MEMORY.md`, `memory/`, `skills/` |
 | `URUN_LIVE_SENSE_MODEL` | `sense-latest` | The Sense model ⚡ fast mode asks about the shown screen (`/v1/systemone`) |

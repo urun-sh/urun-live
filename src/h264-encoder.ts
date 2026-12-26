@@ -105,17 +105,15 @@ export interface ScreenEncode extends StreamRates {
 	width: number;
 	height: number;
 	fps: number;
-	/** An X display to grab; else MJPEG frames arrive on stdin. */
-	display?: string;
+	/** ffmpeg input options that grab a screen; else MJPEG frames arrive on stdin. */
+	grab?: string[];
 	encoder?: H264Encoder;
 }
 
-/** ffmpeg arguments: MJPEG frames in at `fps` (or X display `display` grabbed), H.264 access units out on stdout. */
-export function screenEncoderArgs({ width, height, fps, display, encoder = h264Encoder(), ...rates }: ScreenEncode): string[] {
+/** ffmpeg arguments: MJPEG frames in at `fps` (or a screen grabbed with input options `grab`), H.264 access units out on stdout. */
+export function screenEncoderArgs({ width, height, fps, grab, encoder = h264Encoder(), ...rates }: ScreenEncode): string[] {
 	// No probing: the input is known, and probing would hold the first frames for seconds.
-	const source = display
-		? ["-f", "x11grab", "-draw_mouse", "1", "-framerate", String(fps), "-video_size", `${width}x${height}`, "-i", display]
-		: ["-f", "image2pipe", "-c:v", "mjpeg", "-framerate", String(fps), "-i", "-"];
+	const source = grab ?? ["-f", "image2pipe", "-c:v", "mjpeg", "-framerate", String(fps), "-i", "-"];
 	return [
 		"-loglevel", "error", "-probesize", "32", "-analyzeduration", "0", "-fflags", "nobuffer", ...source,
 		"-vf", `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,format=yuv420p`,

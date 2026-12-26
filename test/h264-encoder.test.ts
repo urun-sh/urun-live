@@ -62,9 +62,10 @@ describe("the screen share's ffmpeg command", () => {
 	});
 
 	it("takes its source and size from the caller", () => {
-		const grab = screenEncoderArgs({ width: 640, height: 360, fps: 10, display: ":99", encoder: "libopenh264", ...rates });
-		expect(grab).toContain("x11grab");
-		expect(grab).toContain("640x360");
+		const source = ["-f", "gdigrab", "-framerate", "10", "-i", "desktop"];
+		const grabbed = screenEncoderArgs({ width: 640, height: 360, fps: 10, grab: source, encoder: "libopenh264", ...rates });
+		expect(grabbed.slice(grabbed.indexOf("-f"), grabbed.indexOf("-vf"))).toEqual(source);
+		expect(grabbed[grabbed.indexOf("-vf") + 1]).toStartWith("scale=640:360:");
 		const piped = screenEncoderArgs({ width: 640, height: 360, fps: 10, encoder: "libopenh264", ...rates });
 		expect(piped).toContain("image2pipe");
 		expect(piped.slice(-5)).toEqual(["-flush_packets", "1", "-f", "h264", "pipe:1"]);
