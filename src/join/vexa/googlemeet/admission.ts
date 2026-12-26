@@ -1,5 +1,6 @@
 // Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/admission.ts at 6b26f7b9 (Apache-2.0; see NOTICE).
-// urun-live changes: Playwright types from playwright-core; checkpoint screenshots go through _host's hook.
+// urun-live changes: Playwright types from playwright-core; checkpoint screenshots go through _host's hook; a check's
+// selectors are asked at once and admission is polled every 500 ms (one by one, a check took ~5 s).
 import type { Page } from "playwright-core"
 import { log, callAwaitingAdmissionCallback, callBlockedCallback, checkpoint } from "../_host";
 import { BotConfig } from "../_host";
@@ -17,7 +18,7 @@ import {
 // teams) throws the SAME typed error the JoinDriver maps, without one platform depending on another.
 import { AdmissionError } from "../shared/admission";
 import { redactMeetingUrl } from "../shared/url-redaction";
-import { throwIfGoogleJoinRefused, checkForGoogleJoinRefused } from "./refusal";
+import { throwIfGoogleJoinRefused, checkForGoogleJoinRefused, visibleEach } from "./refusal";
 
 // A LIVE reCAPTCHA challenge is a VISIBLE, challenge-sized `iframe[src*="recaptcha"]` —
 // the "I'm not a robot" anchor or the opened bframe. Frame-URL presence is NOT a
@@ -102,19 +103,12 @@ export async function classifyGoogleRejection(
   page: Page,
   now: number = Date.now(),
 ): Promise<GoogleRejectionVerdict> {
-  const isVisible = async (selector: string): Promise<boolean> => {
-    try {
-      return await (await page.locator(selector).first()).isVisible();
-    } catch {
-      return false;
-    }
-  };
   try {
+    const shown = await visibleEach(page, googleRejectionIndicators);
     // PASS 1 — explicit host denials, scanned BEFORE anything ambiguous so the verdict
     // does not depend on the order of googleRejectionIndicators.
-    for (const selector of googleRejectionIndicators) {
-      if (!isExplicitDenialIndicator(selector)) continue;
-      if (!(await isVisible(selector))) continue;
+    for (const [i, selector] of googleRejectionIndicators.entries()) {
+      if (!isExplicitDenialIndicator(selector) || !shown[i]) continue;
       captchaSuppressionSince.delete(page as unknown as object);
       log(`🚨 Google Meet admission rejection detected: explicit host denial "${selector}" (wins over any reCAPTCHA element on the page)`);
       return { rejected: true, reason: "host_denial", selector };
@@ -122,10 +116,10 @@ export async function classifyGoogleRejection(
 
     // PASS 2 — ambiguous error affordances; these, and only these, may be re-read as
     // bot-detection while a live challenge is on screen.
-    for (const selector of googleRejectionIndicators) {
+    for (const [i, selector] of googleRejectionIndicators.entries()) {
       if (isExplicitDenialIndicator(selector)) continue;
       try {
-        if (!(await isVisible(selector))) continue;
+        if (!shown[i]) continue;
 
         if (await hasRecaptchaChallenge(page)) {
           const since = captchaSuppressionSince.get(page as unknown as object) ?? now;
@@ -306,17 +300,8 @@ export async function checkForGoogleAdmissionSilent(page: Page): Promise<boolean
 // video call", refusal.ts) carries "Return to home screen" too, and can render between a poll's
 // refusal check and this one: a refused page is never the waiting room.
 export async function checkForWaitingRoomIndicators(page: Page): Promise<boolean> {
-  for (const waitingIndicator of googleWaitingRoomIndicators) {
-    try {
-      const element = await page.locator(waitingIndicator).first();
-      if (await element.isVisible()) {
-        return !(await checkForGoogleJoinRefused(page));
-      }
-    } catch {
-      continue;
-    }
-  }
-  return false;
+  if (!(await visibleEach(page, googleWaitingRoomIndicators)).includes(true)) return false;
+  return !(await checkForGoogleJoinRefused(page));
 }
 
 // Detect a Meet prompt over the call (Gemini "take notes for me" / "taking notes", another
@@ -325,30 +310,19 @@ export async function checkForWaitingRoomIndicators(page: Page): Promise<boolean
 // that suppresses the "admitted" signal. Callers first try acknowledgeJoinNotice; only a prompt
 // it can't answer escalates to needs_human_help.
 export async function hasConsentPrompt(page: Page): Promise<boolean> {
-  for (const selector of googleConsentPromptIndicators) {
-    try {
-      const element = await page.locator(selector).first();
-      if (await element.isVisible()) {
-        return true;
-      }
-    } catch {
-      continue;
-    }
-  }
-  return false;
+  return (await visibleEach(page, googleConsentPromptIndicators)).includes(true);
 }
 
 // Answer a Meet JOIN NOTICE by clicking the "Join now" inside it (googleJoinNoticeJoinNowSelectors)
 // — exactly what a human joiner clicks. Never "Leave", which would drop the bot. Returns true when
 // it clicked, false when no such button is visible (a different prompt → the caller holds).
 export async function acknowledgeJoinNotice(page: Page): Promise<boolean> {
-  for (const selector of googleJoinNoticeJoinNowSelectors) {
+  const shown = await visibleEach(page, googleJoinNoticeJoinNowSelectors);
+  for (const [i, selector] of googleJoinNoticeJoinNowSelectors.entries()) {
+    if (!shown[i]) continue;
     try {
-      const button = page.locator(selector).first();
-      if (await button.isVisible()) {
-        await button.click();
-        return true;
-      }
+      await page.locator(selector).first().click();
+      return true;
     } catch {
       continue;
     }
@@ -383,9 +357,8 @@ export async function checkForGoogleKnockExpired(page: Page): Promise<string | n
     try { host = url ? new URL(url).hostname : ""; } catch { host = ""; }
     // Only the landing that screen sends the bot to: a sign-in or other off-Meet page is not this.
     if (host === "workspace.google.com") return `redirected off Google Meet to ${host}`;
-    for (const selector of googleKnockExpiredIndicators) {
-      const visible = await page.locator(selector).first().isVisible().catch(() => false);
-      if (visible) return 'Meet showed "No one responded to your request to join the call"';
+    if ((await visibleEach(page, googleKnockExpiredIndicators)).includes(true)) {
+      return 'Meet showed "No one responded to your request to join the call"';
     }
   } catch {
     // An unreadable page is not evidence of an expired knock.
@@ -486,7 +459,7 @@ export async function waitForGoogleMeetingAdmission(
     if (stillInWaitingRoom) {
       log(`Bot is in Google Meet waiting room. Waiting for ${timeout}ms for admission...`);
 
-      const checkInterval = 2000; // Check every 2 seconds for faster detection
+      const checkInterval = 500;
       const startTime = Date.now();
       let unknownStateDuration = 0;
       const effectiveTimeout = () => timeout + getEscalationExtensionMs();
@@ -539,7 +512,7 @@ export async function waitForGoogleMeetingAdmission(
     } else {
       // Not in waiting room and not admitted yet: actively poll during the timeout
       log(`No waiting room detected. Polling for admission for up to ${timeout}ms...`);
-      const checkInterval = 2000;
+      const checkInterval = 500;
       const startTime = Date.now();
       let unknownStateDuration2 = 0;
       const effectiveTimeout2 = () => timeout + getEscalationExtensionMs();
@@ -595,7 +568,7 @@ export async function waitForGoogleMeetingAdmission(
 
       if (stillInWaitingRoom) {
         // Re-run the waiting room loop with the remaining time
-        const checkInterval = 2000;
+        const checkInterval = 500;
         const startTime2 = Date.now();
         while (Date.now() - startTime2 < timeout) {
           await throwIfGoogleJoinRefused(page, "late waiting-room polling");
