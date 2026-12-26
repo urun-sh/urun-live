@@ -12,6 +12,7 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, Menu, type MenuItemConstructorOptions, nativeTheme, screen, session, shell, systemPreferences } from "electron";
 
 import { DEFAULT_BASE_URL } from "../../src/config.ts";
@@ -439,6 +440,7 @@ async function deviceAllowed(device: Device): Promise<boolean> {
 	const status = systemPreferences.getMediaAccessStatus?.(device) ?? "unknown";
 	const decision = decide(process.platform, status);
 	if (decision === "allow") return true;
+	if (decision === "settings" && device !== "screen" && (await reopenedForTurnedOn(device))) return false;
 	const kind = decision === "ask" ? "ask" : "settings";
 	const text = explanation(device, kind);
 	const options = { type: "info" as const, message: text.title, detail: text.detail, buttons: [text.button, "Not now"], defaultId: 0, cancelId: 1 };
@@ -463,6 +465,35 @@ function grants(): Record<Grant, boolean> {
 	};
 }
 
+/** Set on the process started to pick up a permission turned on outside macOS's own prompt, so it starts no other. */
+const REOPENED_ARG = "--reopened-for-permission";
+let reopening = false;
+
+/**
+ * macOS goes on telling a process what it first told it about the microphone and camera: a switch turned on since,
+ * outside macOS's own prompt, shows only to a new process. When a new one (osascript, which macOS answers for its
+ * parent, this app) sees `device` on and this one does not, the app reopens. Never call it while a call is on.
+ */
+async function reopenedForTurnedOn(device: "microphone" | "camera"): Promise<boolean> {
+	if (process.platform !== "darwin" || process.argv.includes(REOPENED_ARG) || systemPreferences.getMediaAccessStatus(device) === "granted") return false;
+	const type = device === "microphone" ? "AVMediaTypeAudio" : "AVMediaTypeVideo";
+	const script = `ObjC.import("AVFoundation"); $.AVCaptureDevice.authorizationStatusForMediaType($.${type})`;
+	const { promise, resolve } = Promise.withResolvers<boolean>();
+	// 3 is AVAuthorizationStatusAuthorized.
+	execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], { timeout: 10_000 }, (error, stdout) => resolve(!error && stdout.trim() === "3"));
+	if (!(await promise)) return false;
+	// An Allow in macOS's own prompt reaches this process within a moment: no reopen for that.
+	await sleep(1000);
+	if (systemPreferences.getMediaAccessStatus(device) === "granted") return false;
+	// The poll and the window's focus may both get here; one reopens.
+	if (reopening) return true;
+	reopening = true;
+	log(`${device} was turned on outside macOS's prompt: reopening to pick it up`);
+	app.relaunch({ args: [...process.argv.slice(1), REOPENED_ARG] });
+	app.quit();
+	return true;
+}
+
 /** Shows what macOS has yet to allow until all of it is on, or the caller goes on without. */
 async function askForGrants(): Promise<void> {
 	const { promise, resolve } = Promise.withResolvers<void>();
@@ -483,7 +514,10 @@ async function askForGrants(): Promise<void> {
 	};
 	look();
 	// macOS tells an app nothing when a switch in System Settings is turned.
-	const timer = setInterval(look, 1000);
+	const timer = setInterval(() => {
+		look();
+		void reopenedForTurnedOn("microphone");
+	}, 1000);
 	await promise;
 	clearInterval(timer);
 	goOn = undefined;
@@ -631,6 +665,8 @@ function createWindow(): BrowserWindow {
 		openExternal(url);
 	});
 	win.on("focus", async () => {
+		// Back from System Settings with the microphone turned on there. A call without it has ended: none is cut.
+		if (await reopenedForTurnedOn("microphone")) return;
 		if (!fetchingKey) return;
 		const copied = copiedApiKey(await clipboard.readText());
 		if (copied) submitKey(copied);

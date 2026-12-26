@@ -20,6 +20,8 @@ import { CallRoom } from "../src/CallRoom";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
+const PER_MINUTE = { talking: 100, fastMode: 80, botVideo: 5_400 };
+
 let container: HTMLElement;
 let root: Root;
 let bar: { document: Document; close: Mock };
@@ -33,7 +35,9 @@ beforeEach(async () => {
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => {
-    root.render(<CallRoom hostUrl="https://host" grant="g" botId="b" botName="uRun" warmId="w1" ownScreen={{ price: "80 credits more" }} />);
+    root.render(
+      <CallRoom hostUrl="https://host" grant="g" botId="b" botName="uRun" warmId="w1" ownScreen={{ price: "80 credits more", perMinute: PER_MINUTE }} />,
+    );
   });
   await notice({ type: "ready" });
   await notice({ type: "fast", on: false });
@@ -57,9 +61,28 @@ it("offers nothing a Mac cannot do, and says what fast mode costs before it is o
 });
 
 it("says what it is waiting for in a sentence of its own while the call connects", async () => {
-  await act(async () => root.render(<CallRoom key="again" hostUrl="https://host" grant="g" botId="b" botName="uRun" ownScreen={{ price: "x" }} />));
+  await act(async () =>
+    root.render(<CallRoom key="again" hostUrl="https://host" grant="g" botId="b" botName="uRun" ownScreen={{ price: "x", perMinute: PER_MINUTE }} />),
+  );
   await act(async () => started.at(-1)?.onNotice({ type: "status", text: "connecting…" }));
   expect(container.querySelector(".oc-hint")?.textContent).toBe("Connecting…");
+});
+
+it("says about how many credits the call used, fast mode's time at its own price", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
+  await act(async () =>
+    root.render(<CallRoom key="paid" hostUrl="https://host" grant="g" botId="b" botName="uRun" ownScreen={{ price: "x", perMinute: PER_MINUTE }} />),
+  );
+  const say = (value: Parameters<CallHostOptions["onNotice"]>[0]) => act(async () => started.at(-1)?.onNotice(value));
+  await say({ type: "ready" });
+  now.mockReturnValue(160_000);
+  await say({ type: "fast", on: true });
+  now.mockReturnValue(190_000);
+  await say({ type: "ended", reason: "You hung up.", hungUp: true });
+  // 60 s of talking at 100 a minute, then 30 s with fast mode at 180.
+  const ended = container.querySelector(".oc-ended")?.textContent;
+  expect(ended).toContain("Call length 1:30");
+  expect(ended).toContain("About 190 credits ($0.19) used");
 });
 
 it("says in the bar what fast mode does and asks, mutes and stops from it, and closes it with the call", async () => {
