@@ -73,8 +73,11 @@ type CallRoomProps = {
   speak?: (text: string) => void;
   /** What the bot's video costs, said before it is turned on. */
   videoPrice?: string;
-  /** Fast mode works the caller's own Mac, in uRun Live's own window (CallBar.tsx); `price` is what a minute of it adds. */
-  ownScreen?: { price: string };
+  /**
+   * Fast mode works the caller's own Mac, in uRun Live's own window (CallBar.tsx); `price` is what a minute of it adds,
+   * `perMinute` the published credits a minute of each thing the call is charged for.
+   */
+  ownScreen?: { price: string; perMinute: { talking: number; fastMode: number; botVideo: number } };
 };
 
 const CAPTION_LINES = 2;
@@ -175,6 +178,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [liveSince, setLiveSince] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  /** Credits the ended screen says the call used: the published prices over the time each was on. */
+  const [spent, setSpent] = useState(0);
   const [voices, setVoices] = useState<{ list: CallVoice[]; speaking: string } | null>(null);
   const [pendingVoice, setPendingVoice] = useState<string | null>(null);
   const [voiceMenu, setVoiceMenu] = useState(false);
@@ -581,6 +586,15 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const clock = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
   const botVideoOn = shown.botVideo === "on" && botStream !== null;
   const frameFace = useFaceFraming(botVideoOn);
+  const perMinute = ownScreen?.perMinute;
+  const rate =
+    phase === "live" && perMinute ? perMinute.talking + (fast ? perMinute.fastMode : 0) + (botVideoOn ? perMinute.botVideo : 0) : 0;
+  useEffect(() => {
+    if (!rate) return;
+    const from = Date.now();
+    return () => setSpent((total) => total + (rate * (Date.now() - from)) / 60_000);
+  }, [rate]);
+  const used = Math.round(spent);
   const createOn = inCall && create?.on === true;
   const monitoring = createOn && create && monitor ? { timeline: create, ...monitor } : null;
   // The monitor plays on the stage: a shared screen steps aside until Live.
@@ -700,15 +714,16 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       {phase === "ended" ? (
         <div className="oc-ended">
           <p>{chatText(sentence(status))}</p>
-          {status === "You hung up." ? (
-            <>
-              {liveSince ? <small>Call length {clock}</small> : null}
-              {ownScreen ? (
-                <a href={CREDITS_URL} target="_blank" rel="noopener noreferrer">
-                  See your credits
-                </a>
-              ) : null}
-            </>
+          {liveSince ? <small>Call length {clock}</small> : null}
+          {used > 0 ? (
+            <small>
+              About {used.toLocaleString("en-US")} credits (${(used / 1000).toFixed(2)}) used, plus what your agent’s model used.
+            </small>
+          ) : null}
+          {ownScreen && (used > 0 || status === "You hung up.") && !status.includes(CREDITS_URL) ? (
+            <a href={CREDITS_URL} target="_blank" rel="noopener noreferrer">
+              See your credits
+            </a>
           ) : null}
           <Fixes text={status} app={ownScreen !== undefined} />
           {newKey ? (
