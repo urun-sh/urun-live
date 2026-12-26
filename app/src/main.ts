@@ -476,11 +476,15 @@ let reopening = false;
  */
 async function reopenedForTurnedOn(device: "microphone" | "camera"): Promise<boolean> {
 	if (process.platform !== "darwin" || process.argv.includes(REOPENED_ARG) || systemPreferences.getMediaAccessStatus(device) === "granted") return false;
-	const type = device === "microphone" ? "AVMediaTypeAudio" : "AVMediaTypeVideo";
-	const script = `ObjC.import("AVFoundation"); $.AVCaptureDevice.authorizationStatusForMediaType($.${type})`;
+	// AVMediaTypeAudio and AVMediaTypeVideo. `ObjC.import` does not expose AVFoundation's classes: its bundle is loaded.
+	const type = device === "microphone" ? "soun" : "vide";
+	const script = `$.NSBundle.bundleWithPath("/System/Library/Frameworks/AVFoundation.framework").load; $.NSClassFromString("AVCaptureDevice").authorizationStatusForMediaType($("${type}"))`;
 	const { promise, resolve } = Promise.withResolvers<boolean>();
 	// 3 is AVAuthorizationStatusAuthorized.
-	execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], { timeout: 10_000 }, (error, stdout) => resolve(!error && stdout.trim() === "3"));
+	execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], { timeout: 10_000 }, (error, stdout) => {
+		if (error) log(`could not read what macOS allows a new process: ${error.message}`);
+		resolve(!error && stdout.trim() === "3");
+	});
 	if (!(await promise)) return false;
 	// An Allow in macOS's own prompt reaches this process within a moment: no reopen for that.
 	await sleep(1000);
