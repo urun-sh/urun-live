@@ -104,22 +104,42 @@ child.stderr.on("data", chunk => (output += chunk));
 let exited;
 child.on("exit", (code, signal) => (exited = { code, signal }));
 
-/** Evaluates `expression` in the window's page, over CDP. */
+/** Evaluates `expression` in a window's page over CDP, awaiting it when it is a promise. */
 async function evaluate(target, expression) {
 	const socket = new WebSocket(target.webSocketDebuggerUrl);
 	await new Promise((resolve, reject) => {
 		socket.onopen = resolve;
 		socket.onerror = reject;
 	});
-	socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
+	socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
 	const reply = await new Promise(resolve => (socket.onmessage = event => resolve(JSON.parse(event.data))));
 	socket.close();
 	return reply.result?.result?.value;
 }
 
+/**
+ * The "control computer" bar: text submitted in its window reaches the call page as the caller's
+ * chat. Here no call is up, so the page lists it as not sent; the chat panel shows it either way.
+ */
+async function barReachesPage(targets, page) {
+	const bar = targets.find(target => target.type === "page" && target.url.endsWith("/bar.html"));
+	if (!bar) return "no bar window";
+	const text = "smoke: hello from the bar";
+	const problem = await evaluate(bar, `window.urunBar.submit(${JSON.stringify(text)})`);
+	if (problem !== null) return `the bar refused: ${JSON.stringify(problem)}`;
+	const open = "document.querySelector('.oc-chat-list') || document.querySelector('.oc-chatbtn, .oc-ended .oc-take-control')?.click()";
+	for (let tries = 0; tries < 20; tries++) {
+		await evaluate(page, open);
+		if ((await evaluate(page, "document.querySelector('.oc-chat-list')?.textContent ?? ''")).includes(text)) return null;
+		await sleep(250);
+	}
+	return "the bar's text never showed in the page's chat";
+}
+
 let verdict;
 let shown;
 let pasted = false;
+let barProblem;
 const deadline = Date.now() + timeoutMs;
 while (Date.now() < deadline && !exited && !verdict) {
 	await sleep(500);
@@ -129,7 +149,8 @@ while (Date.now() < deadline && !exited && !verdict) {
 	} catch {
 		continue;
 	}
-	const pageTarget = targets.find(target => target.type === "page");
+	// Not the "control computer" bar's window: what the app says, and the call page, are in the other one.
+	const pageTarget = targets.find(target => target.type === "page" && !target.url.endsWith("/bar.html"));
 	// The app's own message (starting, or why it could not), for the failure report.
 	if (pageTarget?.url.startsWith("data:")) shown = await evaluate(pageTarget, "document.body?.innerText").catch(() => shown);
 	if (firstRun) {
@@ -151,6 +172,7 @@ while (Date.now() < deadline && !exited && !verdict) {
 		continue;
 	}
 	verdict = { url: page.url, title: await evaluate(page, "document.title"), ...state };
+	barProblem = await barReachesPage(targets, page);
 }
 
 /** The app prints where its log is; the log says which omp it started. */
@@ -172,7 +194,7 @@ const finish = code => {
 
 // The app logs which omp it chose before it asks for a key, so a first run proves the bundled omp is
 // the one it would start, though it starts none until a key is pasted: the condition is the same.
-if (!verdict || ompLine?.[2] !== "bundled") {
+if (!verdict || barProblem || ompLine?.[2] !== "bundled") {
 	console.error(output.slice(-4000));
 	if (shown) console.error(`the window shows: ${shown}`);
 	if (log) console.error(`app log (${logFile}):\n${log.slice(-4000)}`);
@@ -183,7 +205,7 @@ if (!verdict || ompLine?.[2] !== "bundled") {
 				? firstRun
 					? `first run: no key page, or the pasted key was not taken${pasted ? "" : " (it was never shown)"}, within ${timeoutMs} ms`
 					: `the call page did not ${withCall ? "connect" : "render"} within ${timeoutMs} ms`
-				: `${firstRun ? "the app did not choose" : "the page was not served by"} the bundled omp (log: ${ompLine?.[0] ?? "no omp line"})`,
+				: (barProblem ?? `${firstRun ? "the app did not choose" : "the page was not served by"} the bundled omp (log: ${ompLine?.[0] ?? "no omp line"})`),
 	);
 	finish(1);
 } else if (firstRun) {
@@ -196,7 +218,7 @@ if (!verdict || ompLine?.[2] !== "bundled") {
 		finish(1);
 	} else {
 		console.log(
-			`smoke ok: the window shows ${verdict.url} ("${verdict.title}"), rendered, served by the bundled omp ${ompLine[1]}${withCall ? `; call ${verdict.phase}: ${verdict.status}` : ""}`,
+			`smoke ok: the window shows ${verdict.url} ("${verdict.title}"), rendered, served by the bundled omp ${ompLine[1]}${withCall ? `; call ${verdict.phase}: ${verdict.status}` : ""}; the bar's text reached its chat`,
 		);
 		if (process.platform === "darwin") await hardenedOmp(ompLine[1]);
 		finish(process.exitCode ?? 0);

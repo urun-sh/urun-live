@@ -1,7 +1,7 @@
 // The call page on its own, as `/urun-live page` serves it from this machine (src/page-host.ts):
 // the same CallRoom, with the server it came from as the call host. The server's code rides in the
 // URL fragment (`#t=<code>`), which no request carries; the page takes it and drops it from the
-// address bar.
+// address bar. In the desktop app (app/), the app's commands come in as `window.urunDesktop`.
 import { createRoot } from "react-dom/client";
 
 import "../src/call.css";
@@ -37,6 +37,7 @@ if (root) {
       speak={speak}
       videoPrice="90 credits ($0.09) a second"
       ownScreen={macApp ? { price: "80 credits ($0.08) more a minute" } : undefined}
+      desktop={window.urunDesktop}
     />,
   );
 }

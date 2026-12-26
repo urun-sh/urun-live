@@ -8,18 +8,24 @@
  * no uRun API key is asked for one first, in the window, and shown what a call costs. Nothing the caller
  * reads says omp, and nothing asks them for more than that key. The window only ever shows that page's
  * origin: other links open in the browser, and the page gets the microphone and camera, nothing else.
+ *
+ * A global shortcut opens the "control computer" bar (bar.ts): what the caller types there goes to
+ * the page as a `say` command (preload.ts), and from the page into the call as their chat.
  */
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, Menu, type MenuItemConstructorOptions, nativeTheme, screen, session, shell, systemPreferences } from "electron";
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, Menu, type MenuItemConstructorOptions, nativeTheme, screen, session, shell, systemPreferences } from "electron";
 
+import type { DesktopCommand } from "../../page/src/desktop";
 import { DEFAULT_BASE_URL } from "../../src/config.ts";
 import { readAccount } from "./account.ts";
+import { type Bar, createBar } from "./bar";
 import { baseUrlFor, checkApiKey, chooseModel, cleanApiKey, copiedApiKey, findApiKey } from "./credentials.ts";
 import { type Device, decide, explanation, type Grant, GRANTS } from "./consent.ts";
 import { extensionNeeds } from "./extension-needs.ts";
 import { ffmpegName, withBundledFfmpeg } from "./ffmpeg.ts";
+import { COMMAND_CHANNEL } from "./ipc";
 import { install as installOpenH264, linkPath, OPENH264_CREDIT, setEnabled as setOpenH264Enabled } from "./openh264.ts";
 import { loadKey, storeKey } from "./keychain";
 import {
@@ -46,9 +52,14 @@ import { resolveWorkspace } from "./workspace.ts";
 const TITLE = "uRun Live";
 /** Permissions the call page may have: the mic and camera, and fullscreen for the shared screen. */
 const PAGE_PERMISSIONS: Record<string, true> = { media: true, fullscreen: true, "clipboard-sanitized-write": true };
+/** Opens the "control computer" bar from any app, unless settings.json names another. */
+const DEFAULT_BAR_SHORTCUT = "CommandOrControl+Shift+Space";
 
 let window: BrowserWindow | undefined;
 let omp: OmpServer | undefined;
+let textBar: Bar | undefined;
+/** The text bar's shortcut as registered: global is false when it was taken, and only the menu item has it. */
+let barShortcut: { accelerator: string; global: boolean } | undefined;
 /** The page's origin, once it is known; the window never navigates elsewhere. */
 let pageOrigin: string | undefined;
 /** Waiting for the caller to submit the key form; the window's navigation to KEY_URL resolves it. */
@@ -73,6 +84,8 @@ interface Settings {
 	omp?: string;
 	/** Linux: whether the user has OpenH264, Cisco's H.264 binary, downloaded and on. Unset until they have been asked. */
 	openh264?: boolean;
+	/** Global shortcuts, as Electron accelerators (e.g. "Alt+Space"). */
+	shortcuts?: { bar?: string };
 }
 
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
@@ -520,6 +533,13 @@ function barOptions(): Electron.BrowserWindowConstructorOptions {
 	};
 }
 
+/** Hands the call page a command; answers why it could not, or null when it did. */
+function sendCommand(command: DesktopCommand): string | null {
+	if (!window || !pageOrigin) return "The call page is not open yet.";
+	window.webContents.send(COMMAND_CHANNEL, command);
+	return null;
+}
+
 function openExternal(url: string): void {
 	if (/^https?:\/\//.test(url)) void shell.openExternal(url);
 }
@@ -532,8 +552,15 @@ function createWindow(): BrowserWindow {
 		minWidth: 480,
 		minHeight: 360,
 		backgroundColor: "#171717",
-		// The call goes on while the window is behind the app the agent works in.
-		webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: "no-user-gesture-required" },
+		webPreferences: {
+			preload: path.join(__dirname, "preload.cjs"),
+			contextIsolation: true,
+			sandbox: true,
+			nodeIntegration: false,
+			// The call goes on while the window is behind the app the agent works in.
+			backgroundThrottling: false,
+			autoplayPolicy: "no-user-gesture-required",
+		},
 	});
 	win.webContents.setWindowOpenHandler(({ url, frameName }) => {
 		if (process.platform === "darwin" && frameName === BAR_WINDOW && sameOrigin(win.webContents.getURL())) {
@@ -605,8 +632,10 @@ function createWindow(): BrowserWindow {
 		const copied = copiedApiKey(await clipboard.readText());
 		if (copied) submitKey(copied);
 	});
+	// The window is the call: closing it ends the app (the text bar's hidden window would keep it running).
 	win.on("closed", () => {
 		window = undefined;
+		app.quit();
 	});
 	return win;
 }
@@ -654,10 +683,18 @@ function buildMenu(): void {
 			{ label: "Use Another Account…", enabled: account.ownKey, click: switchAccount },
 		],
 	};
+	const controlComputer: MenuItemConstructorOptions = {
+		label: "Control Computer…",
+		accelerator: barShortcut?.accelerator,
+		// Shown for the global shortcut; a working accelerator of its own only when that one is taken.
+		registerAccelerator: !barShortcut?.global,
+		click: () => textBar?.toggle(),
+	};
 	const template: MenuItemConstructorOptions[] = [
 		...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
 		{ label: "File", submenu: [changeFolder, useDefaultFolder, { type: "separator" }, process.platform === "darwin" ? { role: "close" } : { role: "quit" }] },
 		accountMenu,
+		{ label: "Call", submenu: [controlComputer] },
 		{ role: "editMenu" },
 		// No Reload: the call page has spent its code by then, so it would only end the call.
 		// macOS adds its own full screen item to a View menu; Electron's role would show there twice (electron/electron#52821).
@@ -679,6 +716,19 @@ function buildMenu(): void {
 	Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+/** Registers the bar's global shortcut: settings.json's, else the default; global is false when neither is free. */
+function registerBarShortcut(): { accelerator: string; global: boolean } {
+	for (const accelerator of new Set([readSettings().shortcuts?.bar ?? DEFAULT_BAR_SHORTCUT, DEFAULT_BAR_SHORTCUT])) {
+		try {
+			if (globalShortcut.register(accelerator, () => textBar?.toggle())) return { accelerator, global: true };
+			console.warn(`uRun Live: ${accelerator} is taken by another app.`);
+		} catch {
+			console.warn(`uRun Live: "${accelerator}" in settings.json is not a shortcut Electron knows.`);
+		}
+	}
+	return { accelerator: DEFAULT_BAR_SHORTCUT, global: false };
+}
+
 async function start(): Promise<void> {
 	await showMessage("Starting uRun Live…", "Getting ready.");
 	try {
@@ -696,8 +746,10 @@ async function main(): Promise<void> {
 	await app.whenReady();
 	nativeTheme.themeSource = "dark";
 	guardSession();
+	barShortcut = registerBarShortcut();
 	buildMenu();
 	window = createWindow();
+	textBar = createBar(text => sendCommand({ type: "say", text }));
 	logFile = path.join(app.getPath("logs"), "omp.log");
 	log = openLog(logFile);
 	console.log(`uRun Live log: ${logFile}`);
@@ -717,9 +769,10 @@ if (!app.requestSingleInstanceLock()) {
 		if (window.isMinimized()) window.restore();
 		window.focus();
 	});
-	// The window is the call: closing it ends the app, and the omp it started.
-	app.on("window-all-closed", () => app.quit());
-	app.on("will-quit", () => omp?.stop());
+	app.on("will-quit", () => {
+		globalShortcut.unregisterAll();
+		omp?.stop();
+	});
 	main().catch((error: unknown) => {
 		console.error(error);
 		app.exit(1);
