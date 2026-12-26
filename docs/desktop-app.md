@@ -32,7 +32,7 @@ The app also bundles ffmpeg, an LGPL build with no GPL or non-free part (the app
 - Windows: `h264_mf`, Media Foundation's, the encoder Windows has.
 - Linux: `libopenh264`, with Cisco's own binary, so that Cisco's H.264 patent licence for it applies (https://www.openh264.org/BINARY_LICENSE.txt). The app does not ship it. On the first start the app asks, in a plain dialog, whether to download it from `ciscobinary.openh264.org` (about 0.6 MB); it checks the file against a SHA-256 pinned in `app/src/openh264.ts`, keeps it in the app's data folder, and checks it again at each start. Help > "OpenH264 Video Codec provided by Cisco Systems, Inc." turns it off and on, as Cisco's licence requires, and Cisco's licence text is in the notices. ffmpeg links to `lib/libopenh264.so.8`, a loader of uRun's (`app/scripts/openh264-loader.c`) that has OpenH264's name and entry points and none of its code, and opens Cisco's binary from the link `URUN_OPENH264_LIBRARY` names (it exists only while the codec is downloaded and on, so switching takes effect at the next encode). Without it, ffmpeg runs, and only an H.264 encode says why it cannot. `URUN_LIVE_OPENH264=on` or `off` answers the question for a script.
 
-`URUN_LIVE_H264_ENCODER` names an encoder instead (`libx264`, `h264_videotoolbox`, `h264_mf`, `libopenh264`). Help > FFmpeg Notice and Source… opens `NOTICE.txt`: the licence, where the source is, and the written offer. The libraries can be replaced with your own build of FFmpeg. The Linux build has x11grab only if the machine that builds it has libxcb's headers, and no PulseAudio or ALSA. sox is not bundled.
+`URUN_LIVE_H264_ENCODER` names an encoder instead (`libx264`, `h264_videotoolbox`, `h264_mf`, `libopenh264`). Help > FFmpeg Notice and Source… opens `NOTICE.txt`: the licence, where the source is, and the written offer. The libraries can be replaced with your own build of FFmpeg. The Linux build has x11grab (building it needs libxcb's headers: `libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev libxcb-shape0-dev`), and no PulseAudio or ALSA. sox is not bundled.
 
 
 The app logs how it started omp and what omp said to `omp.log` in its logs folder (`~/Library/Logs/uRun Live/` on macOS), rewritten at each launch. The page's code is not logged.
@@ -97,7 +97,7 @@ Builds and tests run in a uRun sandbox or in CI, not on shared machines.
 cd app
 npm ci
 npm run typecheck && npm test
-npm run package          # release/<platform>-unpacked; downloads the pinned omp and FFmpeg's source into build/omp-cache and build/ffmpeg-cache, and builds ffmpeg here (a few minutes; needs xz for `tar`, and gcc, make and pkg-config on Linux)
+npm run package          # release/<platform>-unpacked; downloads the pinned omp and FFmpeg's source into build/omp-cache and build/ffmpeg-cache, and builds ffmpeg here (a few minutes; needs xz for `tar`, and on Linux gcc, make, pkg-config and libxcb's headers)
 npm run dist             # dmg + zip (macOS), AppImage + deb (Linux), nsis (Windows)
 node scripts/smoke-test-packaged-app.mjs <packaged binary> [--call]
 ```
