@@ -28,15 +28,15 @@ const SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?";
 const ASK: Record<Device, { title: string; detail: string }> = {
 	microphone: {
 		title: "Let uRun Live hear you?",
-		detail: "To talk with your agent, uRun Live needs to use your microphone. Your Mac will ask you next: choose OK.",
+		detail: "To talk with your agent, uRun Live needs to use your microphone. Your Mac will ask you next: choose Allow.",
 	},
 	camera: {
 		title: "Show your camera to your agent?",
-		detail: "uRun Live uses your camera only while you have it turned on in the call. Your Mac will ask you next: choose OK.",
+		detail: "uRun Live uses your camera only while you have it turned on in the call. Your Mac will ask you next: choose Allow.",
 	},
 	screen: {
 		title: "Let uRun Live see your screen?",
-		detail: "To show your screen to your agent, uRun Live needs Screen Recording. Your Mac will ask you next: choose OK. You may have to reopen uRun Live afterwards.",
+		detail: "To show your screen to your agent, uRun Live needs Screen Recording. Your Mac will ask you next: choose Open System Settings and turn on uRun Live. You may have to reopen uRun Live afterwards.",
 	},
 };
 
