@@ -193,6 +193,8 @@ export interface OmpServer {
 	readonly child: ChildProcess;
 	/** Resolves with the page's link once omp serves it; rejects with what omp said when it cannot. */
 	readonly page: Promise<string>;
+	/** Aborts the coding agent's current turn (work the call handed it); the call goes on. */
+	abort(): void;
 	stop(): void;
 }
 
@@ -316,6 +318,9 @@ export function startOmp(options: OmpOptions): OmpServer {
 	return {
 		child,
 		page,
+		abort() {
+			send({ type: "abort" });
+		},
 		stop() {
 			// Closing stdin is omp's clean shutdown; the extension stops the call and the page server.
 			child.stdin?.end();

@@ -55,10 +55,22 @@ Electron's global shortcuts report only key presses, never releases, so push to 
 - If the hook cannot load, the menu says Push to Talk Unavailable and shows why. The rest of the app keeps working.
 - macOS also uses ⌃Space to switch input sources when you have more than one. That still happens when you hold the key.
 
+## Fast mode, stop, show and hide
+
+Three more shortcuts work from any app, and each has an item in the Call menu:
+
+| Shortcut | Does |
+| --- | --- |
+| ⌘⇧⌥F (Ctrl+Shift+Alt+F) | Turns ⚡ fast mode on or off, like the page's ⚡ button. A bot without fast mode ignores it. |
+| ⌘⇧⌥X (Ctrl+Shift+Alt+X) | Stops what the coding agent is doing: it aborts the current turn of the omp the app started (RPC `abort`). The call goes on. |
+| ⌘⇧⌥U (Ctrl+Shift+Alt+U) | Brings the call window to the front, or hides it if it is already in front. The call goes on while the window is hidden. |
+
+Stop does not use Esc, as Skydive's double Esc does. A global Esc would stop every other app from getting Esc. If the page comes from an omp you started yourself, or from `URUN_LIVE_PAGE_URL`, the app cannot reach that agent. Stop then tells you to stop it where it runs.
+
 ## Shortcut settings
 
-All three shortcuts are set in `settings.json` in the app's user data folder (on macOS, `~/Library/Application Support/uRun Live/`):
-- `shortcuts.bar` and `shortcuts.mic` take [Electron accelerators](https://www.electronjs.org/docs/latest/api/accelerator). If a shortcut is taken, the app falls back to the default. If both are taken, only the menu item works.
+Shortcuts are set in `settings.json` in the app's user data folder (on macOS, `~/Library/Application Support/uRun Live/`):
+- `shortcuts.bar`, `.mic`, `.fast`, `.stop` and `.window` take [Electron accelerators](https://www.electronjs.org/docs/latest/api/accelerator). If one is taken, the app falls back to the default. If both are taken, only the menu item works.
 - `shortcuts.talk` takes modifiers plus Space, a letter, a digit or F1–F24, for example `"Alt+F5"`. `""` turns push to talk off.
 
 ## Build
