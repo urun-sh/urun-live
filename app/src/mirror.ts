@@ -1,8 +1,8 @@
 /**
  * The shared screen's mirror: a small window on top of other apps showing the bot's screen with
- * the agent's pointer and ⚡ marks on it (page/src/screenMirror.tsx renders it). The screen the
- * agent drives is the bot's browser or the call's own desktop, never this machine's display, so
- * its marks are drawn on its picture, never over this machine's apps.
+ * the agent's pointer and ⚡ marks on it (page/src/screenMirror.tsx renders it). It mirrors the
+ * screen the page shares, the bot's browser or the call's own desktop, so the marks are drawn on
+ * that picture, never over this machine's apps.
  *
  * The page opens it as a popup named MIRROR_WINDOW while a screen is shared; this file lets that
  * one popup through, places it and shows it only while the call window is not in front (the stage

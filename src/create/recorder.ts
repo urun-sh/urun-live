@@ -19,6 +19,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { clipCodecArgs, h264Encoder } from "../h264-encoder";
 import { run } from "./run";
 
 /** How much of the stream is kept: the longest a shot can wait to be cut, with room. */
@@ -244,7 +245,7 @@ export class ShotRecorder {
 					"-f", "h264", "-i", "pipe:0",
 					...audioIn,
 					"-vf", `trim=start_frame=${skip}:end_frame=${skip + count},setpts='(${slot})/(${fps}*TB)',fps=${fps}`,
-					"-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", fps, "-pix_fmt", "yuv420p",
+					...clipCodecArgs(h264Encoder(), fps),
 					"-af", "apad", "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
 					"-t", seconds.toFixed(3), "-movflags", "+faststart", tmp,
 				],

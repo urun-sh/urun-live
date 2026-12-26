@@ -44,10 +44,23 @@ function screenHint(screen: CallScreen): string {
 The caller is on a video call with you and can watch your screen. When the task needs a web browser, call set_screen_share with target "browser" first and use the browser it returns; when it needs anything else on a desktop ("use the computer to ..."), call set_screen_share with target "computer" first, then use the computer helpers in eval. Turn a share off when the caller asks you to stop sharing.${now ? ` ${now}` : ""}`;
 }
 
+/** The meeting a call joined as a guest. */
+export interface CallMeeting {
+	url: string;
+}
+
+/** The meeting hint for a call that joined a meeting: the meeting's own chat. */
+function meetingHint(meeting: CallMeeting): string {
+	return `
+
+The call is a meeting you joined (${meeting.url}). meeting_chat posts in the meeting's own chat, which everyone in the meeting sees: use it for links, code and anything that reads badly aloud, and to answer a request that came from the meeting chat ("[meeting chat]") or asks for the answer in chat. Then keep the spoken final message to one short line, such as "I posted the link in the chat."`;
+}
+
 /** Wraps a spoken request for the coding agent so its final message is written to be read aloud.
- *  `screen`: the call's screen share, on a call whose caller can watch it. */
-export function voiceRequestPrompt(request: string, screen?: CallScreen): string {
-	const hint = screen ? screenHint(screen) : "";
+ *  `screen`: the call's screen share, on a call whose caller can watch it. `meeting`: the meeting
+ *  the call joined. */
+export function voiceRequestPrompt(request: string, screen?: CallScreen, meeting?: CallMeeting): string {
+	const hint = (screen ? screenHint(screen) : "") + (meeting ? meetingHint(meeting) : "");
 	return `<voice-request>
 The user said this out loud through the voice interface (speech-to-text, so expect small transcription errors: a name or site that sounds like a well-known one, such as "Rennet" for Reddit, most likely is that one):
 
@@ -55,6 +68,12 @@ ${request}
 
 Do the work, then end with a short final message written to be spoken aloud: plain sentences, no markdown, no code blocks, no long lists, no raw paths. Lead with the outcome.${hint}
 </voice-request>`;
+}
+
+/** A message someone posted in the meeting's own chat, as the voice agent gets it: a turn marked as chat. */
+export function meetingChatItem(from: string, text: string): string {
+	return `[meeting chat] ${from} wrote in the meeting's chat: ${text}
+(Answer out loud. When they ask for the answer in the chat, or it needs a link, code or anything that reads badly aloud, delegate it: the coding agent can post in the meeting chat.)`;
 }
 
 /** Wraps the coding agent's final message when it is handed back to the voice session. */
