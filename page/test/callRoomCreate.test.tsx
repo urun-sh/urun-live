@@ -133,6 +133,18 @@ describe("CallRoom Create mode", () => {
     expect(container.querySelector(".oc-monitor")).toBeNull();
   });
 
+  it("moves the program monitor to the bot's seek, opening it if it is shut", async () => {
+    const onNotice = await liveCall();
+    await act(async () => onNotice({ type: "create-timeline", timeline }));
+    await act(async () => onNotice({ type: "create-seek", clip: "clip2", clipTime: 2, at: 7 }));
+    expect(container.querySelector(".oc-monitor")?.textContent).toContain("Loading Shot clip2");
+    expect(container.querySelector(".oc-monitor")?.textContent).toContain("0:07 / 0:10");
+
+    await act(async () => onNotice({ type: "create-seek", clip: "clip1", clipTime: 1, at: 1 }));
+    expect(container.querySelector(".oc-monitor")?.textContent).toContain("Loading Shot clip1");
+    expect(container.querySelector(".oc-monitor")?.textContent).toContain("0:01 / 0:10");
+  });
+
   it("opens a ready export with a Download of its file", async () => {
     const onNotice = await liveCall();
     await act(async () => onNotice({ type: "create-timeline", timeline }));

@@ -342,6 +342,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       case "create-timeline":
         if (!notice.timeline.on) setMonitor(null);
         return setCreate(notice.timeline);
+      case "create-seek":
+        // The monitor opens at the bot's time, or moves there: a new key remounts ProgramMonitor at `at`.
+        return setMonitor({ source: { kind: "program", at: notice.at }, key: Date.now() });
       case "create-media": {
         if (createUrls.current.has(notice.id)) return;
         const url = URL.createObjectURL(notice.blob);
