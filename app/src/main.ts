@@ -12,7 +12,8 @@
  * A global shortcut opens the "control computer" bar (bar.ts): what the caller types there goes to
  * the page as a `say` command (preload.ts), and from the page into the call as their chat. Others
  * mute the mic, turn ⚡ on or off, stop the agent's turn and show or hide the window; a held key
- * (talk.ts) unmutes the mic while held: push to talk.
+ * (talk.ts) unmutes the mic while held: push to talk. While the bot shares a screen and the window
+ * is not in front, a small mirror of that screen stays on top of other apps (mirror.ts).
  */
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
@@ -28,6 +29,7 @@ import { type Device, decide, explanation, type Grant, GRANTS } from "./consent.
 import { extensionNeeds } from "./extension-needs.ts";
 import { ffmpegName, withBundledFfmpeg } from "./ffmpeg.ts";
 import { COMMAND_CHANNEL } from "./ipc";
+import { attachMirror, isMirror, mirrorOptions } from "./mirror";
 import { install as installOpenH264, linkPath, OPENH264_CREDIT, setEnabled as setOpenH264Enabled } from "./openh264.ts";
 import { loadKey, storeKey } from "./keychain";
 import {
@@ -591,6 +593,7 @@ function createWindow(): BrowserWindow {
 		},
 	});
 	win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+		if (isMirror(url, frameName)) return { action: "allow", overrideBrowserWindowOptions: mirrorOptions(win) };
 		if (process.platform === "darwin" && frameName === BAR_WINDOW && sameOrigin(win.webContents.getURL())) {
 			return { action: "allow", overrideBrowserWindowOptions: barOptions() };
 		}
@@ -599,7 +602,8 @@ function createWindow(): BrowserWindow {
 	});
 	// The bar stands in for the window while it is behind the app being worked in. macOS 27 also brings the window to the
 	// front for a click on the bar, so the bar stays until that click is over: hidden sooner, its button never gets it.
-	win.webContents.on("did-create-window", bar => {
+	win.webContents.on("did-create-window", (bar, { url, frameName }) => {
+		if (isMirror(url, frameName)) return attachMirror(win, bar);
 		bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 		let hiding: NodeJS.Timeout | undefined;
 		// The call's own buttons may still show behind the other app: the bar goes above them, not over them.

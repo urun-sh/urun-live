@@ -32,25 +32,17 @@ import {
   type CallNotice,
 } from "./callHost";
 import {
-  captionAnchor,
-  CIRCLE_D,
-  BOX_H,
-  BOX_W,
-  CURSOR,
   DEFAULT_MARK_STYLE,
-  arrowPath,
-  freehandPath,
   loadMarkStyle,
   MARK_COLORS,
   MARK_STYLE_KEY,
   type MarkStyle,
-  SCREEN_H,
-  SCREEN_W,
   type ScreenOverlay,
   TEXT_SCALES,
-  TEXT_SIZE,
 } from "./screenOverlay";
 import type { DesktopBridge, DesktopCommand } from "./desktop";
+import { type Pointer, ScreenMarks } from "./screenMarks";
+import { ScreenMirror } from "./screenMirror";
 
 type Phase = "connecting" | "live" | "ended";
 type Line = { who: "you" | "bot"; text: string };
@@ -89,10 +81,6 @@ const SAID_MARKS = ["fast-line", "fast-caption"];
 const TRAIL_FROM = 0.08;
 /** A trail is gone this long after it starts (its dot and ring fade well before), reduced motion or not. */
 const TRAIL_MS = 1_200;
-
-/** The agent's pointer on the shared screen, 0-1 of its frame; `trail` is its last flight to a click. */
-type Pointer = { x: number; y: number; clicks: number; trail?: Trail };
-type Trail = { seq: number; fromX: number; fromY: number; x: number; y: number };
 
 type Shape = { width: number; height: number };
 type PickOption = { id: string; label: string; hint?: string };
@@ -225,6 +213,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const [screenShape, setScreenShape] = useState<Shape | null>(null);
   /** The shared screen video's frame size, once it plays. */
   const [screenFrame, setScreenFrame] = useState<Shape | null>(null);
+  /** The caller closed the desktop app's mirror of the shared screen: it stays shut until the next share. */
+  const [mirrorClosed, setMirrorClosed] = useState(false);
   const aspectWrap = useRef<HTMLDivElement | null>(null);
   const selfDrag = useCornerDrag();
   const presentMain = useRef<HTMLDivElement | null>(null);
@@ -600,6 +590,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const sendInput = useCallback((input: HostInput) => call.current?.sendInput(input), []);
   const typing = useCallback(() => typingField.current, []);
   useControlKeyboard(driving, sendInput, typing);
+  useEffect(() => {
+    if (!presenting) setMirrorClosed(false);
+  }, [presenting]);
   // The caller's own click or key on the bot's screen takes it, as the toolbar does: control first, then the press.
   const takeWith = useCallback((input: HostInput) => {
     setClaimed(true);
@@ -640,8 +633,6 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   );
   const shownTab = tabs.list.find((tab) => tab.id === tabs.shown);
   const browserShown = screen.source === "browser";
-  // Marks are in the frame's pixels: the video's own size once it plays.
-  const frame = screenFrame ?? { width: SCREEN_W, height: SCREEN_H };
   // The browser's own pointer shows on the browser only; a trail (the agent's next click) on either screen.
   const cursor = pointer && !driving && browserShown ? pointer : null;
   const trail = pointer && !driving ? pointer.trail : undefined;
@@ -890,71 +881,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
                     playsInline
                     aria-label={`${botName}'s screen`}
                   />
-                  {cursor || trail || overlays.length > 0 ? (
-                    // The shared screen is fit whole in the stage, so its frame is this box. Nothing in
-                    // it takes a tap (pointer-events: none): clicks reach the stage under it.
-                    <div
-                      className="oc-screenmap"
-                      aria-hidden="true"
-                      style={
-                        {
-                          "--oc-sar": frame.width / frame.height,
-                          ...(markStyle.color ? { "--oc-mark": markStyle.color } : {}),
-                        } as CSSProperties
-                      }
-                    >
-                      {overlays.length > 0 ? (
-                        <>
-                          <svg
-                            className="oc-overlays"
-                            viewBox={`0 0 ${frame.width} ${frame.height}`}
-                            preserveAspectRatio="none"
-                          >
-                            {overlays.map((mark) => (
-                              <OverlayMark key={mark.id} mark={mark} style={markStyle} />
-                            ))}
-                          </svg>
-                          {overlays.map((mark) =>
-                            mark.text ? <MarkCaption key={mark.id} mark={mark} style={markStyle} frame={frame} /> : null,
-                          )}
-                        </>
-                      ) : null}
-                      {trail ? (
-                        <Fragment key={`trail-${trail.seq}`}>
-                          <svg className="oc-trail" viewBox="0 0 1 1" preserveAspectRatio="none">
-                            <line
-                              x1={trail.fromX}
-                              y1={trail.fromY}
-                              x2={trail.x}
-                              y2={trail.y}
-                              pathLength={1}
-                              vectorEffect="non-scaling-stroke"
-                            />
-                          </svg>
-                          <span
-                            className="oc-trail-dot"
-                            style={
-                              {
-                                left: `${trail.x * 100}%`,
-                                top: `${trail.y * 100}%`,
-                                "--oc-dx": trail.fromX - trail.x,
-                                "--oc-dy": trail.fromY - trail.y,
-                              } as CSSProperties
-                            }
-                          />
-                          <span className="oc-aim" style={{ left: `${trail.x * 100}%`, top: `${trail.y * 100}%` }} />
-                        </Fragment>
-                      ) : null}
-                      {cursor ? (
-                        <span className="oc-cursor" style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}>
-                          {cursor.clicks > 0 ? <i key={cursor.clicks} /> : null}
-                          <svg viewBox="0 0 24 24">
-                            <path d={CURSOR} />
-                          </svg>
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : null}
+                  <ScreenMarks frame={screenFrame} cursor={cursor} trail={trail} marks={overlays} markStyle={markStyle} />
                 </>
               }
             >
@@ -1320,6 +1247,19 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
           onClose={() => toggleChat(false)}
         />
       ) : null}
+
+      {desktop && presenting && screenStream && !mirrorClosed ? (
+        <ScreenMirror
+          title={`${botName}'s screen`}
+          stream={screenStream}
+          frame={screenFrame}
+          cursor={cursor}
+          trail={trail}
+          marks={overlays}
+          markStyle={markStyle}
+          onClose={() => setMirrorClosed(true)}
+        />
+      ) : null}
     </main>
   );
 }
@@ -1575,103 +1515,6 @@ function Control(props: {
         </span>
       ) : null}
     </button>
-  );
-}
-
-/** A mark's stroke is this wide at most, in screen pixels, whatever width the agent asks for. */
-const MARK_STROKE_MAX = 4;
-/** A caption pill's type at the agent's default size and the caller's M, in screen pixels; and its bounds. */
-const PILL_PX = 12;
-const PILL_MIN_PX = 11;
-const PILL_MAX_PX = 22;
-
-/** One mark's shape, in screen-frame pixels: circle centred on (x, y), arrow to (x + w, y + h), box from
- *  its top-left, freehand through its points; a text mark has no shape, only its caption. Thin, with a
- *  soft glow; ⚡'s own marks (not the agent's) fade their shape within 600 ms, and its circle is a target:
- *  a hairline ring inside corner brackets that close on it. The caller's colour, when they picked one,
- *  wins over the agent's. */
-function OverlayMark({ mark, style }: { mark: ScreenOverlay; style: MarkStyle }) {
-  const fleeting = mark.by !== "agent";
-  const look: CSSProperties = {
-    color: style.color ?? mark.color,
-    strokeWidth: mark.width ? Math.min(mark.width, MARK_STROKE_MAX) : undefined,
-  };
-  let shape: ReactNode = null;
-  switch (mark.shape) {
-    case "circle": {
-      const r = (mark.w ?? CIRCLE_D) / 2;
-      shape = (
-        <>
-          <circle cx={mark.x} cy={mark.y} r={r} />
-          {fleeting ? <path className="oc-brackets" d={bracketsPath(mark.x, mark.y, r)} /> : null}
-        </>
-      );
-      break;
-    }
-    case "box":
-      shape = <rect x={mark.x} y={mark.y} width={mark.w ?? BOX_W} height={mark.h ?? BOX_H} rx={8} />;
-      break;
-    case "freehand":
-      shape = <path d={freehandPath(mark.points ?? [])} />;
-      break;
-    case "arrow": {
-      const { x2, y2, head } = arrowPath(mark);
-      shape = (
-        <>
-          <line x1={mark.x} y1={mark.y} x2={x2} y2={y2} />
-          <polyline points={head} />
-        </>
-      );
-      break;
-    }
-  }
-  return (
-    <g className="oc-mark" data-shape={mark.shape} data-fleeting={fleeting ? "true" : undefined} style={look}>
-      {shape}
-    </g>
-  );
-}
-
-/** Four corner brackets round a circle of radius r at (x, y): the corners of the square it fits in, so
- *  they reach no lower than the circle and its caption keeps clear; each arm 40% of r long. */
-function bracketsPath(x: number, y: number, r: number): string {
-  const s = r;
-  const a = r * 0.4;
-  return [
-    [-1, -1],
-    [1, -1],
-    [1, 1],
-    [-1, 1],
-  ]
-    .map(([dx, dy]) => {
-      const cx = x + dx * s;
-      const cy = y + dy * s;
-      return `M${cx} ${cy - dy * a}L${cx} ${cy}L${cx - dx * a} ${cy}`;
-    })
-    .join("");
-}
-
-/** A mark's text: one short line in a small translucent pill beside its shape (never over it), or a
- *  text mark's at its point; sized by the agent's size and the caller's text scale. */
-function MarkCaption({ mark, style, frame }: { mark: ScreenOverlay; style: MarkStyle; frame: Shape }) {
-  const at = captionAnchor(mark, frame.height);
-  const px = (PILL_PX * (mark.size ?? TEXT_SIZE) * style.textScale) / TEXT_SIZE;
-  return (
-    <span
-      className="oc-pill"
-      data-shape={mark.shape}
-      data-place={at.place}
-      style={
-        {
-          left: `${(at.x / frame.width) * 100}%`,
-          top: `${(at.y / frame.height) * 100}%`,
-          fontSize: `${Math.round(Math.min(PILL_MAX_PX, Math.max(PILL_MIN_PX, px)))}px`,
-          ...((style.color ?? mark.color) ? { "--oc-mark": style.color ?? mark.color } : {}),
-        } as CSSProperties
-      }
-    >
-      {mark.text}
-    </span>
   );
 }
 

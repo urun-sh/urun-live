@@ -67,6 +67,14 @@ Three more shortcuts work from any app, and each has an item in the Call menu:
 
 Stop does not use Esc, as Skydive's double Esc does. A global Esc would stop every other app from getting Esc. If the page comes from an omp you started yourself, or from `URUN_LIVE_PAGE_URL`, the app cannot reach that agent. Stop then tells you to stop it where it runs.
 
+## Screen mirror
+
+While the bot shares a screen (its browser or the call's own desktop) and the call window is hidden, minimized or behind another app, a small mirror of that screen stays on top of your other apps. It is on every desktop, full-screen apps included. It shows the agent's pointer on the browser and the agent's marks (box, circle, arrow, freehand, text). The marks land on what they point at because they are drawn on the screen's own picture.
+
+The app never draws the marks over your own apps. The mirror hides when the call window comes to the front, where the stage shows the same screen. You can move it and resize it. Once you close it, it stays closed until the next share.
+
+The page renders the mirror into a same-origin popup (`page/src/screenMirror.tsx`), so the stream plays there just as it does on the stage. The app lets that one popup through by its name (`MIRROR_WINDOW`), then places it and shows or hides it (`app/src/mirror.ts`).
+
 ## Shortcut settings
 
 Shortcuts are set in `settings.json` in the app's user data folder (on macOS, `~/Library/Application Support/uRun Live/`):
