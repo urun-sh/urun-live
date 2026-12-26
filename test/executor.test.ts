@@ -116,6 +116,7 @@ function harness(options: { check?: (action: StepAction) => boolean | undefined;
 	};
 	const done = Promise.withResolvers<void>();
 	const woke = Promise.withResolvers<string>();
+	const failed = Promise.withResolvers<string>();
 	const surface: Surface = {
 		run: async action => {
 			record(`run ${action.kind}`);
@@ -130,9 +131,10 @@ function harness(options: { check?: (action: StepAction) => boolean | undefined;
 			return options.sense ? options.sense(until) : true;
 		},
 		wake: text => woke.resolve(text),
+		failed: text => failed.resolve(text),
 		onDone: () => done.resolve(),
 	});
-	return { log, reached, executor, done: done.promise, woke: woke.promise };
+	return { log, reached, executor, done: done.promise, woke: woke.promise, failed: failed.promise };
 }
 
 describe("Executor", () => {
@@ -193,6 +195,23 @@ describe("Executor", () => {
 		blocked.resolve();
 		await done;
 		expect(log).toEqual(["run keys.press", "run keys.type", "sense C?"]);
+	});
+
+	it("a module's program runs and replaces the program running, whatever wrote it", async () => {
+		const blocked = Promise.withResolvers<void>();
+		const { log, reached, executor, done } = harness({ check: () => true, run: action => (action.kind === "keys.press" ? blocked.promise : Promise.resolve()) });
+		executor.feed('```python\nstep("old1", until="A?", do=lambda: keys.press("Enter"))\nstep("old2", until="B?", do=lambda: dom.click("button", "Old"))\ndone()\n```\n');
+		await reached(1);
+		executor.run('step("new", until="C?", do=lambda: keys.type("new"))\ndone()');
+		blocked.resolve();
+		await done;
+		expect(log).toEqual(["run keys.press", "run keys.type", "sense C?"]);
+	});
+
+	it("a module's failing step reports the bare reason, not a wake for the planner", async () => {
+		const { executor, failed } = harness({ check: action => action.kind !== "dom.fill" });
+		executor.run(PROGRAM.split("\n").slice(2, -2).join("\n"));
+		expect(await failed).toBe(`step "to" did not work: the page does not show it: Does the To field show a@b.c?. Steps that worked: compose.`);
 	});
 
 	it("runs a step's list of actions in order and bare overlays with no check", async () => {

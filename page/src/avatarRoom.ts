@@ -4,7 +4,8 @@
 // viewer leg on the SDK's own transport pick, QUIC/WebTransport first and WebRTC where the browser or network has no
 // QUIC, as the console's LTX playground. Either way the room's "video" and "audio" arrive as media tracks (on QUIC, the
 // SDK's WebCodecs canvas and WebAudio bridges), and the page plays them; so the avatar's lips and voice come from one
-// room and never cross the call host. Once the
+// room and never cross the call host. On QUIC the SDK plays the voice itself into the context the page hands it, and the
+// audio track is only its bridge (roomVoice.ts, direct-out): the page never plays that track again. Once the
 // video plays the page tells the bot (`avatar-direct {room, on:true}`), which stops sending the
 // avatar down the bridge; a leg that fails or ends says `on:false` and the bridge carries it again.
 import { joinRealtimeVideo, type SfuRoomGrant } from "@urun-sh/openai/realtime-video";
@@ -63,9 +64,11 @@ export function browserReceivesH264(): boolean {
 }
 
 export function joinAvatarRoom(grant: SfuRoomGrant, events: AvatarRoomEvents): AvatarRoom {
-  const video = joinRealtimeVideo(grant);
+  // The voice first: on QUIC the SDK plays into its context, which the voice mutes.
+  const voice = roomVoice(true, true);
   // No transport claim: the SDK negotiates QUIC first, as the console's LTX playground.
-  const voice = roomVoice(true);
+  const video = joinRealtimeVideo(grant, voice.context ? { audioPlayout: { audioContext: voice.context } } : {});
+  const audio = video.stream("audio");
   let direct = false;
   let left = false;
 
@@ -90,8 +93,8 @@ export function joinAvatarRoom(grant: SfuRoomGrant, events: AvatarRoomEvents): A
     if (track.muted) track.addEventListener("unmute", show, { once: true });
     else show();
   });
-  const offAudio = video.stream("audio").on("track", (track) => {
-    if (!left) voice.play(track, () => events.onAudioBlocked());
+  const offAudio = audio.on("track", (track) => {
+    if (!left) voice.play(track, () => events.onAudioBlocked(), audio.directOut);
   });
   const offPhase = video.session.onPhase((phase) => {
     if (phase.name === "error" || phase.name === "unavailable") stopDirect();

@@ -16,6 +16,10 @@ vi.mock("../src/callHost", () => ({
       setBotVideo() {},
       setAspect() {},
       setShare: (target: string, on: boolean) => sent.push({ type: "share", target, on }),
+      setControl: (human: boolean) => sent.push({ type: "control", human }),
+      showTab: (id: string) => sent.push({ type: "tab", id }),
+      closeTab: (id: string) => sent.push({ type: "tab-close", id }),
+      sendInput: (input: object) => sent.push({ type: "input", ...input }),
       resumeAudio: async () => {},
       hangUp() {},
     };
@@ -71,7 +75,7 @@ describe("CallRoom screen share", () => {
     const screen = screenEl();
     expect(screen?.classList.contains("oc-screen")).toBe(true);
     expect(screen?.closest(".oc-stage")).not.toBeNull();
-    expect(container.querySelector(".oc-presenting")?.textContent).toBe("Mira is presentingPull request #42");
+    expect(container.querySelector(".oc-presenting")?.textContent).toBe("Mira has controlPull request #42");
     const film = container.querySelector(".oc-film")!;
     expect(film.querySelector('.oc-tile[aria-label="Mira\'s video"] .oc-avatar')).not.toBeNull();
     expect(film.querySelector(".oc-self")).not.toBeNull();
@@ -91,6 +95,45 @@ describe("CallRoom screen share", () => {
     expect(screenEl()).toBeNull();
     expect(container.querySelector(".oc-film")).toBeNull();
     expect(container.querySelector('.oc-stage[aria-label="Mira\'s video"] > .oc-avatar')).not.toBeNull();
+  });
+
+  it("a key on the page takes the bot's screen with that key, and the stage names who drives", async () => {
+    const onNotice = await liveCall();
+    await act(async () => {
+      onNotice({ type: "screen", on: true, title: "Sign in", source: "browser" });
+      onNotice(screenStream);
+    });
+    const key = (type: string, key: string, code: string) =>
+      act(async () => void document.body.dispatchEvent(new KeyboardEvent(type, { key, code, bubbles: true })));
+
+    await key("keydown", "a", "KeyA");
+    await key("keyup", "a", "KeyA");
+    expect(sent).toEqual([
+      { type: "control", human: true },
+      { type: "input", kind: "key", action: "down", key: "a", code: "KeyA", mods: 0 },
+      { type: "input", kind: "key", action: "up", key: "a", code: "KeyA", mods: 0 },
+    ]);
+    await act(async () => onNotice({ type: "control", human: true, source: "browser" }));
+    expect(container.querySelector(".oc-presenting")?.textContent).toBe("You're controlling Mira's browser");
+
+    // The bot took the screen back (the caller, idle, talked to it).
+    await act(async () => onNotice({ type: "control", human: false }));
+    expect(container.querySelector(".oc-presenting b")?.textContent).toBe("Mira has control");
+  });
+
+  it("Escape and keys in the page's own fields leave the bot's screen alone", async () => {
+    const onNotice = await liveCall();
+    await act(async () => {
+      onNotice({ type: "screen", on: true, source: "browser" });
+      onNotice(screenStream);
+    });
+    const field = document.createElement("input");
+    container.appendChild(field);
+    await act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", bubbles: true }));
+    });
+    expect(sent).toEqual([]);
   });
 });
 
@@ -209,5 +252,43 @@ describe("CallRoom full screen", () => {
     await presentBrowser();
     expect(button("Full screen")).toBeNull();
     expect(button("Stop sharing")).not.toBeNull();
+  });
+});
+
+describe("CallRoom browser tabs", () => {
+  const tabs = [
+    { id: "t1", title: "Pull request", url: "https://github.com/pr/42" },
+    { id: "t2", title: "Docs", url: "https://docs.example" },
+  ];
+
+  async function twoTabs() {
+    const onNotice = await liveCall();
+    await act(async () => {
+      onNotice({ type: "share", browser: true, computer: false });
+      onNotice({ type: "screen", on: true, title: "Pull request", source: "browser" });
+      onNotice(screenStream);
+      onNotice({ type: "tabs", tabs, shown: "t1", back: false, forward: false });
+    });
+  }
+
+  it("closes a tab from its x and leaves the shown tab alone", async () => {
+    await twoTabs();
+    expect(container.querySelectorAll(".oc-tab-close")).toHaveLength(2);
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Close Docs"]')!.click());
+    expect(sent).toContainEqual({ type: "tab-close", id: "t2" });
+    expect(sent).not.toContainEqual(expect.objectContaining({ type: "tab" }));
+  });
+
+  it("closes a tab on a middle click, and shows it on a left click", async () => {
+    await twoTabs();
+    const docsWrap = container.querySelectorAll<HTMLElement>(".oc-tabwrap")[1];
+    await act(async () => {
+      docsWrap.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    });
+    expect(sent).toContainEqual({ type: "tab-close", id: "t2" });
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".oc-tab")!.click());
+    expect(sent).toContainEqual({ type: "tab", id: "t1" });
+    expect(sent.map((message) => JSON.stringify(message)).filter((text) => text.includes('"tab-close"'))).toHaveLength(1);
   });
 });

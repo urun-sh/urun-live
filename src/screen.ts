@@ -18,12 +18,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type Act, type BrowserTab, runBrowserAct, runDesktopAct } from "./act";
 import { ACTIVITY_DRAIN, ACTIVITY_SCRIPT, ACTIVITY_WORLD, type BrowserActivity, parseDrain } from "./browser-activity";
+import { screenEncoderArgs } from "./h264-encoder";
 import { BrowserInputMapper, DesktopInput, type HumanInput } from "./human-input";
 
 export const SCREEN_WIDTH = 1920;
 export const SCREEN_HEIGHT = 1080;
 export const SCREEN_FPS = 15;
-/** Average rate x264 aims for; a still screen spends less, text in motion stays sharp up to the cap. */
+/** Average rate the encoder aims for; a still screen spends less, text in motion stays sharp up to the cap. */
 const H264_KBPS = 4000;
 const H264_MAX_KBPS = 6000;
 /** Chromium prints its DevTools endpoint within this long, or the browser share fails. A cold
@@ -226,18 +227,7 @@ export class AccessUnitSplitter {
 
 /** ffmpeg arguments: MJPEG frames in at 15 fps (or X display `display` grabbed), H.264 access units out on stdout. */
 export function encoderArgs(display?: string): string[] {
-	// No probing: the input is known, and probing would hold the first frames for seconds.
-	const source = display
-		? ["-f", "x11grab", "-draw_mouse", "1", "-framerate", String(SCREEN_FPS), "-video_size", `${SCREEN_WIDTH}x${SCREEN_HEIGHT}`, "-i", display]
-		: ["-f", "image2pipe", "-c:v", "mjpeg", "-framerate", String(SCREEN_FPS), "-i", "-"];
-	return [
-		"-loglevel", "error", "-probesize", "32", "-analyzeduration", "0", "-fflags", "nobuffer", ...source,
-		"-vf", `scale=${SCREEN_WIDTH}:${SCREEN_HEIGHT}:force_original_aspect_ratio=decrease,pad=${SCREEN_WIDTH}:${SCREEN_HEIGHT}:(ow-iw)/2:(oh-ih)/2,format=yuv420p`,
-		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "baseline", "-level", "4.1",
-		"-threads", "2", "-b:v", `${H264_KBPS}k`, "-maxrate", `${H264_MAX_KBPS}k`, "-bufsize", `${H264_MAX_KBPS}k`,
-		"-g", String(SCREEN_FPS * 2), "-bf", "0", "-x264-params", "aud=1:repeat-headers=1",
-		"-flush_packets", "1", "-f", "h264", "pipe:1",
-	];
+	return screenEncoderArgs({ width: SCREEN_WIDTH, height: SCREEN_HEIGHT, fps: SCREEN_FPS, kbps: H264_KBPS, maxKbps: H264_MAX_KBPS, gop: SCREEN_FPS * 2, display });
 }
 
 /** The page target to show: the newest one opened or navigated off a blank page, else the newest page. */
@@ -453,6 +443,8 @@ export class ScreenShare {
 	/** A still of the shown source as JPEG (base64), for the agent to see what the caller did. */
 	async snapshot(): Promise<string | undefined> {
 		if (this.#shown === "browser") {
+			// A tab being attached (a navigation to another site) is the one about to show: wait for it, as browserTab does.
+			if (this.#attaching) await this.#attached;
 			const cdp = this.#cdp;
 			const sessionId = this.#active?.sessionId;
 			if (!cdp || !sessionId) return undefined;

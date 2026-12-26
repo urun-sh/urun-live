@@ -38,7 +38,8 @@ export type SessionRoom = {
   readonly room: string;
   /** The same room's fresh token: the leg's next redial presents it. */
   refresh(grant: SfuRoomGrant): void;
-  /** The caller's mic, published into the room once it exists. */
+  /** The caller's mic, published into the room once it exists; null takes it out of the room (the
+   *  hub takes the bot's own mic audio again once no browser publishes). */
   setMic(track: MediaStreamTrack | null): void;
   /** The bot's `session-voice`: plays (true) or mutes the session's voice. */
   setVoice(on: boolean): void;
@@ -58,7 +59,8 @@ export function joinSessionRoom(grant: SfuRoomGrant, events: SessionRoomEvents):
   let voiceDirect = false;
   let voicePlays = false;
   let micUp = false;
-  let micAsked = false;
+  /** The track the room was asked to publish, until it is taken out. */
+  let micAsked: MediaStreamTrack | null = null;
   /** False from a failed leg until it is live again (the SDK republishes the mic on its redial). */
   let legUp = true;
   let left = false;
@@ -113,11 +115,24 @@ export function joinSessionRoom(grant: SfuRoomGrant, events: SessionRoomEvents):
       video.session.refreshGrant(next);
     },
     setMic(track) {
-      if (!track || micAsked || left) return;
-      micAsked = true;
+      if (left || track === micAsked) return;
+      if (!track) {
+        micAsked = null;
+        micUp = false;
+        syncVoice();
+        void voiceStream.detach().catch(() => undefined);
+        return;
+      }
+      if (micAsked) return;
+      micAsked = track;
       // A mic the room refuses stays on the bridge.
       voiceStream.attach(track).then(
         () => {
+          // Taken out while it was being published: take it out again now that the room has it.
+          if (micAsked !== track) {
+            if (!micAsked) void voiceStream.detach().catch(() => undefined);
+            return;
+          }
           micUp = true;
           syncVoice();
         },
