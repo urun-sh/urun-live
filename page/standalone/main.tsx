@@ -35,7 +35,7 @@ if (root) {
       unreachable="uRun Live's call page stopped. Open uRun Live again."
       onAgain={callAgain}
       speak={speak}
-      videoPrice="90 credits ($0.09) a second"
+      videoPrice="5,400 credits ($5.40) a minute"
       ownScreen={macApp ? { price: "80 credits ($0.08) more a minute" } : undefined}
     />,
   );

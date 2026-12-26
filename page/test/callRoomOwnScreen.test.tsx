@@ -77,3 +77,32 @@ it("says in the bar what fast mode does and asks, mutes and stops from it, and c
   await notice({ type: "ended", reason: "done" });
   expect(bar.close).toHaveBeenCalled();
 });
+
+it("shows one reconnecting state, in the header and the bar, with no hint", async () => {
+  await notice({ type: "status", text: "reconnecting…" });
+  expect(container.querySelector(".oc-conn")?.textContent).toBe("Reconnecting…");
+  expect(bar.document.querySelector("p")?.textContent).toBe("Reconnecting…");
+  expect(container.querySelector(".oc-hint")).toBeNull();
+  expect(container.querySelector(".oc-note")).toBeNull();
+});
+
+it("offers what fixes a microphone that is off, and a new key in place of calling again", async () => {
+  const links = () => [...container.querySelectorAll(".oc-ended a")].map((link) => link.getAttribute("href"));
+  await notice({ type: "ended", reason: "Your microphone is turned off for uRun Live. Turn it on, then call again." });
+  expect(links()).toEqual(["urun-live://grant?grant=microphone", "urun-live://reopen"]);
+  await notice({ type: "ended", reason: "uRun did not accept your API key. Close uRun Live and open it again to enter a new one." });
+  expect(links()).toEqual(["urun-live://switch-account"]);
+});
+
+it("starts a new caption line after a speaker's pause", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
+  await notice({ type: "transcript", who: "you", text: "write " });
+  now.mockReturnValue(11_000);
+  await notice({ type: "transcript", who: "you", text: "hello." });
+  now.mockReturnValue(14_000);
+  await notice({ type: "transcript", who: "you", text: "Open a new note" });
+  expect([...container.querySelectorAll(".oc-captions p")].map((line) => line.textContent)).toEqual([
+    "You write hello.",
+    "You Open a new note",
+  ]);
+});

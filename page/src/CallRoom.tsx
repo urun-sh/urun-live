@@ -52,7 +52,8 @@ import {
 } from "./screenOverlay";
 
 type Phase = "connecting" | "live" | "ended";
-type Line = { who: "you" | "bot"; text: string };
+/** `at`: when its latest words came. */
+type Line = { who: "you" | "bot"; text: string; at: number };
 type LogLine = { id: number; kind: "step" | "action"; text: string };
 /** A chat message; the caller's own is "sending" until the bot echoes its id, "failed" if the call had no socket. */
 type ChatMessage = { key: string; who: "you" | "bot"; text: string; at: number; state: "sending" | "sent" | "failed" };
@@ -79,6 +80,11 @@ type CallRoomProps = {
 const CAPTION_LINES = 2;
 /** The action log shows this many lines, each for this long. */
 const LOG_LINES = 3;
+/** A speaker quiet for this long starts a new caption line. */
+const CAPTION_PAUSE_MS = 2_000;
+const CREDITS_URL = "https://console.urun.sh/settings/credits";
+/** The extension's words while it gets a lost call back. */
+const RECONNECTING = "reconnecting…";
 const LOG_LINE_MS = 12_000;
 /** ⚡'s marks that are words to the caller: what it is doing or asking, and what came of it. */
 const SAID_MARKS = ["fast-line", "fast-caption"];
@@ -259,15 +265,17 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         setPhase("live");
         setStatus("Connected");
         return setLiveSince(Date.now());
-      case "transcript":
+      case "transcript": {
+        const at = Date.now();
         return setLines((current) => {
           const last = current[current.length - 1];
           const next =
-            last && last.who === notice.who
-              ? [...current.slice(0, -1), { who: last.who, text: last.text + notice.text }]
-              : [...current, { who: notice.who, text: notice.text }];
+            last && last.who === notice.who && at - last.at < CAPTION_PAUSE_MS
+              ? [...current.slice(0, -1), { who: last.who, text: last.text + notice.text, at }]
+              : [...current, { who: notice.who, text: notice.text, at }];
           return next.slice(-CAPTION_LINES);
         });
+      }
       case "video-stream":
         return setBotStream(notice.stream);
       case "screen-stream":
@@ -388,6 +396,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         call.current = null;
         setPhase("ended");
         setStatus(notice.reason);
+        // The clock ticks once a second: the call's length is read at its end.
+        setNow(Date.now());
         if (!notice.hungUp) speak?.(notice.reason);
         setSelfStream(null);
         setBotStream(null);
@@ -538,6 +548,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   function pickVoice(id: string) {
     setVoiceMenu(false);
     if (!voices || id === voices.speaking) return;
+    // "input" copies the caller's own voice: ask before it is made.
+    if (id === "input" && !window.confirm("Copy your voice? uRun's voice server makes the copy from the last 3 s you said on this call."))
+      return;
     call.current?.setVoice(id);
     setPendingVoice(id);
   }
@@ -592,6 +605,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
 
   const said = SAID_MARKS.map((id) => overlays.find((mark) => mark.id === id)?.text).find(Boolean);
   const note = sentence(ownScreen && said ? said : status);
+  const reconnecting = phase === "live" && status === RECONNECTING;
+  /** Only uRun Live's app can take a new key; elsewhere "Call again" stays. */
+  const newKey = ownScreen !== undefined && status.includes("did not accept your API key");
 
   // An ended call shows only why it ended.
   const botTile = phase === "ended" ? null : botVideoOn ? (
@@ -633,8 +649,13 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   );
   const stageNotes = (
     <>
-      {phase === "live" && note !== "Connected" ? <p className="oc-note">{note}</p> : null}
-      {ownScreen && !presenting && !botVideoOn ? (
+      {phase === "live" && note !== "Connected" && !reconnecting ? (
+        <p className="oc-note">
+          {chatText(note)}
+          <Fixes text={note} app={ownScreen !== undefined} />
+        </p>
+      ) : null}
+      {ownScreen && !presenting && !botVideoOn && !reconnecting ? (
         <p className="oc-hint">
           {phase === "connecting"
             ? sentence(status)
@@ -679,7 +700,22 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       {phase === "ended" ? (
         <div className="oc-ended">
           <p>{chatText(sentence(status))}</p>
-          {onAgain ? (
+          {status === "You hung up." ? (
+            <>
+              {liveSince ? <small>Call length {clock}</small> : null}
+              {ownScreen ? (
+                <a href={CREDITS_URL} target="_blank" rel="noopener noreferrer">
+                  See your credits
+                </a>
+              ) : null}
+            </>
+          ) : null}
+          <Fixes text={status} app={ownScreen !== undefined} />
+          {newKey ? (
+            <a className="oc-again" href="urun-live://switch-account">
+              Enter a new key
+            </a>
+          ) : onAgain ? (
             <button type="button" className="oc-again" onClick={onAgain}>
               Call again
             </button>
@@ -738,9 +774,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
     >
       <header className="oc-top">
         <span className="oc-name">{botName}</span>
-        <span className="oc-conn" role="status" data-phase={phase}>
+        <span className="oc-conn" role="status" data-phase={reconnecting ? "connecting" : phase}>
           <i aria-hidden="true" />
-          {phase === "live" ? `Connected · ${clock}` : phase === "ended" ? "Call ended" : ownScreen ? "Connecting" : status}
+          {reconnecting ? "Reconnecting…" : phase === "live" ? `Connected · ${clock}` : phase === "ended" ? "Call ended" : ownScreen ? "Connecting" : status}
         </span>
       </header>
 
@@ -1265,11 +1301,12 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
 
       {ownScreen && phase === "live" ? (
         <CallBar
-          text={sentence(said ?? (agent === "working" ? "working" : status === "Connected" ? "listening" : status))}
+          text={sentence(reconnecting ? status : (said ?? (agent === "working" ? "working" : status === "Connected" ? "listening" : status)))}
           working={agent !== "idle"}
           muted={shown.mic === "muted"}
           onMute={toggleMic}
           onStop={() => call.current?.controlAgent("stop")}
+          onHangUp={() => call.current?.hangUp()}
         />
       ) : null}
 
@@ -1302,6 +1339,35 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
 
 /** A status as a line of its own. The name uRun keeps its small u. */
 const sentence = (text: string) => (text.startsWith("uRun") ? text : text.charAt(0).toUpperCase() + text.slice(1));
+
+/** The buttons that fix what `text` says is wrong. The `urun-live://` ones are uRun Live's app's own (`app`). */
+function Fixes({ text, app }: { text: string; app: boolean }) {
+  const micOff = /microphone is turned off/i.test(text);
+  // A rejected key also says to open the app again: a new key is what fixes that one.
+  const reopen =
+    micOff ||
+    (!text.includes("did not accept your API key") &&
+      /Screen Recording|reopen uRun Live|open uRun Live again|close uRun Live and open it again/i.test(text));
+  return (
+    <>
+      {text.includes(CREDITS_URL) ? (
+        <a className="oc-again" href={CREDITS_URL} target="_blank" rel="noopener noreferrer">
+          Add credits
+        </a>
+      ) : null}
+      {app && micOff ? (
+        <a className="oc-again" href="urun-live://grant?grant=microphone">
+          Open Microphone Settings
+        </a>
+      ) : null}
+      {app && reopen ? (
+        <a className="oc-again" href="urun-live://reopen">
+          Reopen uRun Live
+        </a>
+      ) : null}
+    </>
+  );
+}
 
 type Corner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 

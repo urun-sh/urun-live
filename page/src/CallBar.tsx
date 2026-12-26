@@ -7,10 +7,17 @@ import { createPortal } from "react-dom";
 export const BAR_WINDOW = "urun-live-bar";
 
 /**
- * The call over the app being worked in: what the bot is doing or asking, Mute, and Stop while it works. A window of
- * its own, drawn by this page, for as long as it is mounted.
+ * The call over the app being worked in: what the bot is doing or asking, Mute, Stop while it works, and Hang up. A
+ * window of its own, drawn by this page, for as long as it is mounted.
  */
-export function CallBar(props: { text: string; working: boolean; muted: boolean; onMute: () => void; onStop: () => void }): ReactNode {
+export function CallBar(props: {
+  text: string;
+  working: boolean;
+  muted: boolean;
+  onMute: () => void;
+  onStop: () => void;
+  onHangUp: () => void;
+}): ReactNode {
   const [bar, setBar] = useState<Window | null>(null);
   useEffect(() => {
     const opened = window.open("about:blank", BAR_WINDOW);
@@ -38,6 +45,9 @@ export function CallBar(props: { text: string; working: boolean; muted: boolean;
           Stop
         </button>
       ) : null}
+      <button type="button" className="oc-bar-hangup" onClick={props.onHangUp}>
+        Hang up
+      </button>
     </main>,
     bar.document.body,
   );
