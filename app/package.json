@@ -1,7 +1,7 @@
 {
 	"name": "urun-live-app",
 	"productName": "uRun Live",
-	"version": "0.1.0",
+	"version": "0.1.2",
 	"private": true,
 	"description": "uRun Live desktop app: the local omp call page in its own window.",
 	"author": "uRun <noreply@urun.sh>",
@@ -13,8 +13,10 @@
 		"build": "node scripts/build.mjs",
 		"typecheck": "tsc --noEmit",
 		"test": "node --test \"test/*.test.ts\"",
-		"start": "npm run build && electron .",
+		"start": "npm run build && npm run stage:omp && npm run stage:ffmpeg && electron .",
 		"stage:extension": "node scripts/stage-extension.mjs",
+		"stage:omp": "node scripts/stage-omp.mjs",
+		"stage:ffmpeg": "node scripts/stage-ffmpeg.mjs",
 		"package": "npm run build && npm run stage:extension && electron-builder --dir --publish never",
 		"dist": "npm run build && npm run stage:extension && electron-builder --publish never",
 		"smoke": "node scripts/smoke-test-packaged-app.mjs"
@@ -24,9 +26,11 @@
 		"electron": "44.2.0",
 		"electron-builder": "26.15.3",
 		"esbuild": "0.28.2",
+		"seek-bzip": "2.0.0",
 		"typescript": "5.9.3"
 	},
 	"build": {
+		"extends": "file:scripts/tag-version.mjs",
 		"appId": "sh.urun.live",
 		"productName": "uRun Live",
 		"executableName": "urun-live",
@@ -44,15 +48,17 @@
 			}
 		],
 		"mac": {
+			"icon": "build/icon.icns",
+			"executableName": "uRun Live",
 			"artifactName": "urun-live-${version}-${os}-${arch}.${ext}",
 			"identity": "-",
 			"hardenedRuntime": false,
 			"entitlements": "build/entitlements.mac.plist",
-			"entitlementsInherit": "build/entitlements.mac.plist",
+			"entitlementsInherit": "build/entitlements.mac.inherit.plist",
 			"category": "public.app-category.productivity",
 			"extendInfo": {
-				"NSMicrophoneUsageDescription": "uRun Live listens to you on a call with your agent.",
-				"NSCameraUsageDescription": "uRun Live shows your camera to your agent when you turn it on."
+				"NSMicrophoneUsageDescription": "uRun Live listens to you during a call.",
+				"NSCameraUsageDescription": "uRun Live sees your camera during a call when you turn it on."
 			},
 			"target": ["dmg", "zip"]
 		},

@@ -11,16 +11,29 @@ type FakeRoom = {
   refreshed: unknown[];
   /** Tracks published into the room, by stream name. */
   attached: [string, unknown][];
+  /** Mics taken out of the room. */
+  detached: number;
   /** What the room answers a mic publish with. */
   attachResult: Promise<void>;
   phase: (phase: { name: string }) => void;
   disconnected: boolean;
 };
 
-const { rooms, stills } = vi.hoisted(() => ({
+const { rooms, stills, mics } = vi.hoisted(() => ({
   rooms: [] as FakeRoom[],
   /** Camera stills the page takes, each with its handler and whether it was stopped. */
   stills: [] as { maxChars: number; onStill: (data: string) => void; stopped: boolean }[],
+  /** Mics whose audio goes to the bot on the socket. */
+  mics: [] as { track: unknown; stopped: boolean }[],
+}));
+vi.mock("../src/micFrames", () => ({
+  micFrames: (track: unknown) => {
+    const mic = { track, stopped: false };
+    mics.push(mic);
+    return () => {
+      mic.stopped = true;
+    };
+  },
 }));
 vi.mock("../src/cameraStills", () => ({
   cameraStills: (_stream: unknown, maxChars: number, onStill: (data: string) => void) => {
@@ -39,6 +52,7 @@ vi.mock("@urun-sh/openai/realtime-video", () => ({
       negotiated: [],
       refreshed: [],
       attached: [],
+      detached: 0,
       attachResult: Promise.resolve(),
       phase: () => {},
       disconnected: false,
@@ -61,6 +75,9 @@ vi.mock("@urun-sh/openai/realtime-video", () => ({
         attach: (track: unknown) => {
           room.attached.push([name, track]);
           return room.attachResult;
+        },
+        detach: async () => {
+          room.detached++;
         },
       }),
       disconnect: () => {
@@ -134,8 +151,11 @@ class FakePeer {
   async setLocalDescription() {
     this.localDescription = { sdp: "answer" };
   }
+  /** What the page put on the peer's audio sender (the mic), in order. */
+  micSent: unknown[] = [];
   getTransceivers() {
-    return [];
+    const sender = { replaceTrack: async (track: unknown) => void this.micSent.push(track) };
+    return [{ mid: "0", direction: "recvonly", receiver: { track: { kind: "audio" } }, sender }];
   }
   async getStats() {
     return new Map();
@@ -145,10 +165,32 @@ class FakePeer {
 
 const grant = { url: "https://sfu.lax.example", token: "viewer-1", gen: 1, room: "voice-1" };
 const screenTrack = { kind: "video", muted: false, addEventListener() {} };
-/** The room gets its own copy of the mic: ⚡ fast mode and mute silence it there. */
+/** The room gets its own copy of the mic: mute silences it there, ⚡ fast mode with a peer takes it out. */
 const roomMicTrack = { kind: "audio", enabled: true, stop() {} };
-const micTrack = { kind: "audio", enabled: true, stop() {}, clone: () => roomMicTrack };
+const micTrack = { kind: "audio", enabled: true, stop() {}, addEventListener() {}, clone: () => roomMicTrack };
 const voiceTrack = { kind: "audio", muted: false };
+/** A mic track the device can take back: `end()` ends it and its copies, and fires `ended` unless `notify` is false. */
+class FakeMicTrack extends EventTarget {
+  kind = "audio";
+  enabled = true;
+  readyState = "live";
+  copies: FakeMicTrack[] = [];
+  clone() {
+    const copy = new FakeMicTrack();
+    this.copies.push(copy);
+    return copy;
+  }
+  stop() {
+    this.readyState = "ended";
+  }
+  end(notify = true) {
+    this.readyState = "ended";
+    this.copies.forEach((copy) => copy.end(false));
+    if (notify) this.dispatchEvent(new Event("ended"));
+  }
+}
+/** Mics the device hands out after the first, in order: the renewed mics. */
+const nextMics: Promise<FakeMediaStream>[] = [];
 let notices: CallNotice[];
 
 /** The call the last openCall started. */
@@ -177,7 +219,9 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 beforeEach(() => {
   rooms.length = 0;
+  nextMics.length = 0;
   stills.length = 0;
+  mics.length = 0;
   FakeAudio.all = [];
   FakePeer.all = [];
   roomMicTrack.enabled = true;
@@ -186,7 +230,7 @@ beforeEach(() => {
   vi.stubGlobal("Audio", FakeAudio);
   vi.stubGlobal("RTCPeerConnection", FakePeer);
   vi.stubGlobal("navigator", {
-    mediaDevices: { getUserMedia: (constraints: { video?: unknown }) => (constraints.video ? cameraStream : micStream) },
+    mediaDevices: { getUserMedia: (constraints: { video?: unknown }) => (constraints.video ? cameraStream : (nextMics.shift() ?? micStream)) },
   });
 });
 
@@ -272,6 +316,43 @@ describe("callHost session room: voice", () => {
     expect(roomVoice()?.muted).toBe(true);
   });
 
+  it("takes a new mic when the device ends the mic during a long mute, so the caller is heard after the unmute", async () => {
+    const first = new FakeMicTrack();
+    const second = new FakeMicTrack();
+    nextMics.push(Promise.resolve(new FakeMediaStream([first])), Promise.resolve(new FakeMediaStream([second])));
+    const socket = openCall();
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await settle();
+    expect(rooms[0].attached.at(-1)?.[1]).toBe(first.copies[0]);
+
+    call.mute(true);
+    // The device takes the mic back while the caller is muted; the page asks for the next mic at once.
+    first.end();
+    expect(notices).toContainEqual({ type: "mic", live: false });
+    await settle();
+    expect(notices.at(-1)).toEqual({ type: "mic", live: true });
+
+    call.mute(false);
+    expect(rooms[0].attached.at(-1)?.[1]).toBe(second.copies[0]);
+    expect(second.copies[0].enabled).toBe(true);
+  });
+
+  it("renews a mic that ended without its event when the caller unmutes", async () => {
+    const first = new FakeMicTrack();
+    const second = new FakeMicTrack();
+    nextMics.push(Promise.resolve(new FakeMediaStream([first])), Promise.resolve(new FakeMediaStream([second])));
+    const socket = openCall();
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await settle();
+
+    call.mute(true);
+    first.end(false);
+    call.mute(false);
+    await settle();
+    expect(rooms[0].attached.at(-1)?.[1]).toBe(second.copies[0]);
+    expect(second.copies[0].enabled).toBe(true);
+  });
+
   it("hands the voice back to the bridge when the room's leg fails, and takes it again once it is live", async () => {
     const socket = openCall();
     socket.receive({ type: "room", ...grant, expiresAt: 1 });
@@ -302,21 +383,62 @@ describe("callHost session room: voice", () => {
     expect(voiceFrames(socket)).toEqual([]);
   });
 
-  it("silences the room's copy of the mic while ⚡ fast mode is on or the mic is muted", async () => {
+  it("moves the mic from the room to the host's held peer while ⚡ fast mode is on", async () => {
     const socket = openCall();
+    socket.receive({ type: "rtc.offer", sdp: "offer", iceServers: [], camera: "2" });
     socket.receive({ type: "room", ...grant, expiresAt: 1 });
     await micStream;
+    await rooms[0].attachResult;
+    rooms[0].tracks.get("audio")?.(voiceTrack);
+    expect(voiceFrames(socket)).toEqual([{ type: "voice-direct", room: "voice-1", on: true }]);
+    expect(FakePeer.all).toEqual([]);
+
     socket.receive({ type: "fast", on: true });
-    expect(roomMicTrack.enabled).toBe(false);
+    await settle();
+    // Rooms first held the peer; ⚡ answers it so the mic reaches the bot at all.
+    expect(FakePeer.all).toHaveLength(1);
+    expect(socket.sent.filter((frame) => frame.type === "rtc.answer")).toEqual([{ type: "rtc.answer", sdp: "answer" }]);
+    expect(FakePeer.all[0].micSent.at(-1)).toBe(micTrack);
+    // The room's copy leaves the room: the hub drops the bot's mic audio while a browser publishes any.
+    expect(rooms[0].detached).toBe(1);
+    expect(voiceFrames(socket).at(-1)).toEqual({ type: "voice-direct", room: "voice-1", on: false });
+
     socket.receive({ type: "fast", on: false });
+    expect(rooms[0].attached).toHaveLength(2);
     expect(roomMicTrack.enabled).toBe(true);
+    await rooms[0].attachResult;
+    await settle();
+    expect(voiceFrames(socket).at(-1)).toEqual({ type: "voice-direct", room: "voice-1", on: true });
+    expect(FakePeer.all[0].micSent.at(-1)).toBe(null);
+  });
+
+  it("silences the room's copy of the mic while it is muted, and takes it out while ⚡ has it on the peer", async () => {
+    const socket = openCall();
+    socket.receive({ type: "rtc.offer", sdp: "offer", iceServers: [], camera: "2" });
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await micStream;
     call.mute(true);
     expect(roomMicTrack.enabled).toBe(false);
     socket.receive({ type: "fast", on: true });
+    expect(rooms[0].detached).toBe(1);
     call.mute(false);
-    expect(roomMicTrack.enabled).toBe(false);
+    expect(rooms[0].attached).toHaveLength(1);
     socket.receive({ type: "fast", on: false });
+    expect(rooms[0].attached).toHaveLength(2);
     expect(roomMicTrack.enabled).toBe(true);
+  });
+
+  it("keeps the mic in the room under ⚡ on a host that offers no peer, and sends the bot its audio on the socket", async () => {
+    const socket = openCall();
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await micStream;
+    expect(mics).toEqual([]);
+    socket.receive({ type: "fast", on: true });
+    expect(roomMicTrack.enabled).toBe(true);
+    expect(rooms[0].detached).toBe(0);
+    expect(mics).toEqual([{ track: micTrack, stopped: false }]);
+    socket.receive({ type: "fast", on: false });
+    expect(mics).toEqual([{ track: micTrack, stopped: true }]);
   });
 });
 

@@ -40,7 +40,7 @@ export type ServerEvent =
 	| { type: "error"; code: string; message: string; errorType: string }
 	| { type: "other"; wireType: string };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 

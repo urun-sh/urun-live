@@ -72,4 +72,13 @@ describe("callHost fast mode", () => {
       { type: "overlay", id: "o1", overlay: null },
     ]);
   });
+
+  it("draws ⚡'s checklist as ☐/☑ lines from its items, and drops one with nothing to list", () => {
+    const { socket } = openCall();
+    socket.receive({ type: "overlay", id: "l1", shape: "checklist", x: 40, y: 60, items: ["Red second hand", "Bold bars"], done: [true, false], text: "stale" });
+    socket.receive({ type: "overlay", id: "l2", shape: "checklist", x: 40, y: 60, items: [] });
+    expect(notices.filter((notice) => notice.type === "overlay")).toEqual([
+      { type: "overlay", id: "l1", overlay: { id: "l1", shape: "checklist", x: 40, y: 60, text: "☑ Red second hand\n☐ Bold bars" } },
+    ]);
+  });
 });

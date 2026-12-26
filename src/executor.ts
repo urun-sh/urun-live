@@ -25,7 +25,7 @@
  * earlier program and watcher the moment it parses.
  */
 
-import { ProgramStream, parseStatement, type Statement, type Step, type StepAction } from "./program";
+import { type ProgramEvent, ProgramStream, parseStatement, type Statement, type Step, type StepAction } from "./program";
 
 /** The voice session's model while fast mode is on: the planner. */
 export const PLANNER_MODEL = "s2s-fastmode";
@@ -50,7 +50,10 @@ export interface ExecutorOptions {
 	sense(until: string): Promise<boolean>;
 	/** Tells the planner why its program stopped; it answers with a program for the rest. */
 	wake(text: string): void;
-	onDone(): void;
+	/** Why a module's program stopped: `step "x" did not work: …`. */
+	failed(text: string): void;
+	/** A program reached done(): a module's, or the planner's. */
+	onDone(module: boolean): void;
 	log?(line: string): void;
 }
 
@@ -63,6 +66,8 @@ interface Run {
 	stopped: boolean;
 	/** Reached done(); its `when` watchers keep watching. */
 	finished: boolean;
+	/** A module's program ({@link Executor.run}): it reports its end to `failed` and `onDone(true)`. */
+	module: boolean;
 }
 
 /** Runs the planner's programs as they stream: statements in order, each acting the moment it parses. */
@@ -80,11 +85,20 @@ export class Executor {
 
 	/** The planner's reply text as it arrives. */
 	feed(delta: string): void {
-		for (const event of this.#stream.feed(delta)) {
+		this.#ingest(this.#stream.feed(delta), false);
+	}
+
+	/** Runs one module's program (front-door.ts) after cancelling the programs running: it replaces them. */
+	run(program: string): void {
+		this.#ingest(new ProgramStream().feed(`\`\`\`python\ncancel()\n${program}\n\`\`\`\n`), true);
+	}
+
+	#ingest(events: Iterable<ProgramEvent>, module: boolean): void {
+		for (const event of events) {
 			if (event.kind === "start") {
 				// A new program runs after the ones before it: the caller's next clause.
 				this.#runs = this.#runs.filter(run => !run.stopped);
-				this.#runs.push({ confirms: [], steps: [], lastUntil: undefined, stopped: false, finished: false });
+				this.#runs.push({ confirms: [], steps: [], lastUntil: undefined, stopped: false, finished: false, module });
 			} else if (event.kind === "statement") {
 				const run = this.#runs.at(-1);
 				if (!run) continue;
@@ -233,13 +247,18 @@ export class Executor {
 		if (run.lastUntil !== undefined && !(await this.#o.sense(run.lastUntil).catch(() => false))) return this.#fail(run, "done", `the screen does not show: ${run.lastUntil}`);
 		if (run.stopped) return;
 		run.finished = true;
-		this.#o.onDone();
+		this.#o.onDone(run.module);
 	}
 
 	#fail(run: Run, step: string, why: string): void {
 		if (run.stopped) return;
 		run.stopped = true;
 		this.#o.log?.(`[fast loop] step ${step}: ${why}`);
+		if (run.module) {
+			// A finished module already reported its result; a `when` it left watching fails quietly.
+			if (!run.finished) this.#o.failed(`step "${step}" did not work: ${why}. Steps that worked: ${run.steps.join(", ") || "none"}.`);
+			return;
+		}
 		this.#o.wake(`[fast loop] step "${step}" did not work: ${why}. Steps that worked: ${run.steps.join(", ") || "none"}. Answer with a new program for the rest of the task.`);
 	}
 }
