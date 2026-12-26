@@ -6,13 +6,38 @@
 
 1. `URUN_LIVE_PAGE_URL`, if set.
 2. An omp you started that already serves the page. `/urun-live page` writes its link to `urun-live-page.json` in the agent dir (owner-only, removed when that omp exits).
-3. Otherwise the app starts its own omp: `omp --mode rpc --no-extensions -e <app>/urun-live/src/index.ts --cwd <folder>`, and sends it `/urun-live page`. The app sets `URUN_LIVE_PAGE_FILE`, so that omp writes the link there and opens no browser. The app answers omp's dialogs with "cancelled" and shows omp's warnings if no page comes.
+3. Otherwise the app starts an omp: `omp --mode rpc --no-extensions -e <app>/urun-live/src/index.ts -e <app>/urun-models/index.ts --model urun/<model> --cwd <folder>`, and sends it `/urun-live page`. The app sets `URUN_LIVE_PAGE_FILE`, so that omp writes the link there and opens no browser. The app answers omp's dialogs with "cancelled". If omp exits, finishes `/urun-live page` without a page, or serves none within 10 s, the window says in plain words that uRun Live could not start, with a Retry button. What omp said and the path of the app's log are behind its Details. Nothing the window says to a caller mentions omp.
+
+A first launch asks for nothing but the uRun API key. With no `URUN_API_KEY` (the app's or the login shell's) and no key file, the window shows a page that opens the console in the browser, to create an account or to sign in, on its API keys page (`https://console.urun.sh/settings/api-keys`, the page `urun login` opens). When the caller comes back from there, the app reads the clipboard and takes a copied uRun key; the page also has a masked field to paste one. The key is checked with one `GET /v1/models`, kept encrypted with the operating system's store (the macOS Keychain, through Electron's `safeStorage`; where there is none the key is not saved and is asked for again next time), and passed to omp as `URUN_API_KEY`. It is never written to a file in plain text nor to the log.
+
+The window then shows the credits left on the account (`GET https://api.urun.sh/v1/cli/credits`) and what a call costs, before the first call. Later starts read the credits again: a key uRun no longer knows is asked for again, and an account with none left gets a page that says so, with a link to add some. The Account menu shows the credits and changes the account. With a key from the environment or the key file none of this is shown. The prices are in `app/src/account.ts`.
+
+The agent's model needs no second login: the uRun key is the login. The app's own omp extension (`app/urun-models/index.ts`, shipped as `Resources/urun-models/`) registers uRun's inference endpoint (`https://inference.urun.sh/v1`, OpenAI-compatible chat completions; `URUN_BASE_URL` overrides) as the provider `urun`, with the key read from `URUN_API_KEY`. Its models are the text models of the key's own `GET /v1/models` with a context window of at least 32768 (speech and perception models are left out), those serving now first, and reasoning is passed as uRun accepts it (`low`, `medium`, `xhigh`). At each start the app asks that listing once (4 s) and starts omp with `--model urun/<first model>`; `URUN_LIVE_MODEL` names another (`urun/<id>`). If uRun does not answer, the app starts omp without `--model` and omp picks for itself; `qwen3.8-27b:nvfp4` is built in, so there is always one to pick. The app never reads or edits `~/.omp/agent/models.yml`.
 
 The app ships its own copy of the extension (`src/`, `page/dist`, `video/` and their production dependencies). The page and the extension it talks to therefore always come from one commit. `--no-extensions` keeps an installed urun-live plugin from registering `/urun-live` twice.
 
-omp itself is not bundled. The app looks for it on the login shell's PATH, because an app opened from Finder only gets launchd's PATH. `URUN_LIVE_OMP` overrides the path. The folder the agent works in is picked on first launch (File > Change Agent Folder…, or `URUN_LIVE_WORKSPACE`). omp uses your own agent dir (`~/.omp/agent`), so its models, keys and sessions are yours, and so is the agent's home (`<agent dir>/urun-live/home`, see the README): the app's omp and yours share memory and skills, and the app's call resumes the Home Chat. `OmpOptions.agentHome` in `app/src/omp.ts` is where an agent dir of the app's own would be passed.
+`URUN_LIVE_EXTENSION_DIR=<folder> npm run stage:extension` packages another build of the extension instead: a folder with `src/index.ts` and its dependencies installed, copied as it is beside this repo's call page. An `app.json` in it says what it asks of the app (`app/src/extension-needs.ts`):
 
-The window shows only the page's origin. Other links open in your browser. The page gets the microphone, the camera, fullscreen and clipboard writes, and no other permission.
+- `env`: variables for its omp.
+- `ownScreen: true`: it acts on this computer's own screen. On macOS the app then asks, before the call page, for Accessibility, Screen Recording and the microphone, on one page that shows which are on. macOS gives them to uRun Live, and its omp, a child of the app, acts under them. It does not attach to another omp, which would not have them.
+
+The extension's side programs need a node: the app sets `URUN_LIVE_NODE` to `Resources/node-shim.sh`, which runs the app's own runtime as node.
+
+The app bundles omp: a pinned release (`OMP_VERSION` in `app/scripts/stage-omp.mjs`, checked against the SHA-256 pinned there) in `Resources/omp/`, signed with the rest of the app. It needs no omp installed. It starts a system omp only when you configure one: `URUN_LIVE_OMP`, or `"omp": "<path>"` in `settings.json` in the app's user data folder (`~/Library/Application Support/uRun Live/` on macOS).
+
+An app opened from Finder only gets launchd's environment, so the app takes the environment of your login shell (`$SHELL -ilc`), killed after 5 s if it does not answer: a `URUN_API_KEY` or model key exported in `~/.zshrc` reaches its omp, and so does the PATH with sox and ffmpeg. The folder the agent works in is the app's own `workspace` folder in its user data (`~/Library/Application Support/uRun Live/workspace` on macOS), created on first launch; File > Choose Agent Folder… (or `URUN_LIVE_WORKSPACE`) picks another, and File > Use the Default Agent Folder goes back. omp uses your own agent dir (`~/.omp/agent`), so its models, keys and sessions are yours, and so is the agent's home (`<agent dir>/urun-live/home`, see the README): the app's omp and yours share memory and skills, and the app's call resumes the Home Chat. omp still needs a model it can use: a login in that agent dir, or a provider's key in the environment. `OmpOptions.agentHome` in `app/src/omp.ts` is where an agent dir of the app's own would be passed.
+
+The app also bundles ffmpeg, an LGPL build with no GPL or non-free part (the app is MIT, and libx264 is GPL), dynamically linked in `Resources/ffmpeg/` (`bin/ffmpeg` and its libraries, `LICENSE.txt`, `NOTICE.txt`). `app/scripts/stage-ffmpeg.mjs` builds it from FFmpeg's release tarball (SHA-256 pinned) on the machine that packages, for that machine's own OS and arch, so packaging needs gcc, make and pkg-config on Linux, the Xcode tools on macOS, and MSYS2 on Windows (GitHub's runners have it; the script installs gcc, make and nasm with pacman). The extension runs `ffmpeg` from PATH for screen share, the camera's stills and clips, so the app puts `Resources/ffmpeg/bin` first on its omp's PATH. No H.264 encoder is compiled in from a third party, and the extension (`src/h264-encoder.ts`) asks that ffmpeg what it has: libx264 if there is one (a system ffmpeg usually has), otherwise the operating system's:
+- macOS: `h264_videotoolbox`, Apple's.
+- Windows: `h264_mf`, Media Foundation's, the encoder Windows has.
+- Linux: `libopenh264`, with Cisco's own binary, so that Cisco's H.264 patent licence for it applies (https://www.openh264.org/BINARY_LICENSE.txt). The app does not ship it. On the first start the app asks, in a plain dialog, whether to download it from `ciscobinary.openh264.org` (about 0.6 MB); it checks the file against a SHA-256 pinned in `app/src/openh264.ts`, keeps it in the app's data folder, and checks it again at each start. Help > "OpenH264 Video Codec provided by Cisco Systems, Inc." turns it off and on, as Cisco's licence requires, and Cisco's licence text is in the notices. ffmpeg links to `lib/libopenh264.so.8`, a loader of uRun's (`app/scripts/openh264-loader.c`) that has OpenH264's name and entry points and none of its code, and opens Cisco's binary from the link `URUN_OPENH264_LIBRARY` names (it exists only while the codec is downloaded and on, so switching takes effect at the next encode). Without it, ffmpeg runs, and only an H.264 encode says why it cannot. `URUN_LIVE_OPENH264=on` or `off` answers the question for a script.
+
+`URUN_LIVE_H264_ENCODER` names an encoder instead (`libx264`, `h264_videotoolbox`, `h264_mf`, `libopenh264`). Help > FFmpeg Notice and Source… opens `NOTICE.txt`: the licence, where the source is, and the written offer. The libraries can be replaced with your own build of FFmpeg. The Linux build has x11grab only if the machine that builds it has libxcb's headers, and no PulseAudio or ALSA. sox is not bundled.
+
+
+The app logs how it started omp and what omp said to `omp.log` in its logs folder (`~/Library/Logs/uRun Live/` on macOS), rewritten at each launch. The page's code is not logged.
+
+The window shows only the page's origin. Other links open in your browser. The page gets the microphone, the camera, fullscreen and clipboard writes, and no other permission. On macOS, before the system asks for the microphone or the camera, a plain dialog says what it is for and that the Mac will ask next (Continue / Not now); if the caller has refused before, it says so and opens the Privacy pane in System Settings. The words are in `app/src/consent.ts`. Screen Recording has the same step in the handler for `getDisplayMedia`; the page does not call it today, since the screen the agent sees is the agent's own, so the app asks the Mac for Screen Recording only if that changes. Windows and Linux show nothing of their own.
 
 ## Control computer bar
 
@@ -44,14 +69,18 @@ Builds and tests run in a uRun sandbox or in CI, not on shared machines.
 cd app
 npm ci
 npm run typecheck && npm test
-npm run package          # release/<platform>-unpacked
+npm run package          # release/<platform>-unpacked; downloads the pinned omp and FFmpeg's source into build/omp-cache and build/ffmpeg-cache, and builds ffmpeg here (a few minutes; needs xz for `tar`, and gcc, make and pkg-config on Linux)
 npm run dist             # dmg + zip (macOS), AppImage + deb (Linux), nsis (Windows)
-node scripts/smoke-test-packaged-app.mjs <packaged binary> [--omp]
+node scripts/smoke-test-packaged-app.mjs <packaged binary> [--call]
 ```
 
-The smoke test launches the packaged app and asks its window over the DevTools protocol whether the call page is rendered. By default it serves `page/dist` itself. With `--omp`, the app starts omp as it would for a user.
+`npm start` runs the app from this checkout, with omp staged in `build/omp` by `npm run stage:omp` and ffmpeg in `build/ffmpeg` by `npm run stage:ffmpeg`.
+
+The smoke test launches the packaged app as on a clean machine (a fresh home, no omp configured) and asks its window over the DevTools protocol whether the call page is rendered, and the app's log whether the bundled omp served it. It also runs the ffmpeg in the app's resources, with only the system's PATH, through the screen share's command (the encoder the app names for the OS, checked for access-unit delimiters and parameter sets before every keyframe) and Create mode's clip command, and requires an LGPL build. Without `--call`, stand-in keys let omp start and serve the page; with `--call` and a real `URUN_API_KEY` it waits for the call to connect. On macOS it also re-signs a copy of the bundled omp ad hoc with the hardened runtime and `build/entitlements.mac.inherit.plist`, as a Developer ID build signs it, and proves that copy serves the page.
 
 ## CI
+
+The app's version is `app/package.json`'s, except on a build of an `app-vX.Y.Z` tag, where it is `X.Y.Z` (`app/scripts/tag-version.mjs`, an electron-builder parent config reading `GITHUB_REF_TYPE` and `GITHUB_REF_NAME`). Installers, update metadata and the app's own version all follow it, so `app-v0.1.2` ships `urun-live-0.1.2-*`. Keep `package.json` at the latest tag's version.
 
 `.github/workflows/desktop-app.yml` builds macOS arm64 and x64, Linux x64 and Windows x64 on pull requests that touch `app/` or the workflow, on `app-v*` tags and on demand. `docs/patches/desktop-app.yml` is where the bot proposes changes to it, since it cannot push workflows. Each job type-checks, tests, packages, smoke-tests the packaged app, checks the macOS signature, and uploads the installers with their update metadata (`latest-<os>-<arch>.yml`) and `SHA256SUMS`.
 
@@ -73,8 +102,8 @@ The workflow signs and notarizes once these repository secrets exist:
 | `APPLE_API_ISSUER` | The issuer ID from App Store Connect > Users and Access > Integrations |
 | `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` | Optional: a Windows code-signing certificate (.pfx) and its password |
 
-Signed builds turn on the hardened runtime with `app/build/entitlements.mac.plist` (JIT, microphone, camera).
+Signed builds turn on the hardened runtime with `app/build/entitlements.mac.plist` (JIT, microphone, camera) for the app, and `app/build/entitlements.mac.inherit.plist` for every other executable in it: Electron's helpers and the bundled omp. omp is a Bun executable that JITs and loads the native addon it extracts to `~/.omp/natives`, so that file adds `disable-executable-page-protection` and `disable-library-validation`. electron-builder signs `Resources/omp/omp` with the rest of the bundle, and notarization covers it.
 
 ## Updates
 
-electron-builder writes the update feed (`latest-*.yml`, publish target GitHub releases of urun-sh/urun-live) next to every installer. The app does not check for updates yet: on macOS, Squirrel only installs updates to an app signed with a Developer ID, so the updater is added together with signing.
+electron-builder writes the update feed (`latest-*.yml`, publish target GitHub releases of urun-sh/urun-live) next to every installer. The app does not install updates: on macOS, Squirrel only installs them to an app signed with a Developer ID, so the updater is added together with signing. It does say when there is one: at each start, and from Help > Check for Updates…, it compares its version with the newest `urun-live-app-vX.Y.Z` release here (`app/src/updates.ts`) and offers to open the download page.

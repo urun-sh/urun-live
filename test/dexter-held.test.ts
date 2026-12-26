@@ -112,7 +112,7 @@ describe("HeldDexter", () => {
 	it("opens one session at once, keeps it alive while idle, reopens it when it drops and terminates it on close", async () => {
 		const hub = fakeHub();
 		const log: string[] = [];
-		const held = new HeldDexter({ apiKey: "key-1", log: line => log.push(line), open: hub.open, keepaliveMs: 20 });
+		const held = new HeldDexter({ apiKey: "key-1", log: line => log.push(line), attached: () => true, open: hub.open, keepaliveMs: 20 });
 		await until(() => held.sessionId === "hub-1");
 		const [first] = hub.links;
 		expect(first.types()).toEqual(["config", "view", "warmup"]);
@@ -138,7 +138,7 @@ describe("HeldDexter", () => {
 	it("terminates a session that finishes opening after close", async () => {
 		const gate = Promise.withResolvers<void>();
 		const hub = fakeHub(gate.promise);
-		const held = new HeldDexter({ apiKey: "key-1", log: () => {}, open: hub.open });
+		const held = new HeldDexter({ apiKey: "key-1", log: () => {}, attached: () => true, open: hub.open });
 		await until(() => hub.links.length === 1);
 		const closed = held.close();
 		gate.resolve();
@@ -151,18 +151,17 @@ describe("HeldDexter", () => {
 	it("stops reopening when Dexter refuses the client", async () => {
 		const hub = fakeHub();
 		const log: string[] = [];
-		const held = new HeldDexter({ apiKey: "key-1", log: line => log.push(line), open: hub.open });
+		const held = new HeldDexter({ apiKey: "key-1", log: line => log.push(line), attached: () => true, open: hub.open });
 		await until(() => held.sessionId === "hub-1");
 		hub.links[0].drop(4401, "key refused");
-		await until(() => log.length === 1);
+		await until(() => log.some(line => line.includes("refused this client (4401 key refused)")));
 		await held.close();
 		expect(hub.links).toHaveLength(1);
-		expect(log[0]).toContain("refused this client (4401 key refused)");
 	});
 
 	it("renews the session before Dexter ends it, after the step playing on the old one", async () => {
 		const hub = fakeHub();
-		const held = new HeldDexter({ apiKey: "key-1", log: () => {}, open: hub.open, renewMs: 40 });
+		const held = new HeldDexter({ apiKey: "key-1", log: () => {}, attached: () => true, open: hub.open, renewMs: 40 });
 		await until(() => held.sessionId === "hub-1");
 		const { screen } = fakeScreen();
 		// The drag outlasts renewMs: its replacement is ready meanwhile and waits for it.
@@ -179,7 +178,7 @@ describe("HeldDexter", () => {
 
 	it("plays a drag's rows frame by frame and ends at the release, where the press last moved", async () => {
 		const hub = fakeHub();
-		const held = new HeldDexter({ apiKey: "key-1", log: () => {}, open: hub.open });
+		const held = new HeldDexter({ apiKey: "key-1", log: () => {}, attached: () => true, open: hub.open });
 		const { screen, pointer, closed } = fakeScreen();
 		const result = await held.play('Drag the "report.txt" icon onto the "Trash" icon', screen, new AbortController().signal);
 
@@ -208,6 +207,24 @@ describe("HeldDexter", () => {
 		expect(obs.find(message => message.frame_id === 3)).toMatchObject({ state: [0.5, 0.5, 1, 0, 0] });
 		await held.close();
 		expect(link.closes).toBe(1);
+	});
+
+	it("terminates its session once no call was attached for idleMs, and opens no other", async () => {
+		const hub = fakeHub();
+		const log: string[] = [];
+		let attached = true;
+		const held = new HeldDexter({ apiKey: "key-1", log: line => log.push(line), attached: () => attached, open: hub.open, keepaliveMs: 10, idleMs: 100 });
+		await until(() => held.sessionId === "hub-1");
+		// Attached, the hold stays past idleMs.
+		await Bun.sleep(150);
+		expect(hub.links[0].closes).toBe(0);
+		attached = false;
+		await until(() => hub.links[0].closes === 1);
+		expect(held.sessionId).toBeUndefined();
+		expect(log.join("\n")).toContain("no call attached to the held Dexter session");
+		await Bun.sleep(50);
+		expect(hub.links).toHaveLength(1);
+		await held.close();
 	});
 });
 

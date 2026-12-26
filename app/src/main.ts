@@ -3,23 +3,53 @@
  *
  * The page comes from, in order: `URUN_LIVE_PAGE_URL`; an omp the caller started that already
  * serves it (its link in `urun-live-page.json` in the agent dir); or an omp this app starts in RPC
- * mode, in the folder the caller picks, with the app's own copy of the urun-live extension. The
- * window only ever shows that page's origin: other links open in the browser, and the page gets the
- * microphone and camera, nothing else.
+ * mode, in the app's own workspace folder (the caller may pick another), with the app's own copy of
+ * the urun-live extension: the omp bundled with the app, or one the caller configured. A caller with
+ * no uRun API key is asked for one first, in the window, and shown what a call costs. Nothing the caller
+ * reads says omp, and nothing asks them for more than that key. The window only ever shows that page's
+ * origin: other links open in the browser, and the page gets the microphone and camera, nothing else.
  *
  * A global shortcut opens the "control computer" bar (bar.ts): what the caller types there goes to
  * the page as a `say` command (preload.ts), and from the page into the call as their chat. Another
  * mutes and unmutes the mic, and a held key (talk.ts) unmutes it while held: push to talk.
  */
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { app, BrowserWindow, dialog, globalShortcut, Menu, type MenuItemConstructorOptions, session, shell, systemPreferences } from "electron";
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, Menu, type MenuItemConstructorOptions, nativeTheme, screen, session, shell, systemPreferences } from "electron";
 
 import type { DesktopCommand } from "../../page/src/desktop";
+import { DEFAULT_BASE_URL } from "../../src/config.ts";
+import { readAccount } from "./account.ts";
 import { type Bar, createBar } from "./bar";
+import { baseUrlFor, checkApiKey, chooseModel, cleanApiKey, copiedApiKey, findApiKey } from "./credentials.ts";
+import { type Device, decide, explanation, type Grant, GRANTS } from "./consent.ts";
+import { extensionNeeds } from "./extension-needs.ts";
+import { ffmpegName, withBundledFfmpeg } from "./ffmpeg.ts";
 import { COMMAND_CHANNEL } from "./ipc";
-import { attachablePage, defaultAgentDir, findOmp, loginShellPath, type OmpServer, startOmp } from "./omp";
+import { install as installOpenH264, linkPath, OPENH264_CREDIT, setEnabled as setOpenH264Enabled } from "./openh264.ts";
+import { loadKey, storeKey } from "./keychain";
+import {
+	CONTINUE_URL,
+	CREDITS_URL,
+	errorPage,
+	GO_ON_URL,
+	GRANT_URL,
+	KEY_URL,
+	keyPage,
+	messagePage,
+	outOfCreditPage,
+	pageUrl as dataUrl,
+	permissionsPage,
+	readyPage,
+	REOPEN_URL,
+	RETRY_URL,
+	SWITCH_ACCOUNT_URL,
+} from "./pages.ts";
+import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, StartError, startOmp } from "./omp";
 import { startTalkKey } from "./talk";
+import { DOWNLOAD_URL, newerVersion } from "./updates.ts";
+import { resolveWorkspace } from "./workspace.ts";
 
 const TITLE = "uRun Live";
 /** Permissions the call page may have: the mic and camera, and fullscreen for the shared screen. */
@@ -35,9 +65,23 @@ const TRUST_WAIT_MS = 120_000;
 
 let window: BrowserWindow | undefined;
 let omp: OmpServer | undefined;
-let bar: Bar | undefined;
+let textBar: Bar | undefined;
 /** The page's origin, once it is known; the window never navigates elsewhere. */
 let pageOrigin: string | undefined;
+/** Waiting for the caller to submit the key form; the window's navigation to KEY_URL resolves it. */
+let keySubmitted: ((key: string) => void) | undefined;
+/** The caller left the key page for the browser to get a key: one copied there is taken when they come back. */
+let fetchingKey = false;
+/** Waiting on a page that has a Continue button; CONTINUE_URL resolves it. */
+let goAhead: (() => void) | undefined;
+/** Waiting on the permissions page; "Go on without them" resolves it. */
+let goOn: (() => void) | undefined;
+/** A key the Keychain could not keep: used for this run only. */
+let memoryKey: string | undefined;
+/** The Account menu: whether the key is the app's own to forget, and the credits left when it was last read. */
+let account: { ownKey: boolean; credits?: number } = { ownKey: false };
+let logFile = "";
+let log: (line: string) => void = () => {};
 
 /** A global shortcut as registered: global is false when it was taken, and only the menu item has it. */
 interface Shortcut {
@@ -52,6 +96,10 @@ let talk: Talk = { state: "off" };
 interface Settings {
 	/** The folder the coding agent works in. */
 	workspace?: string;
+	/** An omp of the caller's to start instead of the bundled one (`URUN_LIVE_OMP` wins over it). */
+	omp?: string;
+	/** Linux: whether the user has OpenH264, Cisco's H.264 binary, downloaded and on. Unset until they have been asked. */
+	openh264?: boolean;
 	/**
 	 * Global shortcuts, as Electron accelerators (e.g. "Alt+Space"). `talk` is the key held to talk:
 	 * modifiers and Space, a letter, a digit or F1–F24; "" turns push to talk off.
@@ -81,6 +129,71 @@ function extensionEntry(): string {
 	return app.isPackaged ? path.join(process.resourcesPath, "urun-live", "src", "index.ts") : path.join(app.getAppPath(), "..", "src", "index.ts");
 }
 
+/** The extension that makes the uRun key the agent's model login (urun-models/index.ts). */
+function modelsEntry(): string {
+	return app.isPackaged ? path.join(process.resourcesPath, "urun-models", "index.ts") : path.join(app.getAppPath(), "urun-models", "index.ts");
+}
+
+/** Where the ffmpeg shipped in the app's resources (scripts/stage-ffmpeg.mjs) is, or staged in build/ffmpeg in development. */
+function bundledFfmpegDir(): string {
+	return app.isPackaged ? path.join(process.resourcesPath, "ffmpeg") : path.join(app.getAppPath(), "build", "ffmpeg");
+}
+
+/** Where Cisco's OpenH264 binary is downloaded to (Linux), and the link the app's ffmpeg opens it by. */
+const openh264Dir = () => path.join(app.getPath("userData"), "openh264");
+
+/** Turns Cisco's OpenH264 on (downloading and verifying it) or off, and remembers the choice. Throws if it cannot download. */
+async function setOpenH264(on: boolean): Promise<void> {
+	if (on) await installOpenH264(openh264Dir(), process.arch);
+	setOpenH264Enabled(openh264Dir(), process.arch, on);
+	writeSettings({ ...readSettings(), openh264: on });
+}
+
+/**
+ * Linux: the app's ffmpeg has no H.264 encoder of its own (LGPL, no libx264); it encodes with Cisco's
+ * OpenH264, which Cisco's patent licence allows only when the app downloads it to the user's device and
+ * the user controls it (src/openh264.ts). The first start asks; Help has the switch. `URUN_LIVE_OPENH264`
+ * = on or off answers for a script, without asking or remembering.
+ */
+async function prepareOpenH264(env: NodeJS.ProcessEnv): Promise<void> {
+	if (process.platform !== "linux" || !fs.existsSync(path.join(bundledFfmpegDir(), "bin", ffmpegName(process.platform)))) return;
+	env.URUN_OPENH264_LIBRARY = linkPath(openh264Dir());
+	const scripted = { on: true, off: false }[env.URUN_LIVE_OPENH264?.trim().toLowerCase() as "on" | "off"];
+	let wanted = scripted ?? readSettings().openh264;
+	try {
+		if (wanted === undefined) {
+			const { response } = await dialog.showMessageBox({
+				type: "question",
+				title: "Video codec",
+				message: "uRun Live needs a video codec to show your agent's screen.",
+				detail: `${OPENH264_CREDIT}\n\nIt is a separate download from Cisco, about 0.6 MB. You can turn it off and on again in the Help menu.`,
+				buttons: ["Download", "Not now"],
+				defaultId: 0,
+				cancelId: 1,
+			});
+			wanted = response === 0;
+		}
+		if (scripted === undefined) {
+			// The user's own choice, asked now or earlier: remembered, and the file checked against the pinned one each start.
+			await setOpenH264(wanted);
+		} else {
+			if (scripted) await installOpenH264(openh264Dir(), process.arch);
+			setOpenH264Enabled(openh264Dir(), process.arch, scripted);
+		}
+		log(`OpenH264: ${wanted ? "on" : "off"}`);
+	} catch (cause) {
+		// Offline, or Cisco's file is not the pinned one: the call goes on without video from the agent's screen.
+		setOpenH264Enabled(openh264Dir(), process.arch, false);
+		log(`OpenH264: could not be downloaded (${cause instanceof Error ? cause.message : String(cause)}); it is off`);
+	}
+}
+
+/** The omp shipped in the app's resources (scripts/stage-omp.mjs), or staged in build/omp in development. */
+function bundledOmp(): string {
+	const name = process.platform === "win32" ? "omp.exe" : "omp";
+	return app.isPackaged ? path.join(process.resourcesPath, "omp", name) : path.join(app.getAppPath(), "build", "omp", name);
+}
+
 async function pickWorkspace(current?: string): Promise<string | undefined> {
 	const result = await dialog.showOpenDialog({
 		title: "Choose the folder your agent works in",
@@ -91,57 +204,216 @@ async function pickWorkspace(current?: string): Promise<string | undefined> {
 	return result.canceled ? undefined : result.filePaths[0];
 }
 
-async function workspace(): Promise<string | undefined> {
-	const fromEnv = process.env.URUN_LIVE_WORKSPACE?.trim();
-	if (fromEnv) return fromEnv;
-	const settings = readSettings();
-	if (settings.workspace && fs.existsSync(settings.workspace)) return settings.workspace;
-	const picked = await pickWorkspace();
-	if (picked) writeSettings({ ...settings, workspace: picked });
-	return picked;
+/** The agent's folder: the caller's choice, else the app's own, which is created. The caller is never asked. */
+function workspace(): string {
+	return resolveWorkspace({
+		fromEnv: process.env.URUN_LIVE_WORKSPACE,
+		saved: readSettings().workspace,
+		defaultDir: path.join(app.getPath("userData"), "workspace"),
+	});
+}
+
+const keyFile = () => path.join(app.getPath("userData"), "api-key.enc");
+
+/** The caller's uRun key: from the environment or the key file, else the Keychain, else asked for in the window. */
+async function ensureKey(env: NodeJS.ProcessEnv): Promise<string> {
+	const given = findApiKey(env);
+	if (given) return given;
+	let problem: string | undefined;
+	const kept = memoryKey ?? loadKey(keyFile());
+	if (kept) {
+		if (await accountReady(env, kept, false)) return kept;
+		problem = "uRun no longer accepts your saved API key. Create a new one.";
+	}
+	for (;;) {
+		const typed = await askForKey(problem);
+		const key = cleanApiKey(typed);
+		if (!key) {
+			problem = "That does not look like an API key. Copy the whole key and paste it again.";
+			continue;
+		}
+		await showMessage("Starting uRun Live…", "Checking your key.");
+		const check = await checkApiKey(env, key);
+		if (check === "rejected") {
+			problem = "uRun did not accept that key. Check that you copied all of it, or create a new one.";
+			continue;
+		}
+		if (check === "unreachable") {
+			problem = "Could not reach uRun to check the key. Check your connection and try again.";
+			continue;
+		}
+		if (!storeKey(keyFile(), key)) memoryKey = key;
+		log("uRun API key accepted");
+		if (await accountReady(env, key, true)) return key;
+		problem = "uRun did not accept that key. Create a new one.";
+	}
+}
+
+function askForKey(problem?: string): Promise<string> {
+	const { promise, resolve } = Promise.withResolvers<string>();
+	keySubmitted = resolve;
+	fetchingKey = false;
+	pageOrigin = undefined;
+	void window?.loadURL(dataUrl(keyPage(problem)));
+	return promise;
+}
+
+function submitKey(key: string): void {
+	const submit = keySubmitted;
+	keySubmitted = undefined;
+	submit?.(key);
+}
+
+/**
+ * Reads what the key's account has left. With none, waits on a page that says so until there is some. `first`: a new
+ * key's caller also sees the balance and the prices before the first call. False when uRun does not know the key.
+ */
+async function accountReady(env: NodeJS.ProcessEnv, key: string, first: boolean): Promise<boolean> {
+	account = { ownKey: true };
+	buildMenu();
+	// Another endpoint's accounts are not the ones the credits API knows.
+	if (baseUrlFor(env) !== DEFAULT_BASE_URL) return true;
+	for (;;) {
+		const found = await readAccount(key);
+		if (found === "rejected") return false;
+		const credits = found?.credits;
+		account = { ownKey: true, credits: credits ?? undefined };
+		buildMenu();
+		log(`credits left: ${credits ?? "not said"}`);
+		if (typeof credits !== "number" || credits > 0) {
+			if (first) await askToContinue(readyPage(credits));
+			return true;
+		}
+		sayAloud("You are out of credits. Add some, then come back here.");
+		await askToContinue(outOfCreditPage());
+		await showMessage("Starting uRun Live…", "Checking your credits.");
+	}
+}
+
+/** Shows a page and waits for its Continue. */
+function askToContinue(html: string): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	goAhead = resolve;
+	pageOrigin = undefined;
+	void window?.loadURL(dataUrl(html));
+	return promise;
+}
+
+function switchAccount(): void {
+	fs.rmSync(keyFile(), { force: true });
+	app.relaunch();
+	app.quit();
+}
+
+/** Says it in the Mac's own voice: the call that would speak has not started or has failed. */
+function sayAloud(text: string): void {
+	if (process.platform === "darwin") execFile("/usr/bin/say", [text], error => error && log(`say failed: ${error.message}`));
+}
+
+/** Tells the caller when a newer version is out. `asked`: from the menu, which also answers when there is none. */
+async function checkForUpdate(asked: boolean): Promise<void> {
+	const current = app.getVersion();
+	let newer: string | undefined;
+	try {
+		newer = await newerVersion(current);
+	} catch (cause) {
+		log(`update check failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+		if (asked) dialog.showErrorBox("Could not check for updates", "Check your internet connection and try again.");
+		return;
+	}
+	log(newer ? `uRun Live ${newer} is out` : "no newer uRun Live");
+	// A script that brings its own key has nobody to answer a dialog.
+	if (!asked && (!newer || findApiKey(process.env))) return;
+	const options = newer
+		? { type: "info" as const, message: `uRun Live ${newer} is out`, detail: `You have ${current}. Download the new one and drag it over this one in Applications.`, buttons: ["Download", "Later"], defaultId: 0, cancelId: 1 }
+		: { type: "info" as const, message: "You have the newest uRun Live", detail: `This is ${current}.`, buttons: ["OK"] };
+	const { response } = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
+	if (newer && response === 0) openExternal(DOWNLOAD_URL);
 }
 
 /** The call page's link: given, attached to, or served by an omp this app starts. */
-async function pageUrl(): Promise<string> {
+async function pageUrl(log: (line: string) => void): Promise<string> {
 	const given = process.env.URUN_LIVE_PAGE_URL?.trim();
 	if (given) return given;
-	const attached = await attachablePage(path.join(defaultAgentDir(), "urun-live-page.json"));
-	if (attached) return attached;
-
-	const env: NodeJS.ProcessEnv = { ...process.env };
-	const shellPath = loginShellPath(env);
-	if (shellPath) env.PATH = shellPath;
-	const ompPath = findOmp(env);
-	if (!ompPath) {
-		throw new Error(
-			"omp is not installed (or not on your PATH). Install it from https://github.com/can1357/oh-my-pi, or set URUN_LIVE_OMP to its path, then reopen uRun Live.",
-		);
+	const extension = extensionEntry();
+	const needs = extensionNeeds(extension);
+	// Another omp has neither what this extension needs nor this app's permissions.
+	const attached = needs.ownScreen ? undefined : await attachablePage(path.join(defaultAgentDir(), "urun-live-page.json"));
+	if (attached) {
+		log("attached to the call page of an omp already running");
+		return attached;
 	}
-	const cwd = await workspace();
-	if (!cwd) throw new Error("uRun Live needs a folder for your agent to work in. Reopen it and pick one.");
+
+	const settings = readSettings();
+	const chosen = chooseOmp(process.env.URUN_LIVE_OMP?.trim() || settings.omp?.trim() || undefined, bundledOmp());
+	log(`omp: ${chosen.path} (${chosen.bundled ? "bundled" : "configured"})`);
+	await showMessage("Starting uRun Live…", "Getting ready.");
+	const shellEnv = await loginShellEnv(process.env);
+	log(shellEnv ? "using the login shell's environment" : "no login shell environment (none on Windows, or no answer within 5 s); using the app's own");
+	const env: NodeJS.ProcessEnv = { ...process.env, ...shellEnv, ...needs.env };
+	if (process.platform !== "win32") {
+		// The extension's side programs run on the app's own runtime (scripts/node-shim.sh).
+		env.URUN_LIVE_NODE = app.isPackaged ? path.join(process.resourcesPath, "node-shim.sh") : path.join(app.getAppPath(), "scripts", "node-shim.sh");
+		env.URUN_LIVE_APP = process.execPath;
+	}
+	// The one key is also the agent's model login (urun-models/index.ts) and the call's.
+	const key = await ensureKey(env);
+	env.URUN_API_KEY = key;
+	env.URUN_BASE_URL = baseUrlFor(env);
+	if (needs.ownScreen && process.platform === "darwin") await askForGrants();
+	const model = await chooseModel(env, key);
+	log(model ? `agent model: ${model}` : "agent model: none chosen (uRun did not list one); omp picks");
+	let cwd: string;
+	try {
+		cwd = workspace();
+	} catch (cause) {
+		throw new StartError("uRun Live could not create its working folder.", cause instanceof Error ? cause.message : String(cause));
+	}
+	log(`agent folder: ${cwd}`);
+	await showMessage("Starting uRun Live…", "Starting the call page.");
 	// agentHome is unset: omp uses the caller's own agent dir (~/.omp/agent), its models, keys and
 	// sessions. An agent home of the app's own (memory, skills, sessions) goes under
 	// app.getPath("userData") and is passed here.
-	omp = startOmp({ omp: ompPath, extension: extensionEntry(), cwd, env });
-	omp.child.once("exit", () => {
-		omp = undefined;
-		if (pageOrigin) void showMessage("omp stopped", "The omp behind this call stopped. Reopen uRun Live to start it again.");
+	await prepareOpenH264(env);
+	const ompEnv = withBundledFfmpeg(env, bundledFfmpegDir());
+	log(ompEnv === env ? "ffmpeg: none bundled; the system's, if any" : `ffmpeg: ${bundledFfmpegDir()} (bundled)`);
+	const started = startOmp({
+		omp: chosen.path,
+		ompArgs: model ? ["--model", model] : [],
+		extensions: [extension, modelsEntry()],
+		cwd,
+		env: ompEnv,
+		log,
 	});
-	return omp.page;
+	omp = started;
+	started.child.once("exit", () => {
+		// A retry has already replaced this one.
+		if (omp !== started) return;
+		omp = undefined;
+		if (pageOrigin) showFailure("uRun Live stopped", "uRun Live's background service stopped unexpectedly.", "omp exited after serving the call page.");
+	});
+	return started.page;
 }
 
-function escapeHtml(text: string): string {
-	return text.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
-}
-
-/** A plain page in the window for starting up and for errors. */
+/** A plain page in the window while starting up. */
 function showMessage(heading: string, body: string): Promise<void> {
 	pageOrigin = undefined;
-	const html = `<!doctype html><meta charset="utf-8"><title>${TITLE}</title>
-<body style="margin:0;height:100vh;display:grid;place-items:center;background:#0b0d12;color:#e8eaf0;font:15px/1.5 system-ui,sans-serif">
-<main style="max-width:560px;padding:24px"><h1 style="font-size:20px;font-weight:600">${escapeHtml(heading)}</h1>
-<pre style="white-space:pre-wrap;font:inherit;color:#aab">${escapeHtml(body)}</pre></main></body>`;
-	return window?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`) ?? Promise.resolve();
+	return window?.loadURL(dataUrl(messagePage(heading, body))) ?? Promise.resolve();
+}
+
+/** A failure in plain words with Retry; the technical account and the log's path are behind Details. */
+function showFailure(heading: string, summary: string, detail: string): void {
+	pageOrigin = undefined;
+	void window?.loadURL(dataUrl(errorPage(heading, summary, `${detail}\n\nLog: ${logFile}`)));
+	sayAloud(summary);
+}
+
+/** Starts again after a failure: the service that stopped is stopped, and the whole start-up runs once more. */
+function retry(): void {
+	const old = omp;
+	omp = undefined;
+	old?.stop();
+	void start();
 }
 
 function sameOrigin(url: string): boolean {
@@ -152,11 +424,132 @@ function sameOrigin(url: string): boolean {
 	}
 }
 
+/**
+ * Has macOS ask for Screen Recording, which puts the app in that list: Electron's own capture no longer does. osascript
+ * runs as this app's child, so macOS asks for uRun Live.
+ */
+async function askForScreen(): Promise<void> {
+	const script = "ObjC.bindFunction('CGRequestScreenCaptureAccess', ['bool', []]); $.CGRequestScreenCaptureAccess()";
+	const { promise, resolve } = Promise.withResolvers<void>();
+	execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", `ObjC.import("CoreGraphics"); ${script}`], { timeout: 10_000 }, error => {
+		if (error) log(`asking for Screen Recording failed: ${error.message}`);
+		resolve();
+	});
+	await promise;
+}
+
+/**
+ * Says what a device is for before macOS asks for it (src/consent.ts), then lets the system ask.
+ * True when the app may use it. A caller who said no, or turned it off before, is shown where to turn it on.
+ */
+async function deviceAllowed(device: Device): Promise<boolean> {
+	const status = systemPreferences.getMediaAccessStatus?.(device) ?? "unknown";
+	const decision = decide(process.platform, status);
+	if (decision === "allow") return true;
+	const kind = decision === "ask" ? "ask" : "settings";
+	const text = explanation(device, kind);
+	const options = { type: "info" as const, message: text.title, detail: text.detail, buttons: [text.button, "Not now"], defaultId: 0, cancelId: 1 };
+	const { response } = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
+	if (response !== 0) return false;
+	if (kind === "settings") {
+		void shell.openExternal(text.pane);
+		return false;
+	}
+	if (device === "screen") {
+		await askForScreen();
+		return systemPreferences.getMediaAccessStatus("screen") === "granted";
+	}
+	return systemPreferences.askForMediaAccess(device);
+}
+
+function grants(): Record<Grant, boolean> {
+	return {
+		accessibility: systemPreferences.isTrustedAccessibilityClient(false),
+		screen: systemPreferences.getMediaAccessStatus("screen") === "granted",
+		microphone: systemPreferences.getMediaAccessStatus("microphone") === "granted",
+	};
+}
+
+/** Shows what macOS has yet to allow until all of it is on, or the caller goes on without. */
+async function askForGrants(): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	goOn = resolve;
+	let shown = "";
+	const look = () => {
+		const granted = grants();
+		const now = JSON.stringify(granted);
+		if (now === shown) return;
+		shown = now;
+		log(`macOS permissions: ${now}`);
+		if (Object.values(granted).every(Boolean)) return resolve();
+		pageOrigin = undefined;
+		void window?.loadURL(dataUrl(permissionsPage(granted)));
+	};
+	look();
+	// macOS tells an app nothing when a switch in System Settings is turned.
+	const timer = setInterval(look, 1000);
+	await promise;
+	clearInterval(timer);
+	goOn = undefined;
+}
+
+/** Has macOS ask, which also puts the app in that permission's list, then opens the list: macOS asks once only. */
+async function askForGrant(grant: Grant): Promise<void> {
+	if (grant === "accessibility") systemPreferences.isTrustedAccessibilityClient(true);
+	else if (grant === "screen") await askForScreen();
+	else if (systemPreferences.getMediaAccessStatus("microphone") === "not-determined") return void (await systemPreferences.askForMediaAccess("microphone"));
+	if (!grants()[grant]) await shell.openExternal(GRANTS[grant].pane);
+}
+
 function guardSession(): void {
-	session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
-		callback(sameOrigin(details.requestingUrl) && PAGE_PERMISSIONS[permission] === true),
-	);
+	session.defaultSession.setPermissionRequestHandler(async (_contents, permission, callback, details) => {
+		if (!sameOrigin(details.requestingUrl) || PAGE_PERMISSIONS[permission] !== true) return callback(false);
+		if (permission !== "media") return callback(true);
+		const wanted: Device[] = [];
+		const types = "mediaTypes" in details ? details.mediaTypes ?? [] : [];
+		if (types.includes("audio")) wanted.push("microphone");
+		if (types.includes("video")) wanted.push("camera");
+		for (const device of wanted) {
+			if (!(await deviceAllowed(device))) return callback(false);
+		}
+		callback(true);
+	});
+	// The window shares its screen only after the caller has been told why, and only to the call page.
+	session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+		if (!sameOrigin(request.securityOrigin) || !(await deviceAllowed("screen"))) return callback({});
+		const [source] = await desktopCapturer.getSources({ types: ["screen"] }).catch(() => []);
+		callback(source ? { video: source } : {});
+	});
 	session.defaultSession.setPermissionCheckHandler((_contents, permission, origin) => sameOrigin(origin) && PAGE_PERMISSIONS[permission] === true);
+}
+
+/** The call page's bar (page/src/CallBar.tsx), by its window's name. */
+const BAR_WINDOW = "urun-live-bar";
+const BAR = { width: 460, height: 48, margin: 16 };
+/** The call page's row of buttons and their names, up from the window's bottom edge (.oc-controls in page/src/call.css). */
+const CONTROLS_HEIGHT = 104;
+
+/**
+ * Over every app and every space, never taking the keyboard: the caller keeps typing where they were. In the corner
+ * least used, as a click of the bot's own that lands on it does not reach the app below (toolbars are at the top,
+ * message boxes at the bottom); the caller can drag it.
+ */
+function barOptions(): Electron.BrowserWindowConstructorOptions {
+	const { x, y, height } = screen.getPrimaryDisplay().workArea;
+	return {
+		type: "panel",
+		x: x + BAR.margin,
+		y: y + height - BAR.height - BAR.margin,
+		width: BAR.width,
+		height: BAR.height,
+		show: false,
+		frame: false,
+		resizable: false,
+		focusable: false,
+		acceptFirstMouse: true,
+		alwaysOnTop: true,
+		fullscreenable: false,
+	};
 }
 
 /** Hands the call page a command; answers why it could not, or null when it did. */
@@ -177,19 +570,88 @@ function createWindow(): BrowserWindow {
 		height: 820,
 		minWidth: 480,
 		minHeight: 360,
-		backgroundColor: "#0b0d12",
-		webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+		backgroundColor: "#171717",
+		webPreferences: {
+			preload: path.join(__dirname, "preload.cjs"),
+			contextIsolation: true,
+			sandbox: true,
+			nodeIntegration: false,
+			// The call goes on while the window is behind the app the agent works in.
+			backgroundThrottling: false,
+			autoplayPolicy: "no-user-gesture-required",
+		},
 	});
-	win.webContents.setWindowOpenHandler(({ url }) => {
+	win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+		if (process.platform === "darwin" && frameName === BAR_WINDOW && sameOrigin(win.webContents.getURL())) {
+			return { action: "allow", overrideBrowserWindowOptions: barOptions() };
+		}
 		openExternal(url);
 		return { action: "deny" };
+	});
+	// The bar stands in for the window while it is behind the app being worked in. macOS 27 also brings the window to the
+	// front for a click on the bar, so the bar stays until that click is over: hidden sooner, its button never gets it.
+	win.webContents.on("did-create-window", bar => {
+		bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+		let hiding: NodeJS.Timeout | undefined;
+		// The call's own buttons may still show behind the other app: the bar goes above them, not over them.
+		const clearControls = () => {
+			if (win.isMinimized() || win.isFullScreen()) return;
+			const at = bar.getBounds();
+			const behind = win.getContentBounds();
+			const bottom = behind.y + behind.height;
+			const controls = bottom - CONTROLS_HEIGHT;
+			const beside = at.x >= behind.x + behind.width || at.x + at.width <= behind.x;
+			if (beside || at.y >= bottom || at.y + at.height <= controls) return;
+			bar.setPosition(at.x, controls - at.height - BAR.margin);
+		};
+		const show = () => {
+			clearTimeout(hiding);
+			clearControls();
+			bar.showInactive();
+		};
+		const hide = () => {
+			clearTimeout(hiding);
+			hiding = setTimeout(() => bar.hide(), 600);
+		};
+		const close = () => bar.destroy();
+		win.on("blur", show);
+		win.on("focus", hide);
+		win.on("closed", close);
+		bar.on("closed", () => {
+			clearTimeout(hiding);
+			win.off("blur", show);
+			win.off("focus", hide);
+			win.off("closed", close);
+		});
+		if (!win.isFocused()) show();
 	});
 	win.webContents.on("will-navigate", (event, url) => {
 		if (sameOrigin(url)) return;
 		event.preventDefault();
+		// The app's own buttons. The key is read from the address and goes nowhere else: not logged, not opened.
+		if (url === RETRY_URL) return retry();
+		if (url === GO_ON_URL) return goOn?.();
+		if (url === CONTINUE_URL) return goAhead?.();
+		if (url === SWITCH_ACCOUNT_URL) return switchAccount();
+		if (url === REOPEN_URL) {
+			app.relaunch();
+			return app.quit();
+		}
+		if (url.startsWith(`${GRANT_URL}?`)) {
+			const grant = new URL(url).searchParams.get("grant") ?? "";
+			if (grant in GRANTS) void askForGrant(grant as Grant);
+			return;
+		}
+		if (url.startsWith(`${KEY_URL}?`)) return submitKey(new URL(url).searchParams.get("key") ?? "");
+		fetchingKey = keySubmitted !== undefined;
 		openExternal(url);
 	});
-	// The window is the call: closing it ends the app (the bar's hidden window would keep it running).
+	win.on("focus", async () => {
+		if (!fetchingKey) return;
+		const copied = copiedApiKey(await clipboard.readText());
+		if (copied) submitKey(copied);
+	});
+	// The window is the call: closing it ends the app (the text bar's hidden window would keep it running).
 	win.on("closed", () => {
 		window = undefined;
 		app.quit();
@@ -199,7 +661,7 @@ function createWindow(): BrowserWindow {
 
 function buildMenu(): void {
 	const changeFolder: MenuItemConstructorOptions = {
-		label: "Change Agent Folder…",
+		label: "Choose Agent Folder…",
 		click: async () => {
 			const settings = readSettings();
 			const picked = await pickWorkspace(settings.workspace);
@@ -209,12 +671,43 @@ function buildMenu(): void {
 			app.quit();
 		},
 	};
+	const useDefaultFolder: MenuItemConstructorOptions = {
+		label: "Use the Default Agent Folder",
+		click: () => {
+			const { workspace: _chosen, ...settings } = readSettings();
+			writeSettings(settings);
+			app.relaunch();
+			app.quit();
+		},
+	};
+	// Where the user controls Cisco's binary, with the line Cisco's licence asks to be shown there.
+	const openh264Switch: MenuItemConstructorOptions = {
+		label: OPENH264_CREDIT,
+		type: "checkbox",
+		checked: readSettings().openh264 === true,
+		click: async item => {
+			try {
+				await setOpenH264(item.checked);
+			} catch (cause) {
+				dialog.showErrorBox("OpenH264 could not be downloaded", cause instanceof Error ? cause.message : String(cause));
+			}
+			buildMenu();
+		},
+	};
+	const accountMenu: MenuItemConstructorOptions = {
+		label: "Account",
+		submenu: [
+			...(account.credits === undefined ? [] : [{ label: `${account.credits.toLocaleString("en-US")} credits left at the start`, enabled: false }]),
+			{ label: "Credits…", click: () => openExternal(CREDITS_URL) },
+			{ label: "Use Another Account…", enabled: account.ownKey, click: switchAccount },
+		],
+	};
 	// Each shows its global shortcut; it gets a working accelerator of its own only when that one is taken.
 	const controlComputer: MenuItemConstructorOptions = {
 		label: "Control Computer…",
 		accelerator: shortcuts?.bar.accelerator,
 		registerAccelerator: !shortcuts?.bar.global,
-		click: () => bar?.toggle(),
+		click: () => textBar?.toggle(),
 	};
 	const mute: MenuItemConstructorOptions = {
 		label: "Mute or Unmute",
@@ -224,11 +717,26 @@ function buildMenu(): void {
 	};
 	const template: MenuItemConstructorOptions[] = [
 		...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
-		{ label: "File", submenu: [changeFolder, { type: "separator" }, process.platform === "darwin" ? { role: "close" } : { role: "quit" }] },
+		{ label: "File", submenu: [changeFolder, useDefaultFolder, { type: "separator" }, process.platform === "darwin" ? { role: "close" } : { role: "quit" }] },
+		accountMenu,
 		{ label: "Call", submenu: [controlComputer, mute, talkMenuItem()] },
 		{ role: "editMenu" },
-		{ role: "viewMenu" },
+		// No Reload: the call page has spent its code by then, so it would only end the call.
+		// macOS adds its own full screen item to a View menu; Electron's role would show there twice (electron/electron#52821).
+		{ label: "View", submenu: [{ role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, ...(process.platform === "darwin" ? [] : [{ type: "separator" } as const, { role: "togglefullscreen" } as const])] },
 		{ role: "windowMenu" },
+		{
+			role: "help",
+			submenu: [
+				{ label: "Check for Updates…", click: () => void checkForUpdate(true) },
+				{
+					// FFmpeg is LGPL: its notice, source and the offer of it travel with the app (and Cisco's licence text on Linux).
+					label: process.platform === "linux" ? "FFmpeg and OpenH264 Notices…" : "FFmpeg Notice and Source…",
+					click: () => void shell.openPath(path.join(bundledFfmpegDir(), "NOTICE.txt")),
+				},
+				...(process.platform === "linux" ? [openh264Switch] : []),
+			],
+		},
 	];
 	Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -296,30 +804,45 @@ function askForAccessibility(): void {
 	}, 1000);
 }
 
+async function start(): Promise<void> {
+	await showMessage("Starting uRun Live…", "Getting ready.");
+	try {
+		const url = await pageUrl(log);
+		pageOrigin = new URL(url).origin;
+		await window?.loadURL(url);
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		log(`could not start: ${detail}`);
+		showFailure("uRun Live could not start", error instanceof StartError ? error.summary : "Something went wrong while starting uRun Live.", detail);
+	}
+}
+
 async function main(): Promise<void> {
 	await app.whenReady();
+	nativeTheme.themeSource = "dark";
 	guardSession();
 	shortcuts = {
-		bar: registerShortcut("bar", DEFAULT_BAR_SHORTCUT, () => bar?.toggle()),
+		bar: registerShortcut("bar", DEFAULT_BAR_SHORTCUT, () => textBar?.toggle()),
 		mic: registerShortcut("mic", DEFAULT_MIC_SHORTCUT, () => sendCommand({ type: "mic", action: "toggle" })),
 	};
 	startTalk();
 	buildMenu();
 	window = createWindow();
-	bar = createBar(text => sendCommand({ type: "say", text }));
-	await showMessage("Starting uRun Live…", "Connecting to omp.");
-	try {
-		const url = await pageUrl();
-		pageOrigin = new URL(url).origin;
-		await window?.loadURL(url);
-	} catch (error) {
-		await showMessage("uRun Live could not start", error instanceof Error ? error.message : String(error));
-	}
+	textBar = createBar(text => sendCommand({ type: "say", text }));
+	logFile = path.join(app.getPath("logs"), "omp.log");
+	log = openLog(logFile);
+	console.log(`uRun Live log: ${logFile}`);
+	log(`uRun Live ${app.getVersion()} on ${process.platform}-${process.arch}`);
+	void checkForUpdate(false);
+	await start();
 }
 
 if (!app.requestSingleInstanceLock()) {
 	app.quit();
 } else {
+	// For this, Chromium listens for the other devices on the network during a call, and macOS asks the caller to allow
+	// that. The page has the microphone, so its peers use the Mac's own address with or without it.
+	app.commandLine.appendSwitch("disable-features", "WebRtcHideLocalIpsWithMdns");
 	app.on("second-instance", () => {
 		if (!window) return;
 		if (window.isMinimized()) window.restore();
