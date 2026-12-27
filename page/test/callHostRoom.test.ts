@@ -19,21 +19,26 @@ type FakeRoom = {
   disconnected: boolean;
 };
 
-const { rooms, stills, mics } = vi.hoisted(() => ({
+const { rooms, stills, mics, played } = vi.hoisted(() => ({
   rooms: [] as FakeRoom[],
   /** Camera stills the page takes, each with its handler and whether it was stopped. */
   stills: [] as { maxChars: number; onStill: (data: string) => void; stopped: boolean }[],
-  /** Mics whose audio goes to the bot on the socket. */
-  mics: [] as { track: unknown; stopped: boolean }[],
+  /** Mics whose audio goes to the bot on the socket; `hear` is one frame off the mic. */
+  mics: [] as { track: unknown; stopped: boolean; hear: (word: string) => void }[],
+  /** The bot's audio the page played from the socket. */
+  played: [] as unknown[],
 }));
 vi.mock("../src/micFrames", () => ({
-  micFrames: (track: unknown) => {
-    const mic = { track, stopped: false };
+  micFrames: (track: unknown, onFrame: (pcm: unknown) => void) => {
+    const mic = { track, stopped: false, hear: (word: string) => void (mic.stopped || onFrame(new TextEncoder().encode(word).buffer)) };
     mics.push(mic);
     return () => {
       mic.stopped = true;
     };
   },
+}));
+vi.mock("../src/socketAudio", () => ({
+  socketAudio: () => ({ play: (pcm: unknown) => played.push(pcm), power: () => 0, resume: async () => {}, close: () => {} }),
 }));
 vi.mock("../src/cameraStills", () => ({
   cameraStills: (_stream: unknown, maxChars: number, onStill: (data: string) => void) => {
@@ -101,8 +106,11 @@ class FakeSocket {
   constructor(readonly url: string) {
     FakeSocket.last = this;
   }
-  send(data: string) {
-    this.sent.push(JSON.parse(data));
+  /** The mic words that went to the bot as binary frames. */
+  heard: string[] = [];
+  send(data: string | ArrayBuffer) {
+    if (typeof data === "string") this.sent.push(JSON.parse(data));
+    else this.heard.push(new TextDecoder().decode(data));
   }
   close() {
     this.readyState = 3;
@@ -436,9 +444,107 @@ describe("callHost session room: voice", () => {
     socket.receive({ type: "fast", on: true });
     expect(roomMicTrack.enabled).toBe(true);
     expect(rooms[0].detached).toBe(0);
-    expect(mics).toEqual([{ track: micTrack, stopped: false }]);
+    expect(mics).toEqual([expect.objectContaining({ track: micTrack, stopped: false })]);
     socket.receive({ type: "fast", on: false });
-    expect(mics).toEqual([{ track: micTrack, stopped: true }]);
+    expect(mics).toEqual([expect.objectContaining({ track: micTrack, stopped: true })]);
+  });
+});
+
+describe("callHost with no peer: one audio path", () => {
+  const noRoom = "No direct audio connection. Sound goes over the call connection instead.";
+  const statuses = () => notices.flatMap((notice) => (notice.type === "status" ? [notice.text] : []));
+  const botAudio = (socket: FakeSocket) => socket.onmessage?.({ data: new ArrayBuffer(4) });
+
+  /** The mic up and the bot ready, as a host with no peer has it. */
+  async function readyCall(ready: object = { type: "ready" }) {
+    const socket = openCall();
+    await micStream;
+    socket.receive(ready);
+    return socket;
+  }
+
+  async function joinRoom(socket: FakeSocket) {
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    await rooms[0].attachResult;
+    rooms[0].tracks.get("audio")?.(voiceTrack);
+    socket.receive({ type: "session-voice", on: true });
+  }
+
+  /** Says `word` into the mic and names what carried it: the socket, or the room that has the mic. */
+  function say(socket: FakeSocket, word: string) {
+    mics.forEach((mic) => mic.hear(word));
+    return [
+      ...socket.heard.filter((heard) => heard === word).map(() => "socket"),
+      ...(voiceFrames(socket).at(-1)?.on === true ? ["room"] : []),
+    ];
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it.each([{ type: "ready" }, { type: "ready", rooms: false }])("sends and plays the sound on the socket when the call has no room (%o)", async (ready) => {
+    const socket = await readyCall(ready);
+    expect(say(socket, "two")).toEqual(["socket"]);
+    botAudio(socket);
+    expect(played).toHaveLength(1);
+    played.length = 0;
+  });
+
+  it("carries every word once when the room joins late", async () => {
+    const socket = await readyCall();
+    expect(say(socket, "what")).toEqual(["socket"]);
+    socket.receive({ type: "room", ...grant, expiresAt: 1 });
+    // Joining: the mic is not in the room yet.
+    expect(say(socket, "is")).toEqual(["socket"]);
+    await rooms[0].attachResult;
+    rooms[0].tracks.get("audio")?.(voiceTrack);
+    expect(say(socket, "two")).toEqual(["room"]);
+    expect(say(socket, "plus")).toEqual(["room"]);
+    botAudio(socket);
+    expect(played).toEqual([]);
+  });
+
+  it("carries every word once when the room drops mid-call and comes back", async () => {
+    const socket = await readyCall();
+    await joinRoom(socket);
+    expect(say(socket, "what")).toEqual(["room"]);
+    rooms[0].phase({ name: "error" });
+    expect(say(socket, "is")).toEqual(["socket"]);
+    botAudio(socket);
+    expect(played).toHaveLength(1);
+    rooms[0].phase({ name: "live" });
+    expect(say(socket, "two")).toEqual(["room"]);
+    botAudio(socket);
+    expect(played).toHaveLength(1);
+    played.length = 0;
+  });
+
+  it("says on the page and in the log that it got no room, until one carries the voice", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const socket = await readyCall();
+    expect(statuses()).not.toContain(noRoom);
+    vi.advanceTimersByTime(10_000);
+    expect(statuses().at(-1)).toBe(noRoom);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("no direct audio connection"));
+    await joinRoom(socket);
+    expect(statuses().at(-1)).toBe("Connected");
+  });
+
+  it("leaves the socket to control frames when the host offers a peer", async () => {
+    const socket = openCall();
+    socket.receive({ type: "rtc.offer", sdp: "offer", iceServers: [], camera: "2" });
+    await micStream;
+    socket.receive({ type: "ready", rooms: false });
+    mics.forEach((mic) => mic.hear("two"));
+    botAudio(socket);
+    expect(socket.heard).toEqual([]);
+    expect(played).toEqual([]);
+    expect(statuses()).not.toContain(noRoom);
   });
 });
 
