@@ -184,17 +184,66 @@ post(.mouseMoved); post(.leftMouseDown); post(.leftMouseUp)
 	end("c5", "request");
 	await sleep(1000);
 
-	// 6. display asleep: no confirm-shown until it wakes.
+	// 6. covered by a window above the panel's level: no confirm-shown until it is uncovered.
+	const cover = path.join(tmp, "cover.swift");
+	fs.writeFileSync(cover, `import AppKit
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let w = NSWindow(contentRect: NSScreen.main!.frame, styleMask: .borderless, backing: .buffered, defer: false)
+w.level = .screenSaver
+w.backgroundColor = .darkGray
+w.isOpaque = true
+w.collectionBehavior = [.canJoinAllSpaces, .stationary]
+w.orderFrontRegardless()
+FileHandle.standardOutput.write("up\\n".data(using: .utf8)!)
+RunLoop.main.run()
+`);
+	run("swiftc", ["-o", path.join(tmp, "cover"), cover], { timeout: 180_000 });
+	let covering = spawn(path.join(tmp, "cover"), [], { stdio: ["ignore", "pipe", "inherit"] });
+	await new Promise(resolve => covering.stdout.once("data", resolve));
+	await sleep(2000);
+	at = ask("c6");
+	const covered = await shownAfter("c6", at, 5000);
+	shot("7-covered");
+	covering.kill();
+	if (!covered) await shownAfter("c6", Date.now(), 8000);
+	await sleep(1000);
+	shot("8-uncovered");
+	end("c6", "request");
+	await sleep(1000);
+
+	// 7. covered after it was seen, then uncovered: a press counts again 500 ms after it is back.
+	at = ask("c7");
+	await shownAfter("c7", at);
+	covering = spawn(path.join(tmp, "cover"), [], { stdio: ["ignore", "pipe", "inherit"] });
+	await new Promise(resolve => covering.stdout.once("data", resolve));
+	await sleep(2000);
+	covering.kill();
+	await sleep(2000);
+	target = await panel();
+	if (target) {
+		const g = await evaluate(target, GEOMETRY);
+		for (const type of ["mousePressed", "mouseReleased"]) await cdp(target, "Input.dispatchMouseEvent", { type, x: g.x, y: g.y, button: "left", clickCount: 1 });
+		say(`c7: press after being covered and uncovered ${(await waitFor(() => sent("confirm-press", "c7"), 3000)) ? "gave confirm-press" : "gave NO confirm-press"}`);
+	}
+	end("c7", "pressed");
+	await sleep(1000);
+
+	// 8. display asleep, then woken: what the runner's display does.
 	spawn("pmset", ["displaysleepnow"], { stdio: "inherit" });
 	await sleep(6000);
-	say(`display state: ${run("sh", ["-c", "ioreg -n IODisplayWrangler -r -d 1 | grep -i IOPowerManagement || true"])}`);
-	at = ask("c6");
-	const early = await shownAfter("c6", at, 5000);
-	spawn("caffeinate", ["-u", "-t", "20"], { stdio: "inherit" });
-	if (!early) await shownAfter("c6", Date.now(), 10_000);
-	await sleep(1000);
-	shot("7-after-wake");
-	end("c6", "request");
+	at = ask("c8");
+	const asleep = await shownAfter("c8", at, 5000);
+	shot("9-asleep");
+	spawn("caffeinate", ["-u", "-t", "30"], { stdio: "inherit" });
+	if (!asleep) await shownAfter("c8", Date.now(), 10_000);
+	shot("10-after-wake");
+	end("c8", "request");
+	await sleep(2000);
+	at = ask("c9");
+	await shownAfter("c9", at);
+	shot("11-new-ask-after-wake");
+	say(`power log: ${run("sh", ["-c", "pmset -g log | grep -iE 'display is turned|Display' | tail -6"])}`);
 } catch (cause) {
 	say(`harness failed: ${cause.stack ?? cause}`);
 }
@@ -202,5 +251,6 @@ post(.mouseMoved); post(.leftMouseDown); post(.leftMouseUp)
 fs.writeFileSync(path.join(out, "results.txt"), `${results.join("\n")}\n`);
 app.kill();
 server.close();
-run("sh", ["-c", `cd "${out}" && for f in *.png; do sips -Z 1600 "$f" >/dev/null; done; mkdir -p "${appDir}/release" && zip -q "${appDir}/release/confirm-shots.zip" *`]);
+// Only the shots are uploaded: the installers would make the download hundreds of MB.
+run("sh", ["-c", `cd "${out}" && for f in *.png; do sips -Z 1600 "$f" >/dev/null; done; rm -f "${appDir}"/release/*.zip "${appDir}"/release/*.dmg "${appDir}"/release/*.blockmap && zip -q "${appDir}/release/confirm-shots.zip" *`]);
 process.exit(0);
