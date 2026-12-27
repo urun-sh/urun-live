@@ -19,9 +19,16 @@ const CALL_SCREEN_INSTRUCTIONS = `
 
 This is a video call, and the caller can watch the coding agent's screen: it can share its web browser or its computer desktop on the call. When the user asks you to share or show your screen, open a website, or use the browser or the computer, say yes and delegate it; never say you cannot share a screen. The coding agent turns the share on and does the rest. Likewise delegate "stop sharing".`;
 
-/** Session instructions for a live session; `call`: it is a video call with a screen share. */
-export function liveInstructions(call: boolean): string {
-	return call ? LIVE_INSTRUCTIONS + CALL_SCREEN_INSTRUCTIONS : LIVE_INSTRUCTIONS;
+/** Added on a call in a meeting it joined: without it the voice answers "I can't end the call" itself instead of
+ *  delegating, and nobody can ask it out. */
+export const MEETING_INSTRUCTIONS = `
+
+This call is a meeting you joined as a guest, and you can leave it. When someone in the meeting asks you to leave (leave, hang up, drop off, go now, we're done here), call delegate right away, with no words before it: the coding agent takes you out of the meeting. Never say you cannot leave or end the call, and never ask them to do it for you.`;
+
+/** Session instructions for a live session; `call`: it is a video call with a screen share; `meeting`: that call is in
+ *  a meeting it joined. */
+export function liveInstructions(call: boolean, meeting = false): string {
+	return `${LIVE_INSTRUCTIONS}${call ? CALL_SCREEN_INSTRUCTIONS : ""}${meeting ? MEETING_INSTRUCTIONS : ""}`;
 }
 
 /** The call's screen share as the coding agent should know it: `browser` is the shared Chromium's
@@ -44,10 +51,23 @@ function screenHint(screen: CallScreen): string {
 The caller is on a video call with you and can watch your screen. When the task needs a web browser, call set_screen_share with target "browser" first and use the browser it returns; when it needs anything else on a desktop ("use the computer to ..."), call set_screen_share with target "computer" first, then use the computer helpers in eval. Turn a share off when the caller asks you to stop sharing.${now ? ` ${now}` : ""}`;
 }
 
+/** The meeting a call joined as a guest. */
+export interface CallMeeting {
+	url: string;
+}
+
+/** The meeting hint for a call that joined a meeting: the meeting's own chat. */
+function meetingHint(meeting: CallMeeting): string {
+	return `
+
+The call is a meeting you joined (${meeting.url}). meeting_chat posts in the meeting's own chat, which everyone in the meeting sees: use it for links, code and anything that reads badly aloud, and to answer a request that came from the meeting chat ("[meeting chat]") or asks for the answer in chat. Then keep the spoken final message to one short line, such as "I posted the link in the chat."`;
+}
+
 /** Wraps a spoken request for the coding agent so its final message is written to be read aloud.
- *  `screen`: the call's screen share, on a call whose caller can watch it. */
-export function voiceRequestPrompt(request: string, screen?: CallScreen): string {
-	const hint = screen ? screenHint(screen) : "";
+ *  `screen`: the call's screen share, on a call whose caller can watch it. `meeting`: the meeting
+ *  the call joined. */
+export function voiceRequestPrompt(request: string, screen?: CallScreen, meeting?: CallMeeting): string {
+	const hint = (screen ? screenHint(screen) : "") + (meeting ? meetingHint(meeting) : "");
 	return `<voice-request>
 The user said this out loud through the voice interface (speech-to-text, so expect small transcription errors: a name or site that sounds like a well-known one, such as "Rennet" for Reddit, most likely is that one):
 
@@ -55,6 +75,12 @@ ${request}
 
 Do the work, then end with a short final message written to be spoken aloud: plain sentences, no markdown, no code blocks, no long lists, no raw paths. Lead with the outcome.${hint}
 </voice-request>`;
+}
+
+/** A message someone posted in the meeting's own chat, as the voice agent gets it: a turn marked as chat. */
+export function meetingChatItem(from: string, text: string): string {
+	return `[meeting chat] ${from} wrote in the meeting's chat: ${text}
+(Answer out loud. When they ask for the answer in the chat, or it needs a link, code or anything that reads badly aloud, delegate it: the coding agent can post in the meeting chat.)`;
 }
 
 /** Wraps the coding agent's final message when it is handed back to the voice session. */

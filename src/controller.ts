@@ -29,13 +29,14 @@
  */
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { ensureAgentModel } from "./agent-model";
 import type { SessionEvent } from "@urun-sh/sense";
 import { type Act, framePath, parseAct } from "./act";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
 import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarVideoProblem } from "./avatar-video";
-import { BridgeAudio, type CallState, type CreateIn, type ShareState, type ShareTarget } from "./bridge-audio";
+import { BridgeAudio, type CallState, type CreateIn, type MeetingChat, type ShareState, type ShareTarget } from "./bridge-audio";
 import { activityLine } from "./browser-activity";
 import { type CameraStill, CameraStills } from "./camera-stills";
 import { CreateSession } from "./create/session";
@@ -50,7 +51,7 @@ import { Executor, PLANNER_MODEL, type Surface } from "./executor";
 import { FrontDoor, type Module, moduleRequest, NO_MODULE, openSense, parseModule } from "./front-door";
 import { parseOverlay } from "./overlay";
 import { Marks, PLANNER_INSTRUCTIONS, type StepAction, timeNow } from "./program";
-import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, voiceRequestPrompt } from "./prompts";
+import { agentFinalMessage, claimedAnswerMessage, HUMAN_CONTROL_BLOCK, HUMAN_TOOK_CONTROL, humanGaveBackMessage, liveInstructions, meetingChatItem, voiceRequestPrompt } from "./prompts";
 import { copyChromium, findChromium, localChromium, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenShare, screenShareProblem } from "./screen";
 import { ScreenRoom } from "./screen-room";
 import {
@@ -62,6 +63,7 @@ import {
 	inputAudioAppend,
 	inputMute,
 	type RoomGrant,
+	SAMPLE_RATE,
 	type ServerEvent,
 	type SessionConfig,
 	TranscriptTracker,
@@ -82,12 +84,21 @@ export const CAMERA_STILL_MS = 3_000;
 const BARGE_IN_MS = 1_000;
 /** A share the coding agent has not used for this long, while it is idle, turns off. */
 const SHARE_IDLE_MS = 60_000;
+/**
+ * 100 ms of PCM16 mono silence, sent once as each new session starts. The hub closes a pooled session that
+ * sends no turn within 30 s of attach (urun-sh/hub#1837), and an append is a turn; a muted call, a meeting
+ * bot alone in its meeting, or the planner (which hears only front-door turns) sends none. One frame, never
+ * a stream: it disarms that timer for good, and a stream would pile up in the planner's pass_through buffer.
+ */
+const OPENING_SILENCE = new Uint8Array((SAMPLE_RATE / 10) * 2);
 /** The caller holding the screen talks to the agent after their input rested this long: the agent takes the screen back. */
 const HAND_BACK_IDLE_MS = 3_000;
+/** A meeting chat post (several messages for long text, each checked in the page) gets this long. */
+const MEETING_CHAT_TIMEOUT_MS = 60_000;
 /** The first ⚡ on waits this long for an s2s-fastmode seat; then ⚡ is unavailable and the call stays where it is. */
 const FAST_SEAT_MS = 10_000;
-/** ⚡ fast mode's Sense: one yes/no question about a still of the shown screen (`/v1/systemone`). */
-const SENSE_MODEL = "sense-latest";
+/** ⚡ fast mode's Sense: one yes/no question about a still of the shown screen (`/v1/systemone`). `URUN_LIVE_SENSE_MODEL` picks another Sense release. */
+const SENSE_MODEL = process.env.URUN_LIVE_SENSE_MODEL?.trim() || "sense-latest";
 /** Planner audio after this long a gap is a new turn the front door handed it: it opens with the wall clock. */
 const PLANNER_TURN_GAP_MS = 1_000;
 /** ⚡ A delegation this soon after a module fired is the request that module does. */
@@ -151,13 +162,17 @@ function sleep(ms: number): Promise<void> {
 	return promise;
 }
 
-/** Bridge socket that replaces the microphone and speaker; `by` is who is calling. */
+/** Bridge socket that replaces the microphone and speaker; `by` is who is calling; `meeting`: the socket's host is a
+ *  meeting the call joined. */
 export interface BridgeTarget {
 	url: string;
 	by?: string;
+	meeting?: boolean;
 }
 
 export class LiveController {
+	/** The caller's "Join a call" from the page (`join {url}` on the bridge); the extension moves the call there. */
+	onJoinRequest: ((url: string) => void) | undefined;
 	#pi: ExtensionAPI;
 	#ctx: ExtensionContext | undefined;
 	#connection: LiveConnection | undefined;
@@ -168,6 +183,8 @@ export class LiveController {
 	/** Delegation ids announced by the server that still wait for an answer, oldest first. */
 	#open: string[] = [];
 	#micMuted = false;
+	/** The call is in a meeting it joined ({@link BridgeTarget}): its sessions carry the meeting's instructions. */
+	#meetingCall = false;
 	#headphones = false;
 	#transcript: string[] = [];
 	#assistantLine = "";
@@ -176,6 +193,10 @@ export class LiveController {
 	#bridge: BridgeAudio | undefined;
 	/** `ready` went down the bridge: video and state may follow. */
 	#bridgeReady = false;
+	/** The meeting this bridge call joined (its room host sent `meeting {url}`). */
+	#meeting: { url: string } | undefined;
+	/** meeting_chat posts waiting for the room's `meeting-chat-sent`, by id. */
+	#chatPosts = new Map<string, (result: { ok: boolean; detail?: string }) => void>();
 	#credentials: UrunCredentials | undefined;
 	#callStartedAt = 0;
 	#avatarLook = DEFAULT_AVATAR_LOOK;
@@ -278,8 +299,12 @@ export class LiveController {
 	/** dexter() drags the page saw released on their drop target: the page confirms them, not Sense. */
 	#droppedOnTarget = new WeakSet<StepAction>();
 
-	constructor(pi: ExtensionAPI) {
+	/** Whether calls offer ⚡ fast mode. The extension's do not; the fast-mode tests' do. */
+	#offersFast: boolean;
+
+	constructor(pi: ExtensionAPI, { fastMode = false }: { fastMode?: boolean } = {}) {
 		this.#pi = pi;
+		this.#offersFast = fastMode;
 	}
 
 	bind(ctx: ExtensionContext): void {
@@ -362,6 +387,7 @@ export class LiveController {
 		this.#audioBytes = 0;
 		this.#transcript = [];
 		if (options.bridge) this.#micMuted = false;
+		this.#meetingCall = options.bridge?.meeting === true;
 		this.#credentials = credentials;
 		this.#callStartedAt = Date.now();
 		this.#cameraOn = false;
@@ -376,9 +402,10 @@ export class LiveController {
 		this.#modules = [];
 		this.#room = undefined;
 		this.#status("connecting…");
+		await ensureAgentModel(this.#pi, ctx, credentials);
 		try {
 			if (options.bridge) this.#bridge = await this.#openBridge(options.bridge.url);
-			this.#connection = await this.#connect(credentials, { model: DEFAULT_MODEL, instructions: liveInstructions(Boolean(this.#bridge)) });
+			this.#connection = await this.#connect(credentials, { model: DEFAULT_MODEL, instructions: liveInstructions(Boolean(this.#bridge), this.#meetingCall) });
 			if (options.bridge && !this.#bridge) throw new Error("voice bridge closed while connecting");
 		} catch (error) {
 			this.#status(undefined);
@@ -451,7 +478,7 @@ export class LiveController {
 	#sessionConfig(fast: boolean, voice: string | undefined): SessionConfig {
 		const config: SessionConfig = {
 			model: fast ? PLANNER_MODEL : this.#model,
-			instructions: liveInstructions(Boolean(this.#bridge)),
+			instructions: liveInstructions(Boolean(this.#bridge), this.#meetingCall),
 			voice,
 			input: this.#transcript.map(line => (line.startsWith("you: ") ? transcriptItem("user", line.slice(5)) : transcriptItem("assistant", line.slice(6)))),
 		};
@@ -514,6 +541,7 @@ export class LiveController {
 		} finally {
 			clearTimeout(timer);
 		}
+		connection.send(inputAudioAppend(OPENING_SILENCE));
 		return connection;
 	}
 
@@ -715,6 +743,7 @@ export class LiveController {
 		const body = agentFinalMessage(text || "The coding agent finished without a written summary.");
 		if (id) this.#speak(id, body);
 		else for (const chunk of chunkText(body)) this.#connection?.send(contextAppend("commentary", chunk, null));
+		if (!this.#open.length) this.#status(this.#idleStatus());
 	}
 
 	/** Spoken context for delegation `id`. One a replaced session announced goes session-wide. */
@@ -818,7 +847,8 @@ export class LiveController {
 			return;
 		}
 		this.#status("working…");
-		this.#pi.sendUserMessage(voiceRequestPrompt(request, this.#bridge ? { browser: this.#screen?.cdpUrl, computer: this.#share.computer } : undefined), ctx.isIdle() ? undefined : { deliverAs: "steer" });
+		const screen = this.#bridge ? { browser: this.#screen?.cdpUrl, computer: this.#share.computer } : undefined;
+		this.#pi.sendUserMessage(voiceRequestPrompt(request, screen, this.#meeting), ctx.isIdle() ? undefined : { deliverAs: "steer" });
 	}
 
 	/** Speaks into delegation `id` on behalf of whoever claimed its request. */
@@ -903,6 +933,7 @@ export class LiveController {
 			onInput: input => this.#guard(() => this.#humanInput(input)),
 			onCreate: frame => this.#guard(() => this.#onCreateFrame(frame)),
 			onFast: on => this.#guard(() => this.setFast(on)),
+			onJoin: url => this.#guard(() => this.onJoinRequest?.(url)),
 			onAvatarDirect: (room, on) =>
 				this.#guard(() => {
 					if (room !== this.#avatarGrant?.grant.room) return;
@@ -911,6 +942,11 @@ export class LiveController {
 					if (on && this.#avatarVoiceCut) this.#bridge?.send({ type: "avatar-voice", on: false });
 				}),
 			onClose: () => this.#guard(hangUp),
+			onMeetingChat: message => this.#guard(() => this.#onMeetingChat(message)),
+			onMeeting: url => {
+				this.#meeting = { url };
+			},
+			onMeetingChatSent: (id, ok, detail) => this.#chatPosts.get(id)?.({ ok, detail }),
 		});
 	}
 
@@ -949,6 +985,9 @@ export class LiveController {
 		this.#screen = undefined;
 		this.#share = { browser: false, computer: false };
 		this.#stopDesktop();
+		this.#meeting = undefined;
+		for (const settle of this.#chatPosts.values()) settle({ ok: false, detail: "the call ended" });
+		this.#chatPosts.clear();
 		bridge?.end(reason);
 	}
 
@@ -1078,6 +1117,36 @@ export class LiveController {
 	#liveBridge(): BridgeAudio {
 		if (!this.#bridge || !this.#bridgeReady) throw new Error("no call is live");
 		return this.#bridge;
+	}
+
+	/**
+	 * A message someone posted in the meeting's own chat: a turn of the call, as if they had said it
+	 * (marked as chat, so the voice agent knows where it came from), and part of the next request the
+	 * coding agent gets.
+	 */
+	#onMeetingChat(message: MeetingChat): void {
+		const line = `[meeting chat] ${message.from}: ${message.text}`;
+		this.#tracker.addInput(` ${line} `);
+		this.#pushLine("you", line);
+		this.#connection?.send(userTextItem(meetingChatItem(message.from, message.text)));
+	}
+
+	/** Posts `text` in the meeting's own chat through the room; rejects with the room's reason. */
+	async postMeetingChat(text: string): Promise<void> {
+		const bridge = this.#liveBridge();
+		if (!this.#meeting) throw new Error("this call is not in a meeting");
+		const id = crypto.randomUUID();
+		const answer = Promise.withResolvers<{ ok: boolean; detail?: string }>();
+		this.#chatPosts.set(id, answer.resolve);
+		const timer = setTimeout(() => answer.resolve({ ok: false, detail: "the meeting room did not answer" }), MEETING_CHAT_TIMEOUT_MS);
+		bridge.send({ type: "meeting-chat-send", id, text });
+		try {
+			const result = await answer.promise;
+			if (!result.ok) throw new Error(result.detail ?? "the meeting chat refused the message");
+		} finally {
+			clearTimeout(timer);
+			this.#chatPosts.delete(id);
+		}
 	}
 
 	#shareResult(): ShareState & { cdpUrl?: string } {
@@ -1283,6 +1352,7 @@ export class LiveController {
 	 * ⚡ on shows the caller "⚡ unavailable"; the page hears the state now in force.
 	 */
 	setFast(on: boolean): void {
+		if (!this.#offersFast) return;
 		const connection = this.#requireConnection();
 		if (on === this.#fast || this.#switching) {
 			this.#sendFast();
@@ -1327,7 +1397,7 @@ export class LiveController {
 		const credentials = this.#credentials;
 		if (!credentials) return false;
 		if (!on) {
-			if (this.#model === PLANNER_MODEL) this.#connection?.send(fastUpdate(false, liveInstructions(Boolean(this.#bridge))));
+			if (this.#model === PLANNER_MODEL) this.#connection?.send(fastUpdate(false, liveInstructions(Boolean(this.#bridge), this.#meetingCall)));
 			return true;
 		}
 		const sense = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
@@ -1549,7 +1619,7 @@ export class LiveController {
 	}
 
 	#sendFast(): void {
-		if (this.#bridgeReady) this.#bridge?.send({ type: "fast", on: this.#fast });
+		if (this.#offersFast && this.#bridgeReady) this.#bridge?.send({ type: "fast", on: this.#fast });
 	}
 
 	/** The session's room (or a fresh token for it): the screen publisher joins or keeps it. */

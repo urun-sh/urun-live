@@ -81,9 +81,14 @@ class FakeMediaStream {
 class FakeAudio {
   static all: FakeAudio[] = [];
   muted = false;
+  autoplay = false;
+  attributes = new Set<string>();
   srcObject: unknown = null;
   constructor() {
     FakeAudio.all.push(this);
+  }
+  setAttribute(name: string) {
+    this.attributes.add(name);
   }
   play() {
     return Promise.resolve();
@@ -94,6 +99,7 @@ class FakeAudio {
 class FakeAudioContext {
   static all: FakeAudioContext[] = [];
   readonly gains: { gain: { value: number }; connected: unknown[] }[] = [];
+  readonly sinks: { stream: FakeMediaStream }[] = [];
   destination: unknown = { speakers: true };
   closed = false;
   constructor(readonly options?: { sampleRate?: number }) {
@@ -102,6 +108,11 @@ class FakeAudioContext {
   createGain() {
     const node = { gain: { value: 1 }, connected: [] as unknown[], connect: (to: unknown) => node.connected.push(to) };
     this.gains.push(node);
+    return node;
+  }
+  createMediaStreamDestination() {
+    const node = { stream: new FakeMediaStream() };
+    this.sinks.push(node);
     return node;
   }
   createAnalyser() {
@@ -231,6 +242,20 @@ describe("callHost avatar direct", () => {
   });
 });
 
+describe("callHost mic", () => {
+  it("asks for the mic with echo cancellation, noise suppression and auto gain control on", () => {
+    const constraints: MediaStreamConstraints[] = [];
+    vi.stubGlobal("navigator", {
+      mediaDevices: { getUserMedia: (wanted: MediaStreamConstraints) => (constraints.push(wanted), new Promise(() => {})) },
+    });
+
+    openCall();
+
+    expect(constraints).toHaveLength(1);
+    expect(constraints[0].audio).toMatchObject({ echoCancellation: true, noiseSuppression: true, autoGainControl: true });
+  });
+});
+
 describe("callHost avatar voice", () => {
   const audioTrack = { kind: "audio" };
   const voiceElement = () => FakeAudio.all.find((audio) => (audio.srcObject as FakeMediaStream | null)?.tracks[0] === audioTrack);
@@ -256,13 +281,27 @@ describe("callHost avatar voice", () => {
     expect(context?.options).toEqual({ sampleRate: 48_000 });
     // The lane plays into the context's destination: the gate, which feeds the speakers.
     expect(context?.destination).toBe(gate);
-    expect(gate?.connected).toEqual([{ speakers: true }]);
 
     rooms[0].directOut.add("audio");
     rooms[0].tracks.get("audio")?.(audioTrack);
 
     expect(voiceElement()?.muted).toBe(true);
     expect(gate?.gain.value).toBe(1);
+  });
+
+  it("ends a QUIC avatar's playout in a media element, which the browser's echo canceller hears, not at the speakers", () => {
+    const socket = openCall();
+    socket.receive({ type: "avatar", ...grant, expiresAt: 1 });
+    const { context, gate } = playout();
+
+    // The gate feeds a MediaStreamAudioDestinationNode, never the context's own speakers (WebAudio output
+    // bypasses the AEC reference on iOS Safari and Android Chrome); its stream is an unmuted autoplay <audio>.
+    expect(context?.sinks).toHaveLength(1);
+    expect(gate?.connected).toEqual([context?.sinks[0]]);
+    const element = FakeAudio.all.find((audio) => audio.srcObject === context?.sinks[0].stream);
+    expect(element?.muted).toBe(false);
+    expect(element?.autoplay).toBe(true);
+    expect(element?.attributes.has("playsinline")).toBe(true);
   });
 
   it("mutes a QUIC avatar's voice at its context on the bot's avatar-voice off, and plays it again on", () => {

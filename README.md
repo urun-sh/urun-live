@@ -13,7 +13,6 @@ Talk to your [omp](https://github.com/can1357/oh-my-pi) or [Pi](https://github.c
 - **Transcripts.** Both sides of the conversation are transcribed live in your session.
 - **Voices.** On a web call, pick one of several voices, or have the agent speak in your own voice.
 - **Create mode.** On a web call, direct short video shots live, cut them into a program, add titles, and export mp4s for 9:16, 1:1 or 16:9. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#create-mode).
-- **⚡ Fast mode.** On a web call, ⚡ (or `/urun-live fast on`) runs your requests on the shared screen without a coding-agent turn, on shared models through their public APIs: the voice agent, Sense and Dexter. The call keeps its one voice-agent session; ⚡ on opens one Sense session and one Dexter session beside it, and ⚡ off closes both. Each request is a module: a yes/no question Sense asks about your words, and a short task program that runs the moment Sense says yes: clicks and typing by control name on the shared browser, keys on either screen, and pointer gestures (drags, clicks on what has no name) by Dexter. Each step is checked on the page or by Sense. When no module fits a request, the voice agent writes a new one, which joins Sense for the rest of the call; when it cannot, the call moves to a planner session that writes the task program as you talk, and can click, type, scroll and draw marks over the screen itself. Taking control of the screen stops it at once. Off by default; off, calls behave as before. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#fast-mode).
 
 ## Requirements
 
@@ -27,19 +26,23 @@ Talk to your [omp](https://github.com/can1357/oh-my-pi) or [Pi](https://github.c
 ## Install
 
 ```sh
-git clone https://github.com/urun-sh/urun-live
-omp plugin install ./urun-live      # Pi: pi install ./urun-live
+omp plugin install github:urun-sh/urun-live          # omp
+pi install git:github.com/urun-sh/urun-live          # Pi
 ```
 
-For avatar video, also install its dependencies:
+Both install the extension with its dependencies. The call page (`/urun-live page`) and meeting join need omp.
+
+Your agent's own model does the work you ask for. If it has none, as on a first run where you skip omp's sign-in, a call uses uRun's chat model on the same API key; `/model` changes it.
+
+For avatar video, also install its dependencies, in `video/` of the installed copy (`~/.omp/plugins/node_modules/@urun-sh/urun-live`, or `~/.pi/agent/git/github.com/urun-sh/urun-live` for Pi):
 
 ```sh
-cd urun-live/video && npm ci --omit=optional
+cd ~/.omp/plugins/node_modules/@urun-sh/urun-live/video && npm ci --omit=optional
 ```
 
-To try it without installing, run `omp -e ./urun-live/src/index.ts`.
+To run a checkout instead, install its dependencies first: `git clone https://github.com/urun-sh/urun-live && cd urun-live && npm install --omit=dev`, then `omp -e ./src/index.ts`.
 
-For a window of its own instead of a browser tab, build the desktop app in `app/` (macOS, Windows, Linux). It shows the same call page and starts omp for you, or attaches to an omp that already serves the page. See [docs/desktop-app.md](docs/desktop-app.md).
+For a window of its own instead of a browser tab, build the desktop app in `app/` (macOS, Windows, Linux). It shows the same call page and starts the omp bundled with it, so it needs no omp installed, or attaches to an omp that already serves the page. See [docs/desktop-app.md](docs/desktop-app.md).
 
 ## Configure
 
@@ -72,7 +75,6 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `/urun-live play <file>` | Send an audio file as if you spoke it (needs `ffmpeg`) |
 | `/urun-live text` | Start a session without audio devices; drive it with `say` and `play` |
 | `/urun-live video [on\|off]` | Turn the avatar on or off during a web call |
-| `/urun-live fast [on\|off]` | Show or set ⚡ fast mode: Sense arms modules on the caller's words and their programs act on the shared screen; with no module that fits, a planner session takes the request |
 | `/urun-live avatar [look\|reset]` | Show or set the avatar's look and scene |
 | `/urun-live page` | Open the call page in your browser, served from this machine: voice, avatar, camera, screen and chat |
 | `/urun-live home [new\|forget <fact>\|remember <fact>]` | Show the agent's home, start a fresh Home Chat, or forget or add a memory line |
