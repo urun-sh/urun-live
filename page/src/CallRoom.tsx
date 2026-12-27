@@ -15,6 +15,8 @@ import {
 import { CallBar } from "./CallBar";
 import { chatText } from "./callChatText";
 import { useControlKeyboard, useControlPointer, useKeyTakesControl } from "./callScreenControl";
+import { ConfirmCard } from "./ConfirmCard";
+import type { Confirm } from "./confirmPress";
 import { CreateStrip } from "./create/CreateStrip";
 import type { CreateTimeline } from "./create/createTimeline";
 import { type MonitorSource, ProgramMonitor } from "./create/ProgramMonitor";
@@ -78,6 +80,11 @@ type CallRoomProps = {
    * `perMinute` the published credits a minute of each thing the call is charged for.
    */
   ownScreen?: { price: string; perMinute: { talking: number; fastMode: number; botVideo: number } };
+  /**
+   * The viewer is the caller whose call this is, signed in: the bot's confirm button shows to them
+   * and they can press it. Off, the page draws none and never says one was shown.
+   */
+  canConfirm?: boolean;
 };
 
 const CAPTION_LINES = 2;
@@ -164,7 +171,7 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * drawn takes a tap: clicks reach the stage under it. The palette button restyles marks (a colour
  * over the agent's, a text size), kept in this browser for the caller's next calls.
  */
-export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, onAgain, speak, videoPrice, ownScreen }: CallRoomProps) {
+export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, onAgain, speak, videoPrice, ownScreen, canConfirm }: CallRoomProps) {
   const [phase, setPhase] = useState<Phase>("connecting");
   const [status, setStatus] = useState(warmId ? `${botName} is waiting…` : `Calling ${botName}…`);
   const [local, setLocal] = useState<CallState>({ mic: "on", camera: "off", botVideo: "off" });
@@ -214,6 +221,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   /** What the caller is typing in the browser's address bar; null shows the tab's URL. */
   const [address, setAddress] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
   /** The agent is looking at the caller's camera: the self-view says so while it does. */
   const [looking, setLooking] = useState(false);
   /** Create mode's workspace, from the bot; its strip shows while `on`. */
@@ -350,6 +358,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         return setTabs({ list: notice.tabs, shown: notice.shown, back: notice.back, forward: notice.forward });
       case "handoff":
         return setHandoff(notice.on ? (notice.reason ?? "a step on the shared screen") : null);
+      case "confirm":
+        return setConfirm(notice.confirm);
       case "looking":
         return setLooking(notice.on);
       case "create-timeline":
@@ -419,6 +429,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         screenSource.current = undefined;
         setTabs({ list: [] });
         setHandoff(null);
+        setConfirm(null);
         setAudioBlocked(false);
         setVoiceMenu(false);
         setMonitor(null);
@@ -661,6 +672,15 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       </button>
     </div>
   );
+  const confirmCard =
+    canConfirm && confirm ? (
+      <ConfirmCard
+        key={confirm.id}
+        confirm={confirm}
+        onShown={() => call.current?.confirmShown(confirm.id)}
+        onPress={() => call.current?.confirmPress(confirm.id)}
+      />
+    ) : null;
   const stageNotes = (
     <>
       {phase === "live" && note !== "Connected" && !reconnecting ? (
@@ -1118,6 +1138,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
               ) : null}
               {stageNotes}
             </ZoomStage>
+            {/* Full screen shows only what is inside this element. */}
+            {fullscreen.on ? confirmCard : null}
           </div>
           <div className="oc-film">
             <section className="oc-tile" aria-label={`${botName}'s video`}>
@@ -1338,6 +1360,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
           Tap to hear {botName}
         </button>
       ) : null}
+
+      {fullscreen.on ? null : confirmCard}
 
       {chatOpen ? (
         <CallChat

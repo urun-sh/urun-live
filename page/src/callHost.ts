@@ -70,6 +70,9 @@
 // (`by: "agent"`, kept when ⚡ goes off): points are pixels of the shared screen's frame, `duration`
 // seconds, `shape: "clear"` removes `id` (`"*"`: every mark). `trail {x, y}` (0-1 of the frame) is where
 // the agent is about to click: the page's cursor flies there with a trail.
+//
+// Confirm button (confirmPress.ts): `confirm` and `confirm-end` from the bot ask for it and take it away;
+// `confirm-shown` and `confirm-press` from the page say it is on screen and that the caller pressed it.
 
 import { type AvatarRoom, browserReceivesH264, joinAvatarRoom, roomGrantOf, sameLeg } from "./avatarRoom";
 import { cameraStills } from "./cameraStills";
@@ -81,6 +84,7 @@ import {
   MediaAssembler,
   timelineOf,
 } from "./create/createTimeline";
+import { type Confirm, createConfirmPress } from "./confirmPress";
 import { micFrames } from "./micFrames";
 import { MARK_SHAPES, MAX_POINTS, type MarkShape, type ScreenOverlay } from "./screenOverlay";
 import { joinSessionRoom, type SessionRoom } from "./sessionRoom";
@@ -183,6 +187,8 @@ export type CallNotice =
   | { type: "create-seek"; clip: string; clipTime: number; at: number }
   /** ⚡ fast mode is on or off; a bot that never sends it has no fast mode. */
   | { type: "fast"; on: boolean }
+  /** The bot's confirm button, as it should show now; null takes it away. */
+  | { type: "confirm"; confirm: Confirm | null }
   /** A mark on the shared screen, or the mark `id` cleared (`overlay` null; id "*" clears every mark). */
   | { type: "overlay"; id: string; overlay: ScreenOverlay | null }
   /** The agent is about to click at (x, y), 0-1 of the shared screen's frame. */
@@ -240,6 +246,10 @@ export type HostCall = {
   setCreate(on: boolean): void;
   /** Turn ⚡ fast mode on or off; the bot answers with `fast`. */
   setFast(on: boolean): void;
+  /** The confirm button `id` is on screen. */
+  confirmShown(id: string): void;
+  /** The caller pressed the confirm button `id`; only the first press goes to the bot. */
+  confirmPress(id: string): void;
   /** Move the bot into the meeting at `url` (a Google Meet link); this call ends when it goes. */
   joinCall(url: string): void;
   /** Ask for a ready clip's or export's mp4; it comes as `create-media`. */
@@ -345,6 +355,7 @@ export function startCall(options: CallHostOptions): HostCall {
   /** Create mode's last workspace (a clip the next one sends without a thumb keeps this one's). */
   let timeline: CreateTimeline | null = null;
   const media = new MediaAssembler();
+  const confirmStep = createConfirmPress(send, (confirm) => onNotice({ type: "confirm", confirm }));
   /** The caller's screen shape; sent once the bot is ready (`ready`), and on every change. */
   let aspect: { width: number; height: number } | null = null;
   let ready = false;
@@ -506,6 +517,7 @@ export function startCall(options: CallHostOptions): HostCall {
     socketMic?.stop();
     roomMic?.stop();
     stopCamera();
+    confirmStep.close();
     peer = null;
     controlChannel = null;
     leaveAvatar();
@@ -1042,6 +1054,11 @@ export function startCall(options: CallHostOptions): HostCall {
         attachMic();
         syncRoomMic();
         return onNotice({ type: "fast", on: frame.on });
+      case "confirm":
+        // The socket closes a moment after the call ends; nothing may show by then.
+        return ended ? undefined : confirmStep.ask(frame);
+      case "confirm-end":
+        return confirmStep.end(frame.id);
       case "overlay":
         return onOverlay(frame);
       case "trail": {
@@ -1123,6 +1140,8 @@ export function startCall(options: CallHostOptions): HostCall {
     setFast(on: boolean) {
       send({ type: "fast", on });
     },
+    confirmShown: confirmStep.shown,
+    confirmPress: confirmStep.press,
     joinCall(url: string) {
       send({ type: "join", url });
     },
