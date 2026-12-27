@@ -93,3 +93,24 @@ test("the agent runs on the first text model the key's listing offers; none when
 		refusing.close();
 	}
 });
+
+test("the Mac app's key check and model choice say its name and version; anything else adds no header", async () => {
+	const http = await import("node:http");
+	const seen: unknown[] = [];
+	const server = http.createServer((request, response) => {
+		seen.push(request.headers["x-urun-client"]);
+		response.end("{}");
+	});
+	await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+	const env: NodeJS.ProcessEnv = { ...envWithHome().env, URUN_BASE_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+	try {
+		for (const client of ["urun-live-mac/9.9.9", undefined]) {
+			env.URUN_LIVE_CLIENT = client;
+			await checkApiKey(env, "k");
+			await chooseModel(env, "k");
+		}
+		assert.deepEqual(seen, ["urun-live-mac/9.9.9", "urun-live-mac/9.9.9", undefined, undefined]);
+	} finally {
+		server.close();
+	}
+});

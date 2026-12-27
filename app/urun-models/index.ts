@@ -62,15 +62,18 @@ export function chatModels(listing: unknown): ModelSpec[] {
 export default function (pi: { registerProvider(name: string, config: object): void }, env: NodeJS.ProcessEnv = process.env): void {
 	if (!env.URUN_API_KEY?.trim()) return;
 	const baseUrl = (env.URUN_BASE_URL?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, "");
+	// The Mac app's name and version, on the agent's model requests too.
+	const client: Record<string, string> = env.URUN_LIVE_CLIENT ? { "x-urun-client": env.URUN_LIVE_CLIENT } : {};
 	pi.registerProvider("urun", {
 		baseUrl: `${baseUrl}/v1`,
 		apiKey: "URUN_API_KEY",
 		api: "openai-completions",
 		models: chatModels(BUILT_IN),
+		headers: client,
 		// The key's own listing says which models it may use and which are serving.
 		fetchDynamicModels: async (apiKey: string | undefined) => {
 			const response = await fetch(`${baseUrl}/v1/models`, {
-				headers: { Authorization: `Bearer ${apiKey ?? env.URUN_API_KEY}` },
+				headers: { Authorization: `Bearer ${apiKey ?? env.URUN_API_KEY}`, ...client },
 				signal: AbortSignal.timeout(8000),
 			});
 			if (!response.ok) throw new Error(`uRun answered ${response.status} for its model list`);
