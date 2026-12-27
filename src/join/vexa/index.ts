@@ -30,7 +30,6 @@ import { joinJitsiMeeting, buildJitsiMeetingUrl } from "./jitsi/join";
 import { waitForJitsiMeetingAdmission, checkForJitsiAdmissionSilent } from "./jitsi/admission";
 import { leaveJitsiMeeting } from "./jitsi/leave";
 import { startJitsiRemovalMonitor } from "./jitsi/removal";
-import { startDebugView } from "./shared/escalation";
 import { setHooks, type BotConfig, type Hooks, type JoinState } from "./_host";
 import { JOIN_BROWSER_ARGS, getJoinBrowserArgs } from "./browser-args";
 import { AuthSessionError } from "./googlemeet/join";
@@ -41,7 +40,7 @@ import {
 import { redactMeetingUrl } from "./shared/url-redaction";
 
 export type { BotConfig, Hooks, JoinState };
-export { startDebugView, setHooks };
+export { setHooks };
 // Canonical browser launch args — the vexa-bot service and the debug harness both
 // build on this ONE set (browser-args.ts), so join↔bot flags never drift.
 export { JOIN_BROWSER_ARGS, getJoinBrowserArgs };
@@ -66,8 +65,6 @@ export interface JoinOptions {
    *  (e.g. from @vexa/remote-browser); the brick skips guest name-entry. */
   authenticated?: boolean;
   waitingRoomTimeoutMs?: number;
-  /** turn on the live debug view (VNC pixels on Linux, CDP control anywhere) */
-  debug?: boolean;
   hooks?: Partial<Hooks>;
   /** urun-live: knock settings over the VEXA_GOOGLE_* environment (e.g. exactly one knock). */
   googleKnock?: Partial<GoogleKnockConfig>;
@@ -133,12 +130,6 @@ export async function joinMeeting(page: Page, opts: JoinOptions): Promise<JoinRe
     uiInteractionMode: opts.uiInteractionMode,
     automaticLeave: { waitingRoomTimeout: opts.waitingRoomTimeoutMs ?? 180_000 },
   };
-
-  let debugInfo;
-  if (opts.debug) {
-    debugInfo = await startDebugView();
-    setHooks({}); // ensure default state-logger is installed if none supplied
-  }
 
   let admitted: boolean;
   try {
