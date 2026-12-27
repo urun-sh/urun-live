@@ -37,9 +37,9 @@ import { type PageHost, servePage } from "./page-host";
 
 const COMMAND = "urun-live";
 const SHORTCUT = "ctrl+alt+u";
-const SUBCOMMANDS = ["start", "stop", "key", "status", "say", "play", "mute", "unmute", "headphones", "endpoint", "text", "bridge", "page", "join", "leave", "video", "avatar", "fast", "home"];
+const SUBCOMMANDS = ["start", "stop", "key", "status", "say", "play", "mute", "unmute", "headphones", "endpoint", "text", "bridge", "page", "join", "leave", "video", "avatar", "home"];
 
-const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|mute|unmute|headphones [on|off]|endpoint [url|reset]|text|page|join <link>|leave|video [on|off|clip 65|121]|avatar [prompt|reset]|fast [on|off]|home [new|forget <fact>|remember <fact>]>
+const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|mute|unmute|headphones [on|off]|endpoint [url|reset]|text|page|join <link>|leave|video [on|off|clip 65|121]|avatar [prompt|reset]|home [new|forget <fact>|remember <fact>]>
   key              paste your uRun API key (masked prompt; also: URUN_API_KEY env var)
   start            start a voice session with microphone and speaker
   text             start a session without audio devices (drive with say/play)
@@ -52,7 +52,6 @@ const USAGE = `Usage: /${COMMAND} <start|stop|key|status|say <text>|play <file>|
   video on|off     the bot's LTX avatar video beside the voice call (same voice session); down the bridge, speaking in its own voice
   video clip 65|121  frames per avatar clip: 65 (default) starts speaking sooner, 121 runs longer shots
   avatar [prompt|reset]  show or set the avatar's look and scene (kept in the key file)
-  fast [on|off]    ⚡ fast mode: Sense arms modules on the caller's words and their programs act on the shared screen; with no module that fits, a planner session takes the request
   home [new|forget <fact>|remember <fact>]  the agent's home (SOUL.md, MEMORY.md, skills): show it, start a fresh Home Chat, or forget or add a fact`;
 
 /** Best effort: the link is in the notice too, for a machine with no browser opener. */
@@ -247,7 +246,6 @@ export default function urunLive(pi: ExtensionAPI): void {
 			`session: ${controller.active ? `live (${controller.sessionId}), open delegations ${controller.openDelegations.length}, assistant audio ${controller.audioBytesReceived} bytes` : "stopped"}`,
 			`video: ${videoLine()}`,
 			`screen: ${screenLine()}`,
-			`fast: ${controller.fast ? "on" : "off"}`,
 			`avatar: ${controller.avatarLook}`,
 			...controller.transcript.slice(-6).map(line => `  ${line}`),
 		];
@@ -383,14 +381,6 @@ export default function urunLive(pi: ExtensionAPI): void {
 						return;
 					case "avatar":
 						setAvatar(rest, ctx);
-						return;
-					case "fast":
-						if (rest !== "on" && rest !== "off") {
-							ctx.ui.notify(`fast: ${controller.fast ? "on" : "off"}`, "info");
-							return;
-						}
-						controller.setFast(rest === "on");
-						ctx.ui.notify(`⚡ Fast mode ${rest}.`, "info");
 						return;
 					default:
 						ctx.ui.notify(USAGE, "info");
