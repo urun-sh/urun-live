@@ -1,231 +1,206 @@
 #!/usr/bin/env node
-// Launches a packaged uRun Live as a user on a clean machine would (a fresh home, no omp
-// installed, nothing configured) and proves its window shows the call page, rendered and served
-// by the omp bundled with the app, before the artifact is called good. It asks the window itself
-// over the DevTools protocol, and the app's log which omp served the page, rather than trusting
-// either alone.
-//
-// The extension serves the page only with a uRun API key, and omp starts only with a model to use;
-// without --call the test never starts a call or a turn, so stand-ins do. With --call it needs a
-// real URUN_API_KEY and waits for the page's call to connect.
-//
-// The packaged app carries its own LGPL ffmpeg (no system one is needed, and no GPL part): the test
-// runs the one in its resources through the commands of the screen share and of Create mode, with
-// the H.264 encoder the app names for this OS (smoke-ffmpeg.mjs).
-//
-// On macOS it also starts a copy of the bundled omp signed with the hardened runtime and the
-// entitlements a Developer ID build gives it (build/entitlements.mac.inherit.plist), and proves
-// that omp serves the page too.
-//
-// First launch: with no flag it first launches the app again on a clean home with no key (--first-run),
-// and requires the window to ask for the uRun API key, not for a folder, and to take a pasted key
-// through the form. uRun is made unreachable, so the page must answer that it could not check the key.
-//
-// Usage: node scripts/smoke-test-packaged-app.mjs <app-binary> [--call | --first-run] [--timeout-ms N]
-
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+// Throwaway (branch confirm-panel-shots): the packaged Mac app against a stand-in call host that sends `confirm`
+// frames, with another app in front. Writes screenshots and results to release/confirm-shots.zip.
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
+import * as http from "node:http";
+import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { checkBundledFfmpeg } from "./smoke-ffmpeg.mjs";
-
-const args = process.argv.slice(2);
-const binary = args.find(arg => !arg.startsWith("--"));
-if (!binary) {
-	console.error("usage: node scripts/smoke-test-packaged-app.mjs <app-binary> [--call] [--timeout-ms N]");
-	process.exit(2);
-}
-const withCall = args.includes("--call");
-const firstRun = args.includes("--first-run");
-if (!withCall && !firstRun) {
-	const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), binary, "--first-run", ...(args.includes("--timeout-ms") ? ["--timeout-ms", args[args.indexOf("--timeout-ms") + 1]] : [])], { stdio: "inherit" });
-	if (result.status !== 0) process.exit(result.status ?? 1);
-}
-const timeoutMs = Number(args[args.indexOf("--timeout-ms") + 1]) || 120_000;
+if (process.platform !== "darwin") process.exit(0);
+const binary = process.argv[2];
 const appDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const dist = path.join(appDir, "..", "page", "dist");
+const out = fs.mkdtempSync(path.join(os.tmpdir(), "shots-"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "harness-"));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const temp = prefix => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-
-if (withCall && !process.env.URUN_API_KEY) {
-	console.error("--call needs a real URUN_API_KEY");
-	process.exit(2);
-}
-const home = temp("urun-live-smoke-home-");
-const env = {
-	...process.env,
-	HOME: home,
-	USERPROFILE: home,
-	URUN_LIVE_WORKSPACE: temp("urun-live-smoke-ws-"),
-	URUN_API_KEY: process.env.URUN_API_KEY || "urun_sk_smoke",
-	// The app asks uRun which model the agent runs on: not the real uRun, unless a real call is tested.
-	...(withCall ? {} : { URUN_BASE_URL: "http://127.0.0.1:9" }),
-	ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY || "smoke",
+const results = [];
+const say = line => {
+	results.push(`${new Date().toISOString()} ${line}`);
+	console.log(`[confirm] ${line}`);
 };
-// Linux asks the user before it downloads Cisco's OpenH264; a script answers for them, and the app downloads, verifies and links it.
-env.URUN_LIVE_OPENH264 = "on";
-for (const name of ["URUN_LIVE_PAGE_URL", "URUN_LIVE_OMP", "URUN_LIVE_EXTENSION", "PI_CODING_AGENT_DIR"]) delete env[name];
-if (firstRun) {
-	// Nothing configured: no key, no folder, and a uRun nobody can reach, so the key form is the only way on.
-	for (const name of ["URUN_LIVE_WORKSPACE", "URUN_API_KEY", "ANTHROPIC_API_KEY", "URUN_LIVE_KEY_FILE"]) delete env[name];
-	env.URUN_BASE_URL = "http://127.0.0.1:9";
-	// A login shell on a developer's machine may export a key; the first run must not see one.
-	env.SHELL = "/bin/sh";
-}
-const ompOnPath = (env.PATH ?? "")
-	.split(path.delimiter)
-	.flatMap(dir => ["omp", "omp.exe", "omp.cmd"].map(name => path.join(dir, name)))
-	.find(file => fs.existsSync(file));
-console.log(`omp on PATH: ${ompOnPath ?? "none"}; home: ${home} (fresh)`);
-
-if (!firstRun) {
+const run = (command, args, options = {}) => {
 	try {
-		console.log(await checkBundledFfmpeg(binary));
+		return execFileSync(command, args, { encoding: "utf8", timeout: 60_000, ...options }).trim();
 	} catch (cause) {
-		console.error(cause instanceof Error ? cause.message : String(cause));
-		process.exit(1);
+		say(`${command} ${args[0] ?? ""} failed: ${String(cause.stderr || cause.message).slice(0, 300)}`);
 	}
-}
-
-const debugPort = 20000 + Math.floor(Math.random() * 20000);
-const childArgs = [`--remote-debugging-port=${debugPort}`, `--user-data-dir=${temp("urun-live-smoke-profile-")}`];
-// CI's Linux runners and the sandboxes have no usable sandbox for an unprivileged Electron, and the
-// sandboxes no display and no /dev/shm: Chromium's headless platform still lays out and runs the page.
-if (process.platform === "linux") childArgs.push("--no-sandbox");
-if (process.platform === "linux" && !process.env.DISPLAY) childArgs.push("--ozone-platform=headless");
-if (process.platform === "linux" && !fs.existsSync("/dev/shm")) childArgs.push("--disable-dev-shm-usage");
-// A call asks for the microphone; a machine without one gets Chromium's fake device.
-if (withCall) childArgs.push("--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream");
-const child = spawn(binary, childArgs, { env, stdio: ["ignore", "pipe", "pipe"] });
-let output = "";
-child.stdout.on("data", chunk => (output += chunk));
-child.stderr.on("data", chunk => (output += chunk));
-let exited;
-child.on("exit", (code, signal) => (exited = { code, signal }));
-
-/** Evaluates `expression` in the window's page, over CDP. */
-async function evaluate(target, expression) {
-	const socket = new WebSocket(target.webSocketDebuggerUrl);
-	await new Promise((resolve, reject) => {
-		socket.onopen = resolve;
-		socket.onerror = reject;
-	});
-	socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
-	const reply = await new Promise(resolve => (socket.onmessage = event => resolve(JSON.parse(event.data))));
-	socket.close();
-	return reply.result?.result?.value;
-}
-
-let verdict;
-let shown;
-let pasted = false;
-const deadline = Date.now() + timeoutMs;
-while (Date.now() < deadline && !exited && !verdict) {
-	await sleep(500);
-	let targets;
-	try {
-		targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
-	} catch {
-		continue;
-	}
-	const pageTarget = targets.find(target => target.type === "page");
-	// The app's own message (starting, or why it could not), for the failure report.
-	if (pageTarget?.url.startsWith("data:")) shown = await evaluate(pageTarget, "document.body?.innerText").catch(() => shown);
-	if (firstRun) {
-		if (!pageTarget || !shown) continue;
-		if (/Could not reach uRun to check the key/.test(shown)) verdict = { text: shown };
-		else if (!pasted && /Connect your uRun account/.test(shown) && (await evaluate(pageTarget, "!!document.querySelector('form input[type=password][name=key]') && [...document.links].some(a => a.href.includes('console.urun.sh'))"))) {
-			pasted = true;
-			await evaluate(pageTarget, "document.querySelector('input[name=key]').value = 'urun_sk_smoke'; document.querySelector('form').requestSubmit(); true");
-		}
-		continue;
-	}
-	// The page drops its code from the address bar once it has read it.
-	const page = targets.find(target => target.type === "page" && /^http:\/\/127\.0\.0\.1:\d+\/call$/.test(target.url));
-	if (!page) continue;
-	const state = await evaluate(page, "({ rendered: document.querySelector('#call')?.childElementCount ?? 0, phase: document.querySelector('[role=status][data-phase]')?.dataset.phase, status: document.querySelector('[role=status][data-phase]')?.textContent })").catch(() => undefined);
-	if (!state?.rendered) continue;
-	if (withCall && state.phase !== "live") {
-		shown = `call page: ${state.phase}: ${state.status}`;
-		continue;
-	}
-	verdict = { url: page.url, title: await evaluate(page, "document.title"), ...state };
-}
-
-/** The app prints where its log is; the log says which omp it started. */
-const logFile = /^uRun Live log: (.+)$/m.exec(output)?.[1]?.trim();
-const log = logFile && fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8") : "";
-const ompLine = /omp: (.+) \((bundled|configured)\)/.exec(log);
-
-child.kill();
-// Electron's helpers can outlive it holding the pipes; nothing more is read from them.
-child.stdout.destroy();
-child.stderr.destroy();
-// Let the process end on its own once its handles close: process.exit() while a handle is
-// still closing trips a libuv assertion on Windows (src\win\async.c). The unref'd timer exits
-// anyway if something keeps the loop alive.
-const finish = code => {
-	process.exitCode = code;
-	setTimeout(() => process.exit(code), 10_000).unref();
 };
 
-// The app logs which omp it chose before it asks for a key, so a first run proves the bundled omp is
-// the one it would start, though it starts none until a key is pasted: the condition is the same.
-if (!verdict || ompLine?.[2] !== "bundled") {
-	console.error(output.slice(-4000));
-	if (shown) console.error(`the window shows: ${shown}`);
-	if (log) console.error(`app log (${logFile}):\n${log.slice(-4000)}`);
-	console.error(
-		exited
-			? `app exited early: ${JSON.stringify(exited)}`
-			: !verdict
-				? firstRun
-					? `first run: no key page, or the pasted key was not taken${pasted ? "" : " (it was never shown)"}, within ${timeoutMs} ms`
-					: `the call page did not ${withCall ? "connect" : "render"} within ${timeoutMs} ms`
-				: `${firstRun ? "the app did not choose" : "the page was not served by"} the bundled omp (log: ${ompLine?.[0] ?? "no omp line"})`,
-	);
-	finish(1);
-} else if (firstRun) {
-	console.log(`smoke ok: first run on a clean home chose the bundled omp ${ompLine[1]}, asked for the API key (no folder, nothing about omp), took the pasted key, and said: ${verdict.text.replace(/\s+/g, " ").trim()}`);
-	finish(0);
-} else {
-	console.log(`app log (${logFile}):\n${log.trimEnd()}`);
-	if (process.platform === "linux" && !/OpenH264: on/.test(log)) {
-		console.error("the app did not download and turn on Cisco's OpenH264 (no 'OpenH264: on' in its log)");
-		finish(1);
-	} else {
-		console.log(
-			`smoke ok: the window shows ${verdict.url} ("${verdict.title}"), rendered, served by the bundled omp ${ompLine[1]}${withCall ? `; call ${verdict.phase}: ${verdict.status}` : ""}`,
-		);
-		if (process.platform === "darwin") await hardenedOmp(ompLine[1]);
-		finish(process.exitCode ?? 0);
+run("npm", ["i", "--no-save", "--no-audit", "--no-fund", "ws@8.18.0"], { cwd: tmp });
+const { WebSocketServer } = createRequire(path.join(tmp, "x.js"))("ws");
+
+const HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>uRun Live</title><link rel="stylesheet" href="/call.css">
+<script>navigator.mediaDevices.getUserMedia = () => new Promise(() => {});</script></head><body><div id="call"></div><script type="module" src="/call.js"></script></body></html>`;
+const server = http.createServer((request, response) => {
+	const name = request.url.split("?")[0];
+	if (name === "/call.js" || name === "/call.css") {
+		response.writeHead(200, { "content-type": name.endsWith("js") ? "text/javascript" : "text/css" });
+		return response.end(fs.readFileSync(path.join(dist, name)));
 	}
+	response.writeHead(200, { "content-type": "text/html" });
+	response.end(HTML);
+});
+let socket;
+const got = [];
+new WebSocketServer({ server }).on("connection", ws => {
+	socket = ws;
+	ws.on("message", data => {
+		const frame = JSON.parse(String(data));
+		got.push({ at: Date.now(), ...frame });
+		say(`page sent ${frame.type}${frame.id ? ` ${frame.id}` : ""}`);
+		if (frame.type === "start") ws.send(JSON.stringify({ type: "ready" }));
+	});
+});
+await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+const debugPort = 23456;
+const env = { ...process.env, URUN_LIVE_PAGE_URL: `${origin}/call#t=x`, URUN_API_KEY: "urun_sk_smoke", URUN_BASE_URL: "http://127.0.0.1:9", HOME: fs.mkdtempSync(path.join(os.tmpdir(), "home-")) };
+const app = spawn(binary, [`--remote-debugging-port=${debugPort}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), "profile-"))}`], { env, stdio: "inherit" });
+
+const targets = async () => (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).filter(target => target.type === "page");
+async function cdp(target, method, params) {
+	const ws = new WebSocket(target.webSocketDebuggerUrl);
+	await new Promise((resolve, reject) => {
+		ws.onopen = resolve;
+		ws.onerror = reject;
+	});
+	ws.send(JSON.stringify({ id: 1, method, params }));
+	const reply = await new Promise(resolve => (ws.onmessage = event => resolve(JSON.parse(event.data))));
+	ws.close();
+	return reply.result;
+}
+const evaluate = async (target, expression) => (await cdp(target, "Runtime.evaluate", { expression, returnByValue: true }))?.result?.value;
+async function panel() {
+	for (const target of await targets()) {
+		if (await evaluate(target, "location.href === 'about:blank' && !!document.querySelector('.oc-confirm')").catch(() => false)) return target;
+	}
+}
+const GEOMETRY = `(() => { const b = document.querySelector('.oc-confirm button').getBoundingClientRect(); return { screenX, screenY, outerWidth, outerHeight, innerHeight, x: b.x + b.width / 2, y: b.y + b.height / 2, disabled: document.querySelector('.oc-confirm button').disabled, visibility: document.visibilityState, focus: document.hasFocus(), card: document.querySelector('.oc-confirm').offsetHeight, bodyScroll: document.querySelector('.oc-confirm-body').scrollHeight }; })()`;
+
+async function waitFor(check, ms) {
+	const end = Date.now() + ms;
+	while (Date.now() < end) {
+		const value = await check();
+		if (value) return value;
+		await sleep(100);
+	}
+}
+const sent = (type, id) => got.find(frame => frame.type === type && frame.id === id);
+const ask = (id, extra = {}) => {
+	const at = Date.now();
+	socket.send(JSON.stringify({ type: "confirm", id, kind: "sends", summary: "Send this email to Anna Berg", lines: [{ label: "To", text: "anna.berg@example.com" }, { label: "Subject", text: "Friday's numbers" }, { label: "Text", text: "Hi Anna, the numbers are attached. Can we go through them on Friday at 10?" }], button: "Send", digest: `d-${id}`, expiresInMs: 60_000, ...extra }));
+	return at;
+};
+const end = (id, why) => socket.send(JSON.stringify({ type: "confirm-end", id, why }));
+const shot = name => run("screencapture", ["-x", path.join(out, `${name}.png`)]);
+const shownAfter = async (id, at, ms = 8000) => {
+	const frame = await waitFor(() => sent("confirm-shown", id), ms);
+	say(`${id}: ${frame ? `confirm-shown after ${frame.at - at} ms` : `no confirm-shown within ${ms} ms`}`);
+	return !!frame;
+};
+
+try {
+	await waitFor(() => socket, 60_000);
+	if (!socket) throw new Error("the page never connected");
+	await sleep(3000);
+	const note = path.join(tmp, "Notes.txt");
+	fs.writeFileSync(note, "Another app, in front of uRun Live.\n\n".repeat(3));
+	run("open", ["-a", "TextEdit", note]);
+	await sleep(4000);
+	run("osascript", ["-e", 'tell application "TextEdit" to set bounds of front window to {40, 40, 1900, 1040}'], { timeout: 20_000 });
+	await sleep(1000);
+	say(`front app: ${run("osascript", ["-e", 'tell application "System Events" to get name of first process whose frontmost is true'], { timeout: 20_000 })}`);
+	shot("0-before");
+
+	// 1. shown over the other app, and pressed with an event Chromium treats as the caller's.
+	let at = ask("c1");
+	await shownAfter("c1", at);
+	await sleep(1000);
+	shot("1-panel-over-other-app");
+	let target = await panel();
+	if (!target) say("c1: no panel target");
+	else {
+		const g = await evaluate(target, GEOMETRY);
+		say(`c1 panel: ${JSON.stringify(g)}`);
+		for (const type of ["mousePressed", "mouseReleased"]) await cdp(target, "Input.dispatchMouseEvent", { type, x: g.x, y: g.y, button: "left", clickCount: 1 });
+		const press = await waitFor(() => sent("confirm-press", "c1"), 3000);
+		say(`c1: ${press ? `confirm-press, digest ${press.digest}` : "no confirm-press"}`);
+		await sleep(500);
+		shot("2-pressed");
+	}
+	end("c1", "pressed");
+	say(`c1: panel ${(await waitFor(async () => !(await panel()), 3000)) ? "closed" : "STILL OPEN"} after confirm-end`);
+
+	// 2. a real mouse click posted by the system, with the app in the background.
+	at = ask("c2", { kind: "deletes", summary: "Delete 3 files", lines: [], button: "Delete" });
+	await shownAfter("c2", at);
+	await sleep(1500);
+	target = await panel();
+	if (target) {
+		const g = await evaluate(target, GEOMETRY);
+		say(`c2 panel: ${JSON.stringify(g)}`);
+		shot("3-short-card");
+		const swift = path.join(tmp, "click.swift");
+		fs.writeFileSync(swift, `import CoreGraphics
+import Foundation
+let p = CGPoint(x: Double(CommandLine.arguments[1])!, y: Double(CommandLine.arguments[2])!)
+func post(_ t: CGEventType) { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap); usleep(150000) }
+post(.mouseMoved); post(.leftMouseDown); post(.leftMouseUp)
+`);
+		run("swift", [swift, String(g.screenX + g.x), String(g.screenY + g.y)], { timeout: 120_000 });
+		const press = await waitFor(() => sent("confirm-press", "c2"), 3000);
+		say(`c2: system click ${press ? "gave confirm-press" : "gave NO confirm-press"}`);
+		say(`front app after the click: ${run("osascript", ["-e", 'tell application "System Events" to get name of first process whose frontmost is true'], { timeout: 20_000 })}`);
+		shot("4-after-system-click");
+	} else say("c2: no panel target");
+	end("c2", "pressed");
+	await sleep(1000);
+
+	// 3. expiry.
+	at = ask("c3", { expiresInMs: 4000 });
+	await shownAfter("c3", at);
+	await sleep(5000);
+	say(`c3: after expiry, panel ${(await panel()) ? "STILL OPEN" : "closed"}, confirm-press ${sent("confirm-press", "c3") ? "SENT" : "not sent"}`);
+
+	// 4. stop.
+	at = ask("c4");
+	await shownAfter("c4", at);
+	end("c4", "stop");
+	await sleep(1500);
+	say(`c4: after stop, panel ${(await panel()) ? "STILL OPEN" : "closed"}`);
+	shot("5-after-stop");
+
+	// 5. long contents.
+	at = ask("c5", { lines: Array.from({ length: 6 }, (_, i) => ({ label: `Line ${i + 1}`, text: "A long line of contents that wraps. ".repeat(12) })) });
+	await shownAfter("c5", at);
+	await sleep(1000);
+	target = await panel();
+	if (target) say(`c5 panel: ${JSON.stringify(await evaluate(target, GEOMETRY))}`);
+	shot("6-long");
+	end("c5", "request");
+	await sleep(1000);
+
+	// 6. display asleep: no confirm-shown until it wakes.
+	spawn("pmset", ["displaysleepnow"], { stdio: "inherit" });
+	await sleep(6000);
+	say(`display state: ${run("sh", ["-c", "ioreg -n IODisplayWrangler -r -d 1 | grep -i IOPowerManagement || true"])}`);
+	at = ask("c6");
+	const early = await shownAfter("c6", at, 5000);
+	spawn("caffeinate", ["-u", "-t", "20"], { stdio: "inherit" });
+	if (!early) await shownAfter("c6", Date.now(), 10_000);
+	await sleep(1000);
+	shot("7-after-wake");
+	end("c6", "request");
+} catch (cause) {
+	say(`harness failed: ${cause.stack ?? cause}`);
 }
 
-/** The bundled omp, re-signed ad hoc with the hardened runtime and the bundle's entitlements, serves the page. */
-async function hardenedOmp(bundled) {
-	const { startOmp } = await import("../src/omp.ts");
-	// How electron-builder signed the omp in the bundle, next to how the app itself is signed.
-	const signature = file =>
-		spawnSync("codesign", ["-dv", file], { encoding: "utf8" })
-			.stderr.split("\n")
-			.filter(line => /^(Identifier|CodeDirectory|Signature|Authority|TeamIdentifier)/.test(line))
-			.join("; ");
-	console.log(`bundled omp signature: ${signature(bundled)}`);
-	console.log(`app signature: ${signature(path.join(path.dirname(bundled), "..", "..", ".."))}`);
-	const copy = path.join(temp("urun-live-smoke-omp-"), "omp");
-	fs.copyFileSync(bundled, copy);
-	execFileSync("codesign", ["--force", "--sign", "-", "--options", "runtime", "--entitlements", path.join(appDir, "build", "entitlements.mac.inherit.plist"), copy]);
-	console.log(`re-signed ${copy}: ${/flags=\S+/.exec(spawnSync("codesign", ["-dv", copy], { encoding: "utf8" }).stderr)?.[0]}`);
-	const extension = path.join(path.dirname(bundled), "..", "urun-live", "src", "index.ts");
-	const server = startOmp({ omp: copy, extensions: [extension], cwd: env.URUN_LIVE_WORKSPACE, env: { ...env, HOME: temp("urun-live-smoke-home-") }, timeoutMs: 30_000 });
-	try {
-		console.log(`smoke ok: the bundled omp under the hardened runtime serves ${(await server.page).replace(/#.*/, "")}`);
-	} catch (error) {
-		console.error(`the bundled omp under the hardened runtime failed: ${error.message}`);
-		process.exitCode = 1;
-	} finally {
-		server.stop();
-	}
-}
+fs.writeFileSync(path.join(out, "results.txt"), `${results.join("\n")}\n`);
+app.kill();
+server.close();
+run("sh", ["-c", `cd "${out}" && for f in *.png; do sips -Z 1600 "$f" >/dev/null; done; mkdir -p "${appDir}/release" && zip -q "${appDir}/release/confirm-shots.zip" *`]);
+process.exit(0);
