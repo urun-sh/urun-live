@@ -13,11 +13,12 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, Menu, type MenuItemConstructorOptions, nativeTheme, screen, session, shell, systemPreferences } from "electron";
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, Menu, type MenuItemConstructorOptions, nativeTheme, powerMonitor, screen, session, shell, systemPreferences } from "electron";
 
 import { DEFAULT_BASE_URL } from "../../src/config.ts";
 import { readAccount } from "./account.ts";
 import { baseUrlFor, checkApiKey, chooseModel, cleanApiKey, copiedApiKey, findApiKey } from "./credentials.ts";
+import { confirmOptions, isConfirmWindow, runConfirmPanel } from "./confirm-panel.ts";
 import { type Device, decide, explanation, type Grant, GRANTS } from "./consent.ts";
 import { extensionNeeds } from "./extension-needs.ts";
 import { ffmpegName, withBundledFfmpeg } from "./ffmpeg.ts";
@@ -602,15 +603,22 @@ function createWindow(): BrowserWindow {
 		webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: "no-user-gesture-required" },
 	});
 	win.webContents.setWindowOpenHandler(({ url, frameName }) => {
-		if (process.platform === "darwin" && frameName === BAR_WINDOW && sameOrigin(win.webContents.getURL())) {
-			return { action: "allow", overrideBrowserWindowOptions: barOptions() };
+		if (process.platform === "darwin" && sameOrigin(win.webContents.getURL())) {
+			if (frameName === BAR_WINDOW) return { action: "allow", overrideBrowserWindowOptions: barOptions() };
+			if (isConfirmWindow(frameName)) {
+				// On the display the caller's pointer is on.
+				const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+				return { action: "allow", overrideBrowserWindowOptions: confirmOptions(workArea) };
+			}
 		}
 		openExternal(url);
 		return { action: "deny" };
 	});
-	// The bar stands in for the window while it is behind the app being worked in. macOS 27 also brings the window to the
-	// front for a click on the bar, so the bar stays until that click is over: hidden sooner, its button never gets it.
-	win.webContents.on("did-create-window", bar => {
+	// The bar stands in for the window while it is behind the app being worked in. On macOS 27 a click on the bar may also
+	// bring the window to the front (unproven), so the bar stays until that click is over: hidden sooner, its button
+	// would never get it.
+	win.webContents.on("did-create-window", (bar, { frameName }) => {
+		if (isConfirmWindow(frameName)) return runConfirmPanel(bar, win, powerMonitor);
 		bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 		let hiding: NodeJS.Timeout | undefined;
 		// The call's own buttons may still show behind the other app: the bar goes above them, not over them.

@@ -16,6 +16,7 @@ import { CallBar } from "./CallBar";
 import { chatText } from "./callChatText";
 import { useControlKeyboard, useControlPointer, useKeyTakesControl } from "./callScreenControl";
 import { ConfirmCard } from "./ConfirmCard";
+import { ConfirmPanel } from "./ConfirmPanel";
 import type { Confirm } from "./confirmPress";
 import { CreateStrip } from "./create/CreateStrip";
 import type { CreateTimeline } from "./create/createTimeline";
@@ -672,15 +673,16 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       </button>
     </div>
   );
-  const confirmCard =
-    canConfirm && confirm ? (
-      <ConfirmCard
-        key={confirm.id}
-        confirm={confirm}
-        onShown={() => call.current?.confirmShown(confirm.id)}
-        onPress={() => call.current?.confirmPress(confirm.id)}
-      />
-    ) : null;
+  const ask =
+    canConfirm && confirm
+      ? {
+          confirm,
+          onShown: () => call.current?.confirmShown(confirm.id),
+          onPress: () => call.current?.confirmPress(confirm.id),
+        }
+      : null;
+  // In the Mac app the caller works in another app: the button goes in a panel over it, not in this window.
+  const confirmCard = ask && !ownScreen ? <ConfirmCard key={ask.confirm.id} {...ask} /> : null;
   const stageNotes = (
     <>
       {phase === "live" && note !== "Connected" && !reconnecting ? (
@@ -1346,6 +1348,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
           onHangUp={() => call.current?.hangUp()}
         />
       ) : null}
+
+      {ask && ownScreen ? <ConfirmPanel key={ask.confirm.id} {...ask} /> : null}
 
       {audioBlocked && inCall ? (
         <button

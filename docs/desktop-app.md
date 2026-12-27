@@ -39,6 +39,8 @@ The app logs how it started omp and what omp said to `omp.log` in its logs folde
 
 The window shows only the page's origin. Other links open in your browser. The page gets the microphone, the camera, fullscreen and clipboard writes, and no other permission. On macOS, before the system asks for the microphone or the camera, a plain dialog says what it is for and that the Mac will ask next (Continue / Not now); if the caller has refused before, it says so and opens the Privacy pane in System Settings. The words are in `app/src/consent.ts`. Screen Recording has the same step in the handler for `getDisplayMedia`; the page does not call it today, since the screen the agent sees is the agent's own, so the app asks the Mac for Screen Recording only if that changes. Windows and Linux show nothing of their own.
 
+When the bot asks for the confirm button, the Mac app shows it in a small panel at the top right of the display the pointer is on, over other apps and full screen ones, not in the call window (`app/src/confirm-panel.ts`). The panel never takes the keyboard. The call page reports the button as shown only once macOS says the panel is uncovered and the screen is not locked.
+
 ## Build
 
 Builds and tests run in a uRun sandbox or in CI, not on shared machines.

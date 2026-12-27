@@ -1408,6 +1408,21 @@ body {
   color: var(--oc-text-sub);
   cursor: default;
 }
+/* The Mac app's panel (ConfirmPanel.tsx): the window is the card, sized to it. */
+.oc-confirm-panel .oc-confirm {
+  position: static;
+  translate: none;
+  width: 100%;
+  max-height: 100%;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* The caller can drag the panel off what it covers. */
+.oc-confirm-panel .oc-confirm-summary {
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
 
 /* What the page draws over the shared screen: the screen's letterboxed box (its frame's shape,
    `--oc-sar`, follows the call's), so it scales and moves with the video. It never takes a tap:

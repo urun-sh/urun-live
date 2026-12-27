@@ -36,6 +36,8 @@ if (root) {
       onAgain={callAgain}
       speak={speak}
       videoPrice="5,400 credits ($5.40) a minute"
+      // The Mac app's window is the signed-in caller's own: the bot's confirm button is for them.
+      canConfirm={macApp}
       ownScreen={
         macApp ? { price: "80 credits ($0.08) more a minute", perMinute: { talking: 100, fastMode: 80, botVideo: 5_400 } } : undefined
       }
