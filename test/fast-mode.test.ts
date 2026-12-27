@@ -87,13 +87,16 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 	let pageAudio = 0;
 	/** Turns the coding agent was handed. */
 	const agentTurns: string[] = [];
-	const controller = new LiveController({
-		events: { emit() {} },
-		sendUserMessage: async (text: string) => {
-			agentTurns.push(text);
-		},
-		sendMessage() {},
-	} as never);
+	const controller = new LiveController(
+		{
+			events: { emit() {} },
+			sendUserMessage: async (text: string) => {
+				agentTurns.push(text);
+			},
+			sendMessage() {},
+		} as never,
+		{ fastMode: true },
+	);
 	let tab: { evaluate(expression: string): Promise<unknown> };
 	let callSeq = 0;
 

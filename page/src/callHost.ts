@@ -54,7 +54,8 @@
 // with `timeline`, its whole workspace, again after every change. `create-play {id}` asks for a
 // clip's or export's mp4, which arrives as `clip-data` chunks on the socket; `create-edit {version,
 // op}` and `create-export {aspect}` change the workspace, and a stale or bad edit is answered with
-// `create-refused`.
+// `create-refused`. `create-seek {clip, clipTime, at}` (bot to page) moves the program's playhead to `at`, `clipTime`
+// into `clip`; the monitor opens there, or moves there if it is already open.
 //
 // Screen shape: `{type: "aspect", width, height}` is the caller's screen shape as a ratio (the call's stage, or
 // the shape picked in the aspect menu), sent at every `ready` and again at every change: the bot sizes its shared
@@ -80,9 +81,16 @@ import {
   MediaAssembler,
   timelineOf,
 } from "./create/createTimeline";
+import { micFrames } from "./micFrames";
 import { MARK_SHAPES, MAX_POINTS, type MarkShape, type ScreenOverlay } from "./screenOverlay";
 import { joinSessionRoom, type SessionRoom } from "./sessionRoom";
 
+/** Why the microphone did not start, by the browser's error name. */
+const MIC_PROBLEMS: Record<string, string> = {
+  NotAllowedError: "Your microphone is turned off for uRun Live. Turn it on in your computer's privacy settings, then call again.",
+  NotFoundError: "No microphone was found. Connect one, then call again.",
+  NotReadableError: "Your microphone could not be opened. Close other apps that use it, then call again.",
+};
 const UNREACHABLE = "Could not reach the call host.";
 /** The bot looks at one camera still every 3 s, so a small, slow stream is plenty. */
 const CAMERA_W = 640;
@@ -133,7 +141,8 @@ export type { ScreenOverlay } from "./screenOverlay";
 
 export type CallNotice =
   | { type: "ready"; sessionId?: string }
-  | { type: "status"; text: string }
+  /** `say`: worth saying aloud too, while no voice is on the call yet. */
+  | { type: "status"; text: string; say?: boolean }
   | { type: "transcript"; who: "you" | "bot"; text: string }
   /** The bot's avatar as a WebRTC track while it flows; null when it stops. */
   | { type: "video-stream"; stream: MediaStream | null }
@@ -150,6 +159,8 @@ export type CallNotice =
   | { type: "state"; state: CallState }
   | { type: "voices"; voices: CallVoice[]; voice: string }
   | { type: "speaking"; speaking: boolean }
+  /** The caller's mic: lost (false) when the device ended it, until the device's next mic is up. */
+  | { type: "mic"; live: boolean }
   /** The bot's coding agent: working, paused from the call, or idle. */
   | { type: "agent"; state: AgentState }
   /** A line for the action log: a step the agent narrated, or its input on the shared browser. */
@@ -168,6 +179,8 @@ export type CallNotice =
   | ({ type: "create-media" } & CreateMedia)
   /** The bot refused a Create edit or request (a stale version, a clip that is gone). */
   | { type: "create-refused"; reason: string }
+  /** The bot moves the program's playhead to `at` seconds: `clipTime` into `clip`. */
+  | { type: "create-seek"; clip: string; clipTime: number; at: number }
   /** ⚡ fast mode is on or off; a bot that never sends it has no fast mode. */
   | { type: "fast"; on: boolean }
   /** A mark on the shared screen, or the mark `id` cleared (`overlay` null; id "*" clears every mark). */
@@ -176,7 +189,8 @@ export type CallNotice =
   | { type: "trail"; x: number; y: number }
   /** The browser holds audio until a tap: call resumeAudio() from a click handler. */
   | { type: "audio-blocked" }
-  | { type: "ended"; reason: string };
+  /** `hungUp`: the caller ended it from this page. */
+  | { type: "ended"; reason: string; hungUp?: boolean };
 
 /** The caller's input on the bot's shared screen; `x`, `y` are 0..1 across the shared video frame. */
 export type HostInput =
@@ -216,6 +230,8 @@ export type HostCall = {
   controlAgent(action: "pause" | "resume" | "stop"): void;
   /** Put tab `id` of the shared browser on the stage. */
   showTab(id: string): void;
+  /** Close tab `id` of the shared browser; the browser keeps a page open. */
+  closeTab(id: string): void;
   /** The caller finished the step the agent handed them. */
   handoffDone(): void;
   /** The caller's screen shape (a ratio): the bot sizes its shared browser and its avatar to it. */
@@ -224,6 +240,8 @@ export type HostCall = {
   setCreate(on: boolean): void;
   /** Turn ⚡ fast mode on or off; the bot answers with `fast`. */
   setFast(on: boolean): void;
+  /** Move the bot into the meeting at `url` (a Google Meet link); this call ends when it goes. */
+  joinCall(url: string): void;
   /** Ask for a ready clip's or export's mp4; it comes as `create-media`. */
   fetchCreateMedia(id: string): void;
   /** One edit of the workspace at `version`, the one the page shows. */
@@ -277,6 +295,8 @@ export function startCall(options: CallHostOptions): HostCall {
    *  browser publishes), silent while the mic is muted. */
   let roomMic: MediaStreamTrack | null = null;
   let micMuted = false;
+  /** ⚡ on a host with no peer: the mic's audio goes to the bot as binary frames on the socket. */
+  let socketMic: { track: MediaStreamTrack; stop(): void } | null = null;
   /** ⚡ fast mode is on (the bot's `fast` frames). */
   let fastOn = false;
   let speaking = false;
@@ -471,7 +491,7 @@ export function startCall(options: CallHostOptions): HostCall {
     watchLevels();
   }
 
-  function end(reason: string) {
+  function end(reason: string, hungUp = false) {
     if (ended) return;
     ended = true;
     const pc = peer;
@@ -483,6 +503,7 @@ export function startCall(options: CallHostOptions): HostCall {
     directWaits.forEach((timer) => clearTimeout(timer));
     directWaits.clear();
     stream?.getTracks().forEach((track) => track.stop());
+    socketMic?.stop();
     roomMic?.stop();
     stopCamera();
     peer = null;
@@ -492,7 +513,7 @@ export function startCall(options: CallHostOptions): HostCall {
     clearInterval(levelTimer);
     if (remoteAudio) remoteAudio.srcObject = null;
     remoteAudio = null;
-    onNotice({ type: "ended", reason });
+    onNotice({ type: "ended", reason, ...(hungUp ? { hungUp } : {}) });
   }
 
   /** Tells the host why the page ends the call, what its media looked like and why it answered the
@@ -575,18 +596,34 @@ export function startCall(options: CallHostOptions): HostCall {
     if (track !== undefined && audio) void audio.sender.replaceTrack(track).catch(() => undefined);
   }
 
+  /** ⚡ hears the mic itself, over the peer or, with none, over the socket. */
+  function syncSocketMic() {
+    const track = fastOn && !offered && !ended ? (stream?.getAudioTracks()[0] ?? null) : null;
+    if (track === (socketMic?.track ?? null)) return;
+    socketMic?.stop();
+    const stop = track && micFrames(track, (pcm) => socket.readyState === WebSocket.OPEN && socket.send(pcm));
+    socketMic = track && stop && { track, stop };
+  }
+
   /** The room carries a copy of the mic, made once the mic is up and on unless the mic is muted, but
    *  for ⚡ with a peer: the mic rides the peer then, and the copy leaves the room, since the hub hears
    *  nothing the bot sends while a browser publishes audio (a host that offers no peer keeps it in
-   *  the room, the only way to the bot). */
+   *  the room, the session's only way to hear it). */
   function syncRoomMic() {
+    syncSocketMic();
     if (fastOn && offered) {
       sessionRoom?.setMic(null);
       roomMic?.stop();
       roomMic = null;
       return;
     }
-    roomMic ??= stream?.getAudioTracks()[0]?.clone() ?? null;
+    // The room's copy of a mic the device ended is dead: the room takes a copy of the next mic.
+    if (roomMic?.readyState === "ended") {
+      roomMic = null;
+      sessionRoom?.setMic(null);
+    }
+    const mic = stream?.getAudioTracks()[0];
+    roomMic ??= mic && mic.readyState !== "ended" ? mic.clone() : null;
     if (roomMic) roomMic.enabled = !micMuted;
     sessionRoom?.setMic(roomMic);
   }
@@ -718,13 +755,49 @@ export function startCall(options: CallHostOptions): HostCall {
     if (pc === peer && pc.localDescription) send({ type: "rtc.answer", sdp: pc.localDescription.sdp });
   }
 
+  /** The caller's mic from the device. Its track's end starts renewMic: the device took it back. */
+  function watchMic(media: MediaStream) {
+    media.getAudioTracks().forEach((track) => track.addEventListener("ended", () => void renewMic()));
+  }
+
   async function startMic() {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
+    watchMic(stream);
     if (ended) return end("Call ended.");
     attachMic();
     syncRoomMic();
+  }
+
+  /** The device ended the mic (unplugged, or taken while the caller was muted): the device's next mic
+   *  replaces it, and the room and the peer take the new track. The caller's mic shows as lost until
+   *  then; a mic the device refuses stays lost until the next unmute asks again. */
+  let micRenewing = false;
+  async function renewMic() {
+    if (micRenewing || ended) return;
+    micRenewing = true;
+    onNotice({ type: "mic", live: false });
+    try {
+      const next = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
+      watchMic(next);
+      if (ended) {
+        next.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      stream?.getTracks().forEach((track) => track.stop());
+      stream = next;
+      next.getAudioTracks().forEach((track) => (track.enabled = !micMuted));
+      attachMic();
+      syncRoomMic();
+      onNotice({ type: "mic", live: true });
+    } catch {
+      // The device refused the mic: it stays lost, and the next unmute asks again.
+    } finally {
+      micRenewing = false;
+    }
   }
 
   async function startCamera(): Promise<MediaStream> {
@@ -752,7 +825,7 @@ export function startCall(options: CallHostOptions): HostCall {
     // `rtc` opens the leg on a host from before every call was WebRTC.
     send({ type: "start", grant, botId, ...(warmId ? { warmId } : {}), rtc: true, screen: true });
     startMic().catch((error: unknown) =>
-      end(`Could not start the microphone: ${error instanceof Error ? error.message : String(error)}`),
+      end(MIC_PROBLEMS[(error as DOMException).name] ?? `Could not start the microphone: ${error instanceof Error ? error.message : String(error)}`),
     );
   };
   socket.onmessage = (event: MessageEvent<unknown>) => {
@@ -835,7 +908,7 @@ export function startCall(options: CallHostOptions): HostCall {
         if (aspect) send({ type: "aspect", ...aspect });
         return onNotice({ type: "ready", sessionId: frame.sessionId as string | undefined });
       case "status":
-        return onNotice({ type: "status", text: String(frame.text ?? "") });
+        return onNotice({ type: "status", text: String(frame.text ?? ""), ...(frame.say === true ? { say: true } : {}) });
       case "transcript":
         if (frame.who !== "you" && frame.who !== "bot") return;
         return onNotice({ type: "transcript", who: frame.who, text: String(frame.text ?? "") });
@@ -952,6 +1025,12 @@ export function startCall(options: CallHostOptions): HostCall {
         const whole = media.push(frame);
         return whole ? onNotice({ type: "create-media", ...whole }) : undefined;
       }
+      case "create-seek": {
+        const at = Number(frame.at);
+        const clipTime = Number(frame.clipTime);
+        if (typeof frame.clip !== "string" || !Number.isFinite(at) || !Number.isFinite(clipTime)) return;
+        return onNotice({ type: "create-seek", clip: frame.clip, clipTime, at });
+      }
       case "create-refused":
         return onNotice({ type: "create-refused", reason: typeof frame.reason === "string" ? frame.reason : "" });
       case "fast":
@@ -985,6 +1064,8 @@ export function startCall(options: CallHostOptions): HostCall {
       // A disabled track sends silence.
       stream?.getAudioTracks().forEach((track) => (track.enabled = !next));
       micMuted = next;
+      // A mic the device ended while muted is renewed at the unmute, so the caller is heard at once.
+      if (!next && stream?.getAudioTracks().some((track) => track.readyState === "ended")) void renewMic();
       syncRoomMic();
       send({ type: "mute", muted: next });
     },
@@ -1024,6 +1105,9 @@ export function startCall(options: CallHostOptions): HostCall {
     showTab(id: string) {
       send({ type: "tab", id });
     },
+    closeTab(id: string) {
+      send({ type: "tab-close", id });
+    },
     handoffDone() {
       send({ type: "handoff-done" });
     },
@@ -1038,6 +1122,9 @@ export function startCall(options: CallHostOptions): HostCall {
     },
     setFast(on: boolean) {
       send({ type: "fast", on });
+    },
+    joinCall(url: string) {
+      send({ type: "join", url });
     },
     fetchCreateMedia(id: string) {
       send({ type: "create-play", id });
@@ -1062,7 +1149,7 @@ export function startCall(options: CallHostOptions): HostCall {
     },
     hangUp() {
       send({ type: "stop" });
-      end("You hung up.");
+      end("You hung up.", true);
     },
   };
 }

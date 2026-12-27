@@ -12,15 +12,15 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
-/** Matches the extension's @oh-my-pi/pi-coding-agent in the root package.json. */
-export const OMP_VERSION = "19.6.1";
+/** At least the root package.json's @oh-my-pi/pi-coding-agent, which the extension is typed against. */
+export const OMP_VERSION = "19.8.11";
 /** From the release's SHA256SUMS.txt. */
 const SHA256 = {
-	"omp-darwin-arm64": "3c29857a594fd5ebbc56520ca95e6d3ee6f2265733b3d557706e7f19e047a190",
-	"omp-darwin-x64": "208a6abe1962e86157afaf136c40056ae4053bbe8b7231c316eee1552c3c6f3e",
-	"omp-linux-arm64": "c0c5c4c24bbfb9134e600f4514e52ed91bd5e86d2f45cb225aeac5272dc544a7",
-	"omp-linux-x64": "ce184ced5af38482d20be7ae5dabe8080ef175e30c1befe7cd6667887bd255a3",
-	"omp-windows-x64.exe": "1404178962e67a778da5cbb4d83a4cae92e1e5cd56214caac8cd853fc1435107",
+	"omp-darwin-arm64": "f45be173800c2532ede4e2a087c231743b40756c1541b226c3621aac34f8a649",
+	"omp-darwin-x64": "da6f2afbcc654a9e5a1452d375295122110245aa344beddf1f6288ed403cc988",
+	"omp-linux-arm64": "43be50d7614ed50e2cd9f8f8056d26980ec02d0e6836a4aadcf23fa6d7d7b03f",
+	"omp-linux-x64": "9cd33b371410ebbffb362b85fe7243161371a7c3810ce663a2216bc57e8e1936",
+	"omp-windows-x64.exe": "a481c6a1e3268cee13edb900357d2ee79ae7d984306589b7b0cb09030bba5e2a",
 	LICENSE: "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63",
 };
 

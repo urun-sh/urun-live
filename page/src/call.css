@@ -140,7 +140,9 @@ body {
   font-size: 12px;
   line-height: 16px;
   letter-spacing: 0;
-  color: var(--oc-text-sub);
+  /* Over the bot's video too, which can be white. */
+  color: var(--oc-text);
+  text-shadow: 0 0 4px oklch(0% 0 0 / 80%);
 }
 .oc-conn i {
   width: 6px;
@@ -226,7 +228,13 @@ body {
 .oc-note {
   position: absolute;
   top: 88px;
-  margin: 0;
+  left: 0;
+  right: 0;
+  width: fit-content;
+  max-width: min(560px, calc(100% - 32px));
+  box-sizing: border-box;
+  margin: 0 auto;
+  text-align: center;
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--oc-glass);
@@ -593,6 +601,17 @@ body {
   gap: 10px;
   padding: 8px 12px max(16px, env(safe-area-inset-bottom));
 }
+/* The caller's mic was ended by the device: a red pill beside the mute control until the device's next mic is up. */
+.oc-miclost {
+  display: flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--oc-danger-soft);
+  color: var(--oc-danger-text);
+  font-size: 12px;
+  font-weight: 600;
+}
 .oc-btn {
   position: relative;
   width: 48px;
@@ -773,8 +792,8 @@ body {
    fit a 360px screen with no sideways scroll. */
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) {
   .oc-top {
-    /* Room for the shape, chat and captions buttons over the header. */
-    padding-right: 180px;
+    /* Room for the join, shape, chat and captions buttons over the header. */
+    padding-right: 232px;
   }
   .oc-stage {
     margin: 0;
@@ -807,7 +826,8 @@ body {
   /* Over the video: glass. */
   .oc-controls > .oc-cc,
   .oc-controls > .oc-chatbtn,
-  .oc-controls > .oc-aspectwrap {
+  .oc-controls > .oc-aspectwrap,
+  .oc-controls > .oc-joinbtn {
     position: absolute;
     z-index: 4;
     top: max(12px, env(safe-area-inset-top));
@@ -816,6 +836,7 @@ body {
   }
   .oc-controls > .oc-cc,
   .oc-controls > .oc-chatbtn,
+  .oc-controls > .oc-joinbtn,
   .oc-aspectwrap > .oc-btn {
     backdrop-filter: blur(16px) saturate(140%);
     -webkit-backdrop-filter: blur(16px) saturate(140%);
@@ -832,11 +853,15 @@ body {
     min-width: 0;
     aspect-ratio: auto;
   }
+  .oc-controls > .oc-joinbtn {
+    right: calc(max(12px, env(safe-area-inset-right)) + 156px);
+  }
   .oc-aspectwrap > .oc-btn[data-open="false"] {
     background: var(--oc-glass);
   }
   .oc-controls > .oc-cc[data-off="true"],
-  .oc-controls > .oc-chatbtn[data-off="true"] {
+  .oc-controls > .oc-chatbtn[data-off="true"],
+  .oc-controls > .oc-joinbtn[data-off="true"] {
     background: var(--oc-glass);
   }
   .oc-voices {
@@ -1694,9 +1719,15 @@ body {
   overflow-x: auto;
   scrollbar-width: none;
 }
-.oc-tab {
+.oc-tabwrap {
+  display: flex;
+  align-items: center;
   flex: 0 1 200px;
   min-width: 80px;
+}
+.oc-tab {
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 6px 12px;
   border: 0;
   border-radius: var(--oc-r-sm);
@@ -1711,6 +1742,20 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
+}
+.oc-tab-close {
+  flex: none;
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: var(--oc-text-sub);
+  font: inherit;
+  font-size: 14px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.oc-tab-close:hover {
+  color: var(--oc-text);
 }
 .oc-tab:hover {
   background: var(--oc-surface);
@@ -2131,6 +2176,19 @@ body {
     right: 20px;
   }
 }
+/* Where the chat covers the call, uRun Live's window keeps the header's status above it and Mute and Hang up below. */
+@media (max-width: 899px), (max-height: 500px) {
+  .oc-room[data-app="true"]:not([data-phase="ended"]) .oc-chat {
+    top: calc(env(safe-area-inset-top) + 64px);
+    bottom: calc(env(safe-area-inset-bottom) + 76px);
+    padding-top: 0;
+  }
+}
+@media (min-width: 720px) and (max-width: 899px), (min-width: 720px) and (max-height: 500px) {
+  .oc-room[data-app="true"]:not([data-phase="ended"]) .oc-chat {
+    bottom: calc(env(safe-area-inset-bottom) + 92px);
+  }
+}
 
 @media (min-width: 900px) {
   .oc-self {
@@ -2204,7 +2262,7 @@ body {
    beside the screen, and room for the notch on either side. Last, so it wins over min-width: 900px. */
 @media (orientation: landscape) and (max-height: 500px) {
   .oc-top {
-    padding: max(8px, env(safe-area-inset-top)) 180px 16px max(16px, env(safe-area-inset-left));
+    padding: max(8px, env(safe-area-inset-top)) 232px 16px max(16px, env(safe-area-inset-left));
   }
   .oc-name {
     font-size: 15px;
@@ -2257,4 +2315,182 @@ body {
     right: calc(160px + 10%);
     bottom: calc(72px + env(safe-area-inset-bottom));
   }
+}
+
+/* uRun Live's own window (CallRoom's ownScreen): each control named under it, and what to say under the avatar. */
+.oc-btn-text {
+  display: none;
+}
+.oc-hint {
+  position: absolute;
+  top: calc(50% + 88px);
+  left: 0;
+  right: 0;
+  max-width: 52ch;
+  margin: 0 auto;
+  padding: 0 16px;
+  color: var(--oc-text-sub);
+  font-size: 15px;
+  line-height: 22px;
+  text-align: center;
+  text-wrap: balance;
+}
+.oc-avatar svg {
+  width: 56px;
+  height: 56px;
+}
+@media (min-width: 720px) {
+  .oc-room[data-app="true"] .oc-controls {
+    gap: 24px;
+    padding-bottom: 36px;
+  }
+  .oc-room[data-app="true"] .oc-btn-text {
+    display: block;
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 50%;
+    translate: -50% 0;
+    color: var(--oc-text-sub);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .oc-room[data-app="true"] .oc-captions {
+    bottom: 124px;
+  }
+  /* With no self-view to keep clear of they take the window's width: beside the chat they were a word or two wide. */
+  .oc-room[data-app="true"][data-presenting="false"]:not(:has(.oc-self)) .oc-captions {
+    left: 20px;
+    right: 20px;
+  }
+  .oc-room[data-app="true"] .oc-captions p {
+    max-width: min(100%, 640px);
+  }
+  /* Both speakers' captions reach up into the hint: under it only the newest shows. */
+  .oc-room[data-app="true"]:has(.oc-hint:not(:empty)) .oc-captions p:not(:last-child) {
+    display: none;
+  }
+}
+@media (max-width: 719px) {
+  /* Under the Pause and Stop chip, which takes the row beside it. */
+  .oc-room[data-app="true"] .oc-note {
+    top: 132px;
+  }
+}
+/* A short window (the smallest is 480x360, app/src/main.ts): no room for the hint beside fast mode's words and the
+   captions, or for the avatar behind a question. One caption, the window's width. */
+@media (max-height: 500px) {
+  .oc-room[data-app="true"][data-phase="live"] .oc-hint {
+    display: none;
+  }
+  /* The note goes above the avatar rather than across it, under the Pause and Stop chip while there is one. */
+  .oc-room[data-app="true"] .oc-avatar {
+    width: 80px;
+    height: 80px;
+  }
+  .oc-room[data-app="true"] .oc-avatar svg {
+    width: 40px;
+    height: 40px;
+  }
+  .oc-room[data-app="true"] .oc-stage:not(:has(> .oc-agent)) > .oc-note {
+    top: 60px;
+  }
+  .oc-room[data-app="true"] .oc-stage:has(> .oc-agent) > .oc-avatar {
+    visibility: hidden;
+  }
+  .oc-room[data-app="true"][data-presenting="false"]:not(:has(.oc-self)) .oc-captions {
+    left: 20px;
+    right: 20px;
+  }
+  .oc-room[data-app="true"] .oc-captions p:not(:last-child) {
+    display: none;
+  }
+}
+.oc-again {
+  margin-top: 16px;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: var(--oc-r-sm);
+  background: var(--oc-accent);
+  color: var(--oc-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.oc-again:hover {
+  background: var(--oc-accent-hover);
+}
+/* A link that fixes what a status or a failed call says, drawn as a button. */
+.oc-ended a,
+.oc-note a {
+  color: var(--oc-accent-text);
+}
+.oc-room a.oc-again {
+  display: inline-block;
+  color: var(--oc-text);
+  text-decoration: none;
+}
+.oc-note a.oc-again {
+  margin: 4px 0 0 8px;
+  padding: 4px 12px;
+}
+
+
+/* The bar over the app being worked in (CallBar.tsx), a window of its own: it drags by anything but its buttons. */
+.oc-bar {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 16px;
+  background: var(--oc-surface);
+  font-size: 13px;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+.oc-bar i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--oc-live);
+}
+.oc-bar[data-working="true"] i {
+  background: var(--oc-waiting);
+}
+.oc-bar p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  /* A question and its "Say yes or no" in full, up to the three lines the bar has room for. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 15px;
+}
+.oc-bar button {
+  flex: none;
+  padding: 6px 12px;
+  white-space: nowrap;
+  border: 0;
+  border-radius: var(--oc-r-sm);
+  background: var(--oc-raised);
+  color: var(--oc-text);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.oc-bar button:hover {
+  background: var(--oc-raised-hover);
+}
+.oc-bar .oc-bar-stop,
+.oc-bar .oc-bar-hangup {
+  background: var(--oc-danger);
+}
+.oc-bar .oc-bar-stop:hover,
+.oc-bar .oc-bar-hangup:hover {
+  background: var(--oc-danger-hover);
 }
