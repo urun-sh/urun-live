@@ -42,9 +42,12 @@ const ASK = {
 let container: HTMLElement;
 let root: Root;
 
-async function mount(canConfirm: boolean) {
+/** The Mac app: the caller works in other apps. */
+const MAC = { price: "1 credit a minute", perMinute: { talking: 1, fastMode: 1, botVideo: 1 } };
+
+async function mount(canConfirm: boolean, ownScreen?: typeof MAC) {
   await act(async () => {
-    root.render(<CallRoom hostUrl="https://host" grant="g" botId="b" botName="Mira" warmId="w1" canConfirm={canConfirm} />);
+    root.render(<CallRoom hostUrl="https://host" grant="g" botId="b" botName="Mira" warmId="w1" canConfirm={canConfirm} ownScreen={ownScreen} />);
   });
   FakeSocket.last.readyState = FakeSocket.OPEN;
   await act(async () => FakeSocket.last.onopen?.());
@@ -220,6 +223,121 @@ describe("the confirm button", () => {
   it("is not drawn, and never reported shown, for a viewer who may not confirm", async () => {
     await mount(false);
     await asked();
+    expect(card()).toBeNull();
+    expect(sent("confirm-shown")).toEqual([]);
+  });
+});
+
+/** A window the page opened for the button, as far as the page uses it. */
+function panelWindow(name: string) {
+  const opened = Object.assign(new EventTarget(), {
+    name,
+    document: document.implementation.createHTMLDocument(),
+    outerWidth: 440,
+    closed: false,
+    close: () => void (opened.closed = true),
+    resizeTo: vi.fn(),
+  });
+  return opened;
+}
+
+describe("the confirm button in the Mac app", () => {
+  let panels: ReturnType<typeof panelWindow>[];
+  const panel = () => panels[panels.length - 1]!;
+  const inPanel = () => panel().document.querySelector<HTMLButtonElement>(".oc-confirm button")!;
+  const appSaysSeen = () => act(async () => void panel().dispatchEvent(new Event("urun-live-seen")));
+  async function pressInPanel() {
+    await act(async () => void inPanel().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
+    await act(async () => void inPanel().dispatchEvent(trusted(new MouseEvent("click", { bubbles: true }))));
+  }
+
+  beforeEach(async () => {
+    panels = [];
+    vi.spyOn(window, "open").mockImplementation((_url, name) => {
+      panels.push(panelWindow(String(name)));
+      return panel() as unknown as Window;
+    });
+    act(() => root.unmount());
+    root = createRoot(container);
+    await mount(true, MAC);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("is drawn in a window of its own, not in the call window, and is shown only when the app says it is seen", async () => {
+    await receive(ASK);
+    await later(5000);
+    expect(panels.map((opened) => opened.name)).toEqual(["urun-live-confirm:c1"]);
+    expect(card()).toBeNull();
+    expect(panel().document.querySelector(".oc-confirm")?.textContent).toBe("Send the email to DanaTodana@example.comSend");
+    // Painted frames and time prove nothing: the window may be covered, or the screen locked.
+    expect(sent("confirm-shown")).toEqual([]);
+    await appSaysSeen();
+    await appSaysSeen();
+    expect(sent("confirm-shown")).toEqual([{ type: "confirm-shown", id: "c1" }]);
+  });
+
+  it("asks for its window's size once its styles are in", async () => {
+    const styles = document.head.appendChild(document.createElement("link"));
+    styles.rel = "stylesheet";
+    await receive(ASK);
+    expect(panel().resizeTo).not.toHaveBeenCalled();
+    await act(async () => void panel().document.head.querySelector("link")!.dispatchEvent(new Event("load")));
+    expect(panel().resizeTo).toHaveBeenCalledOnce();
+    styles.remove();
+  });
+
+  it("counts a press only 500 ms after it is seen, and again after it comes back", async () => {
+    await receive(ASK);
+    await later(2000);
+    await pressInPanel();
+    await appSaysSeen();
+    await later(100);
+    await pressInPanel();
+    await later(600);
+    await appSaysSeen();
+    await pressInPanel();
+    expect(presses()).toEqual([]);
+    await later(600);
+    await pressInPanel();
+    await pressInPanel();
+    expect(presses()).toEqual([{ type: "confirm-press", id: "c1", digest: "d-1" }]);
+    expect(inPanel().disabled).toBe(true);
+  });
+
+  it("closes when its time is up, with nothing pressed", async () => {
+    await receive(ASK);
+    await appSaysSeen();
+    await later(60_000);
+    expect(panel().closed).toBe(true);
+    expect(presses()).toEqual([]);
+  });
+
+  it("closes on a stop, and its button then sends nothing", async () => {
+    await receive(ASK);
+    await appSaysSeen();
+    await later(600);
+    const before = inPanel();
+    await receive({ type: "confirm-end", id: "c1", why: "stop" });
+    expect(panel().closed).toBe(true);
+    await act(async () => void before.dispatchEvent(trusted(new MouseEvent("click", { bubbles: true }))));
+    expect(presses()).toEqual([]);
+  });
+
+  it("gives a newer ask a new window and closes the old one", async () => {
+    await receive(ASK);
+    await appSaysSeen();
+    await receive({ ...ASK, id: "c2", digest: "d-2" });
+    expect(panels.map((opened) => [opened.name, opened.closed])).toEqual([
+      ["urun-live-confirm:c1", true],
+      ["urun-live-confirm:c2", false],
+    ]);
+    expect(sent("confirm-shown")).toHaveLength(1);
+  });
+
+  it("has no button, and says none is shown, when no window opens", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    await receive(ASK);
+    await later(5000);
     expect(card()).toBeNull();
     expect(sent("confirm-shown")).toEqual([]);
   });
