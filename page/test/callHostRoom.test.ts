@@ -509,6 +509,16 @@ describe("callHost with no peer: one audio path", () => {
     expect(played).toEqual([]);
   });
 
+  it("plays the bot once on a call with a room: the room's voice, never the socket's too", async () => {
+    const socket = await readyCall();
+    await joinRoom(socket);
+    botAudio(socket);
+    expect(roomVoice()?.muted).toBe(false);
+    expect(played).toEqual([]);
+    // The server sends binary audio only to a page that says it plays it.
+    expect(socket.sent[0]).toMatchObject({ type: "start", pcm: true });
+  });
+
   it("carries every word once when the room drops mid-call and comes back", async () => {
     const socket = await readyCall();
     await joinRoom(socket);

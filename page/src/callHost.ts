@@ -860,8 +860,8 @@ export function startCall(options: CallHostOptions): HostCall {
   socket.onopen = () => {
     opened = true;
     if (typeof RTCPeerConnection !== "function") return end("This browser cannot make calls (no WebRTC).");
-    // `rtc` opens the leg on a host from before every call was WebRTC.
-    send({ type: "start", grant, botId, ...(warmId ? { warmId } : {}), rtc: true, screen: true });
+    // `rtc` opens the leg on a host from before every call was WebRTC; `pcm` says the page plays binary audio.
+    send({ type: "start", grant, botId, ...(warmId ? { warmId } : {}), rtc: true, screen: true, pcm: true });
     startMic().catch((error: unknown) =>
       end(MIC_PROBLEMS[(error as DOMException).name] ?? `Could not start the microphone: ${error instanceof Error ? error.message : String(error)}`),
     );
