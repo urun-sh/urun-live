@@ -1333,6 +1333,82 @@ body {
   top: 128px;
 }
 
+/* The bot's confirm button (ConfirmCard.tsx): a card over the call, above the controls, with what it
+   is about and one button. Long contents scroll; the button stays in reach. No motion: it must not
+   move under a pointer. */
+.oc-confirm {
+  position: fixed;
+  z-index: 8;
+  bottom: calc(96px + env(safe-area-inset-bottom));
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  width: min(440px, calc(100% - 24px));
+  max-height: min(60dvh, 100% - 120px);
+  padding: 16px;
+  border: 1px solid var(--oc-stroke-strong);
+  border-radius: var(--oc-r-lg);
+  background: var(--oc-raised);
+  box-shadow: var(--oc-shadow);
+}
+.oc-confirm-body {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.oc-confirm-summary {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+.oc-confirm dl {
+  margin: 12px 0 0;
+}
+.oc-confirm dl > div + div {
+  margin-top: 8px;
+}
+.oc-confirm dt {
+  color: var(--oc-text-sub);
+  font-size: 12px;
+  line-height: 16px;
+}
+.oc-confirm dd {
+  margin: 0;
+}
+.oc-confirm button {
+  flex: none;
+  min-height: 48px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: var(--oc-r-sm);
+  background: var(--oc-accent);
+  color: #fff;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.oc-confirm button:hover {
+  background: var(--oc-accent-hover);
+}
+.oc-confirm[data-kind="deletes"] button {
+  background: var(--oc-danger);
+}
+.oc-confirm[data-kind="deletes"] button:hover {
+  background: var(--oc-danger-hover);
+}
+.oc-confirm button:disabled,
+.oc-confirm[data-kind] button:disabled {
+  background: var(--oc-stroke-strong);
+  color: var(--oc-text-sub);
+  cursor: default;
+}
+
 /* What the page draws over the shared screen: the screen's letterboxed box (its frame's shape,
    `--oc-sar`, follows the call's), so it scales and moves with the video. It never takes a tap:
    clicks reach the stage under it. */

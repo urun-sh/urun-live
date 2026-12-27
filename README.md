@@ -104,6 +104,8 @@ The call page lives in [`page/`](page): React components for a web call through 
 
 `/urun-live page` is the same page with no app: a server on `127.0.0.1` serves the prebuilt bundle in `page/dist` and is its call host. It offers no WebRTC peer, so every stream rides the rooms and the caller's control of the shared screen rides the socket. The link carries a random code in its fragment; only a page opened from that link can start a call. After changing the page, run `npm run build` in `page/` (`npm run build:check` fails while `page/dist` is stale).
 
+The page can show a confirm button. On a `confirm` frame it draws one card with a summary, its lines as plain text and the button, above the call, and answers `confirm-shown`. A press on the button by the caller's own click, tap or key sends `confirm-press` once; the card goes on `confirm-end`, when its time is up, or when the call ends. It draws only when the host passes `CallRoom` the `canConfirm` prop, which a host sets for the signed-in caller whose call it is; meetings have no call page and so no button.
+
 ### The agent's home
 
 The plugin and `/urun-live page` share one home folder (`URUN_LIVE_HOME`). Each session starts with `SOUL.md` and the first 200 lines of `MEMORY.md` in its system prompt; when `MEMORY.md` changes outside the chat, the next turn gets the diff. Lines leave `MEMORY.md` only through a forget (the `memory_forget` tool or `/urun-live home forget`): a line removed any other way is put back when the turn ends, and a forget is kept in `.forgotten.jsonl` so another session's put-back cannot revive it. Lines added during a call are marked `· from: uRun Live call`.
