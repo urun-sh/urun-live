@@ -24,13 +24,13 @@ const { rooms, stills, mics, played } = vi.hoisted(() => ({
   /** Camera stills the page takes, each with its handler and whether it was stopped. */
   stills: [] as { maxChars: number; onStill: (data: string) => void; stopped: boolean }[],
   /** Mics whose audio goes to the bot on the socket; `hear` is one frame off the mic. */
-  mics: [] as { track: unknown; stopped: boolean; hear: (word: string) => void }[],
+  mics: [] as { track: unknown; stopped: boolean; hear: (word: string) => void; fail: (error: unknown) => void }[],
   /** The bot's audio the page played from the socket. */
   played: [] as unknown[],
 }));
 vi.mock("../src/micFrames", () => ({
-  micFrames: (track: unknown, onFrame: (pcm: unknown) => void) => {
-    const mic = { track, stopped: false, hear: (word: string) => void (mic.stopped || onFrame(new TextEncoder().encode(word).buffer)) };
+  micFrames: (track: unknown, onFrame: (pcm: unknown) => void, fail: (error: unknown) => void) => {
+    const mic = { track, stopped: false, fail, hear: (word: string) => void (mic.stopped || onFrame(new TextEncoder().encode(word).buffer)) };
     mics.push(mic);
     return () => {
       mic.stopped = true;
@@ -493,6 +493,13 @@ describe("callHost with no peer: one audio path", () => {
     botAudio(socket);
     expect(played).toHaveLength(1);
     played.length = 0;
+  });
+
+  it("tells the caller when the browser will not give up the mic's sound for the socket", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await readyCall({ type: "ready", rooms: false });
+    mics.at(-1)!.fail(new Error("no worklet"));
+    expect(notices.at(-1)).toEqual({ type: "status", text: "The bot cannot hear you: no worklet. Hang up and call again." });
   });
 
   it("carries every word once when the room joins late", async () => {

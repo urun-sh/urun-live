@@ -637,9 +637,17 @@ export function startCall(options: CallHostOptions): HostCall {
     socketMic?.stop();
     const stop =
       track &&
-      micFrames(track, (pcm) => {
-        if ((fastOn || !voiceDirect) && socket.readyState === WebSocket.OPEN) socket.send(pcm);
-      });
+      micFrames(
+        track,
+        (pcm) => {
+          if ((fastOn || !voiceDirect) && socket.readyState === WebSocket.OPEN) socket.send(pcm);
+        },
+        (error) => {
+          console.error("uRun Live: the mic's sound cannot be sent to the bot.", error);
+          const why = error instanceof Error ? error.message : String(error);
+          onNotice({ type: "status", text: `The bot cannot hear you: ${why}. Hang up and call again.` });
+        },
+      );
     socketMic = track && stop && { track, stop };
   }
 
