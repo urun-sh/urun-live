@@ -299,8 +299,12 @@ export class LiveController {
 	/** dexter() drags the page saw released on their drop target: the page confirms them, not Sense. */
 	#droppedOnTarget = new WeakSet<StepAction>();
 
-	constructor(pi: ExtensionAPI) {
+	/** Whether calls offer ⚡ fast mode. The extension's do not; the fast-mode tests' do. */
+	#offersFast: boolean;
+
+	constructor(pi: ExtensionAPI, { fastMode = false }: { fastMode?: boolean } = {}) {
 		this.#pi = pi;
+		this.#offersFast = fastMode;
 	}
 
 	bind(ctx: ExtensionContext): void {
@@ -1348,6 +1352,7 @@ export class LiveController {
 	 * ⚡ on shows the caller "⚡ unavailable"; the page hears the state now in force.
 	 */
 	setFast(on: boolean): void {
+		if (!this.#offersFast) return;
 		const connection = this.#requireConnection();
 		if (on === this.#fast || this.#switching) {
 			this.#sendFast();
@@ -1614,7 +1619,7 @@ export class LiveController {
 	}
 
 	#sendFast(): void {
-		if (this.#bridgeReady) this.#bridge?.send({ type: "fast", on: this.#fast });
+		if (this.#offersFast && this.#bridgeReady) this.#bridge?.send({ type: "fast", on: this.#fast });
 	}
 
 	/** The session's room (or a fresh token for it): the screen publisher joins or keeps it. */
