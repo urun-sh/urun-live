@@ -77,6 +77,11 @@
 //
 // Confirm button (confirmPress.ts): `confirm` and `confirm-end` from the bot ask for it and take it away;
 // `confirm-shown` and `confirm-press` from the page say it is on screen and that the caller pressed it.
+//
+// Second seat (the `/urun-live page` host only; src/page-guest.ts, never the bridge): the owner's page
+// sends `guest-invite`, `guest-admit {steer}`, `guest-remove` and `guest-say {id}`; the host answers
+// with `guest {seat, ...}`, a guest's `chat {who: "other", name, id, text}` and `guest-said {id}`.
+// A guest's own page speaks to the same host through guestHost.ts.
 
 import { type AvatarRoom, browserReceivesH264, joinAvatarRoom, roomGrantOf, sameLeg } from "./avatarRoom";
 import { cameraStills } from "./cameraStills";
@@ -154,7 +159,8 @@ export type CallNotice =
   | { type: "ready"; sessionId?: string }
   /** `say`: worth saying aloud too, while no voice is on the call yet. */
   | { type: "status"; text: string; say?: boolean }
-  | { type: "transcript"; who: "you" | "bot"; text: string }
+  /** `other`: the other person in the Create workspace (their name in `name`), as a guest hears the owner. */
+  | { type: "transcript"; who: "you" | "bot" | "other"; name?: string; text: string }
   /** The bot's avatar as a WebRTC track while it flows; null when it stops. */
   | { type: "video-stream"; stream: MediaStream | null }
   /** The bot's shared screen as a WebRTC track while it flows; null when it stops. */
@@ -165,8 +171,14 @@ export type CallNotice =
   | { type: "share"; browser: boolean; computer: boolean }
   /** Who drives the shared screen: the caller (human) or the bot. */
   | { type: "control"; human: boolean; source?: "browser" | "desktop" }
-  /** A chat message: the bot's own, or the caller's echoed back (`id` from sendChat) once delivered. */
-  | { type: "chat"; who: "you" | "bot"; id?: string; text: string }
+  /** A chat message: the bot's own, the caller's echoed back (`id` from sendChat) once delivered, or the
+   *  other person's in the Create workspace (`who: "other"`, their name in `name`). A guest's carries the
+   *  `id` the owner sends it to the bot by (sendToBot); it reaches the bot no other way. */
+  | { type: "chat"; who: "you" | "bot" | "other"; name?: string; id?: string; text: string }
+  /** Create mode's second seat (a host that has one says so once there is a workspace). */
+  | ({ type: "guest" } & GuestSeatState)
+  /** The guest's message `id` is now with the bot. */
+  | { type: "guest-said"; id: string }
   | { type: "state"; state: CallState }
   | { type: "voices"; voices: CallVoice[]; voice: string }
   | { type: "speaking"; speaking: boolean }
@@ -204,6 +216,21 @@ export type CallNotice =
   | { type: "audio-blocked" }
   /** `hungUp`: the caller ended it from this page. */
   | { type: "ended"; reason: string; hungUp?: boolean };
+
+/** The guest seat as the owner's page shows it: no invite, an open one, someone asking, someone in. */
+export type GuestSeatState = {
+  seat: "none" | "invited" | "waiting" | "joined";
+  /** The invite link, while the invite is open. */
+  link?: string;
+  /** The link opens from another machine, not only the owner's. */
+  remote?: boolean;
+  /** The guest's own name for themselves, unverified. */
+  name?: string;
+  /** Who the owner's Tailscale says they are. */
+  login?: string;
+  /** Joined: they may edit, export and write in the chat; else they watch. */
+  steer?: boolean;
+};
 
 /** The caller's input on the bot's shared screen; `x`, `y` are 0..1 across the shared video frame. */
 export type HostInput =
@@ -268,6 +295,14 @@ export type HostCall = {
   /** Send a chat message; returns its id (echoed back in the `chat` notice once the bot has it), or
    *  null when the call is not connected or the message is past what the host passes on. */
   sendChat(text: string): string | null;
+  /** Open a guest invite to the Create workspace (a new one puts out the last); the host answers with `guest`. */
+  inviteGuest(): void;
+  /** Let in the guest who is asking, to steer or only to watch. */
+  admitGuest(steer: boolean): void;
+  /** Refuse or remove the guest, and close the invite. */
+  removeGuest(): void;
+  /** Send the bot the guest's chat message `id`, as the guest's. */
+  sendToBot(id: string): void;
   hangUp(): void;
 };
 
@@ -989,13 +1024,29 @@ export function startCall(options: CallHostOptions): HostCall {
           ...(frame.source === "browser" || frame.source === "desktop" ? { source: frame.source } : {}),
         });
       case "chat":
-        if ((frame.who !== "you" && frame.who !== "bot") || typeof frame.text !== "string") return;
+        if ((frame.who !== "you" && frame.who !== "bot" && frame.who !== "other") || typeof frame.text !== "string") return;
         return onNotice({
           type: "chat",
           who: frame.who,
+          ...(typeof frame.name === "string" ? { name: frame.name } : {}),
           ...(typeof frame.id === "string" ? { id: frame.id } : {}),
           text: frame.text,
         });
+      case "guest": {
+        const { seat, link, remote, name, login, steer } = frame;
+        if (seat !== "none" && seat !== "invited" && seat !== "waiting" && seat !== "joined") return;
+        return onNotice({
+          type: "guest",
+          seat,
+          ...(typeof link === "string" ? { link, remote: remote === true } : {}),
+          ...(typeof name === "string" ? { name } : {}),
+          ...(typeof login === "string" ? { login } : {}),
+          ...(typeof steer === "boolean" ? { steer } : {}),
+        });
+      }
+      case "guest-said":
+        if (typeof frame.id !== "string") return;
+        return onNotice({ type: "guest-said", id: frame.id });
       case "state": {
         const botVideo = frame.botVideo === "on" || frame.botVideo === true ? "on" : "off";
         if (botVideo === "off") leaveAvatar();
@@ -1206,6 +1257,18 @@ export function startCall(options: CallHostOptions): HostCall {
       chatCount += 1;
       socket.send(frame);
       return id;
+    },
+    inviteGuest() {
+      send({ type: "guest-invite" });
+    },
+    admitGuest(steer: boolean) {
+      send({ type: "guest-admit", steer });
+    },
+    removeGuest() {
+      send({ type: "guest-remove" });
+    },
+    sendToBot(id: string) {
+      send({ type: "guest-say", id });
     },
     async resumeAudio() {
       await Promise.all([remoteAudio?.play(), avatar?.resumeAudio(), sessionRoom?.resumeAudio(), socketVoice.resume()]);

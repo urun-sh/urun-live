@@ -20,7 +20,7 @@
  *        media {video:"h264", camera?:"h264"} | avatar {url, token, gen, room, expiresAt} |
  *        avatar-voice {on} | ended {reason} |
  *        timeline {on, version, title, clips, program, overlays, exports, seconds} |
- *        clip-data {id, kind:"clip"|"export", seq, last, b64} | create-refused {version, reason} |
+ *        clip-data {id, kind:"clip"|"export", seq, last, b64} | create-refused {version, reason, id?} |
  *        fast {on} | overlay {id, shape, x?, y?, w?, h?, text?, style?} | pointer {x, y, click} |
  *        activity {kind:"action", text} | tabs {tabs: [{id, title, url}], shown?} |
  *        meeting-chat-send {id, text}

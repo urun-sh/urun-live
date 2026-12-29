@@ -22,6 +22,8 @@ import { CreateStrip } from "./create/CreateStrip";
 import type { CreateTimeline } from "./create/createTimeline";
 import { type MonitorSource, ProgramMonitor } from "./create/ProgramMonitor";
 import { useFaceFraming } from "./faceFrame";
+import { GuestRow, KnockCard } from "./create/GuestSeat";
+import { useCreateMedia } from "./create/useCreateMedia";
 import {
   CHAT_MAX_CHARS,
   prewarmCall,
@@ -33,6 +35,7 @@ import {
   type CallVoice,
   type HostCall,
   type CallNotice,
+  type GuestSeatState,
 } from "./callHost";
 import {
   captionAnchor,
@@ -57,10 +60,21 @@ import type { DesktopBridge, DesktopCommand } from "./desktop";
 
 type Phase = "connecting" | "live" | "ended";
 /** `at`: when its latest words came. */
-type Line = { who: "you" | "bot"; text: string; at: number };
+export type Line = { who: "you" | "bot" | "other"; name?: string; text: string; at: number };
 type LogLine = { id: number; kind: "step" | "action"; text: string };
-/** A chat message; the caller's own is "sending" until the bot echoes its id, "failed" if the call had no socket. */
-type ChatMessage = { key: string; who: "you" | "bot"; text: string; at: number; state: "sending" | "sent" | "failed" };
+/** A chat message; the caller's own is "sending" until the bot echoes its id, "failed" if the call had no socket.
+ *  `other` is the other person in the Create workspace, `name` theirs. */
+export type ChatMessage = {
+  key: string;
+  who: "you" | "bot" | "other";
+  name?: string;
+  text: string;
+  at: number;
+  state: "sending" | "sent" | "failed";
+  /** A guest's message on the owner's page: the id it is sent to the bot by, and whether it has been. */
+  held?: string;
+  forwarded?: boolean;
+};
 type CallRoomProps = {
   hostUrl: string;
   /** The link's c1 call grant: the host verifies it with the botId. */
@@ -106,6 +120,29 @@ const SAID_MARKS = ["fast-line", "fast-caption"];
 const TRAIL_FROM = 0.08;
 /** A trail is gone this long after it starts (its dot and ring fade well before), reduced motion or not. */
 const TRAIL_MS = 1_200;
+
+/** The caption lines with `text` in: it grows the last line while the same speaker goes on. */
+export function captionsAfter(lines: Line[], who: Line["who"], name: string | undefined, text: string): Line[] {
+  const at = Date.now();
+  const last = lines[lines.length - 1];
+  const next =
+    last && last.who === who && at - last.at < CAPTION_PAUSE_MS
+      ? [...lines.slice(0, -1), { ...last, text: last.text + text, at }]
+      : [...lines, { who, name, text, at }];
+  return next.slice(-CAPTION_LINES);
+}
+
+/** The chat with a message from the host in: the echo of one's own `id` marks it sent. */
+export function chatAfter(
+  chat: ChatMessage[],
+  message: { who: ChatMessage["who"]; name?: string; id?: string; text: string },
+): ChatMessage[] {
+  const own = message.who === "you" && message.id ? chat.findIndex((entry) => entry.key === message.id) : -1;
+  if (own >= 0) return chat.map((entry, at) => (at === own ? { ...entry, state: "sent" } : entry));
+  const { who, name, text } = message;
+  const held = who === "other" ? message.id : undefined;
+  return [...chat, { key: `${who}-${chat.length}`, who, name, text, at: Date.now(), state: "sent", held }];
+}
 
 /** The agent's pointer on the shared screen, 0-1 of its frame; `trail` is its last flight to a click. */
 type Pointer = { x: number; y: number; clicks: number; trail?: Trail };
@@ -166,6 +203,10 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * trims, deletes and exports. Play runs the program, or an export, on the stage (ProgramMonitor) until
  * Live; the files come from the bot over the call's socket as they are asked for.
  *
+ * Invite (a host with a second seat) opens the Create workspace to one other person, whose page is
+ * GuestRoom: a card asks the caller to let them in, to steer or only to watch, or to deny them. Their
+ * chat messages show in the caller's chat, and reach the bot only when the caller presses Send.
+ *
  * ⚡ shows only for a bot that has fast mode (it sends `fast`): it turns fast mode on and off. While it
  * is on, the bot's voice session acts on its shared screen itself.
  *
@@ -212,6 +253,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   /** The caller's own click or key took the bot's screen; it drives until the bot's `control` answer says who does. */
   const [claimed, setClaimed] = useState(false);
   const [chat, setChat] = useState<ChatMessage[]>([]);
+  /** Create mode's second seat; null until the host says it has one (a hosted call page may not). */
+  const [guest, setGuest] = useState<GuestSeatState | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   /** How many messages the caller has seen: all of them at the panel's last close. */
   const [chatSeen, setChatSeen] = useState(0);
@@ -231,10 +274,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const [looking, setLooking] = useState(false);
   /** Create mode's workspace, from the bot; its strip shows while `on`. */
   const [create, setCreate] = useState<CreateTimeline | null>(null);
-  /** Clip and export files the bot sent, as object URLs by id; `requested` are on their way. */
-  const [createMedia, setCreateMedia] = useState<Record<string, string>>({});
-  const createUrls = useRef(new Map<string, string>());
-  const requested = useRef(new Set<string>());
+  const fetchMedia = useCallback((id: string) => call.current?.fetchCreateMedia(id), []);
+  const createMedia = useCreateMedia(fetchMedia);
+  const { add: addMedia, forget: forgetRequests } = createMedia;
   /** What the stage plays instead of the bot's video; a new `key` starts it over. */
   const [monitor, setMonitor] = useState<{ source: MonitorSource; key: number } | null>(null);
   const call = useRef<HostCall | null>(null);
@@ -283,17 +325,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         setPhase("live");
         setStatus("Connected");
         return setLiveSince(Date.now());
-      case "transcript": {
-        const at = Date.now();
-        return setLines((current) => {
-          const last = current[current.length - 1];
-          const next =
-            last && last.who === notice.who && at - last.at < CAPTION_PAUSE_MS
-              ? [...current.slice(0, -1), { who: last.who, text: last.text + notice.text, at }]
-              : [...current, { who: notice.who, text: notice.text, at }];
-          return next.slice(-CAPTION_LINES);
-        });
-      }
+      case "transcript":
+        return setLines((current) => captionsAfter(current, notice.who, notice.name, notice.text));
       case "video-stream":
         return setBotStream(notice.stream);
       case "screen-stream":
@@ -313,16 +346,14 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       case "control":
         setClaimed(false);
         return setControl({ human: notice.human, source: notice.source });
-      case "chat":
-        return setChat((current) => {
-          const own = notice.id ? current.findIndex((message) => message.key === notice.id) : -1;
-          if (notice.who === "you" && own >= 0)
-            return current.map((message, at) => (at === own ? { ...message, state: "sent" } : message));
-          return [
-            ...current,
-            { key: `${notice.who}-${current.length}`, who: notice.who, text: notice.text, at: Date.now(), state: "sent" },
-          ];
-        });
+      case "chat": {
+        const name = notice.who === "other" ? `${notice.name ?? "Someone"} (guest)` : undefined;
+        return setChat((current) => chatAfter(current, { who: notice.who, name, id: notice.id, text: notice.text }));
+      }
+      case "guest":
+        return setGuest(notice);
+      case "guest-said":
+        return setChat((current) => current.map((entry) => (entry.held === notice.id ? { ...entry, forwarded: true } : entry)));
       case "state":
         return setAck(notice.state);
       case "voices":
@@ -373,15 +404,11 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       case "create-seek":
         // The monitor opens at the bot's time, or moves there: a new key remounts ProgramMonitor at `at`.
         return setMonitor({ source: { kind: "program", at: notice.at }, key: Date.now() });
-      case "create-media": {
-        if (createUrls.current.has(notice.id)) return;
-        const url = URL.createObjectURL(notice.blob);
-        createUrls.current.set(notice.id, url);
-        return setCreateMedia((current) => ({ ...current, [notice.id]: url }));
-      }
+      case "create-media":
+        return addMedia(notice.id, notice.blob);
       case "create-refused": {
         // A refused file request may be asked for again.
-        for (const id of requested.current) if (!createUrls.current.has(id)) requested.current.delete(id);
+        forgetRequests();
         const id = ++logSeq.current;
         const refusal = { id, kind: "action" as const, text: `Refused: ${notice.reason}` };
         setLog((current) => [...current, refusal].slice(-LOG_LINES));
@@ -438,13 +465,14 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         setAudioBlocked(false);
         setVoiceMenu(false);
         setMonitor(null);
+        setGuest(null);
         // No echo before the end: the bot may never have had it.
         setChat((current) =>
           current.map((message) => (message.state === "sending" ? { ...message, state: "failed" } : message)),
         );
         return;
     }
-  }, [dropMarks, speak]);
+  }, [dropMarks, speak, addMedia, forgetRequests]);
 
   // Start once per mount: a dev double-invoked effect must not take the warmId twice.
   const started = useRef(false);
@@ -457,19 +485,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
     })();
   }, [botId, grant, onNotice, hostUrl, warmId, unreachable]);
 
-  useEffect(
-    () => () => {
-      call.current?.hangUp();
-      for (const url of createUrls.current.values()) URL.revokeObjectURL(url);
-    },
-    [],
-  );
-
-  const requestMedia = useCallback((id: string) => {
-    if (requested.current.has(id)) return;
-    requested.current.add(id);
-    call.current?.fetchCreateMedia(id);
-  }, []);
+  useEffect(() => () => call.current?.hangUp(), []);
 
   useEffect(() => {
     if (phase !== "live") return;
@@ -617,7 +633,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
     setChatOpen(open);
     setChatSeen(chat.length);
   }
-  const unread = chatOpen ? 0 : chat.slice(chatSeen).filter((message) => message.who === "bot").length;
+  const unread = chatOpen ? 0 : chat.slice(chatSeen).filter((message) => message.who !== "you").length;
 
   const elapsed = liveSince ? Math.max(0, Math.floor((now - liveSince) / 1000)) : 0;
   const clock = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
@@ -832,6 +848,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       data-self={selfDrag.corner}
       data-chat={chatOpen}
       data-create={createOn}
+      data-guest={guest !== null}
       data-app={ownScreen !== undefined}
     >
       <header className="oc-top">
@@ -1184,8 +1201,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
                 key={monitoring.key}
                 timeline={monitoring.timeline}
                 source={monitoring.source}
-                media={createMedia}
-                request={requestMedia}
+                media={createMedia.media}
+                request={createMedia.request}
                 onClose={() => setMonitor(null)}
               />
             ) : null}
@@ -1202,6 +1219,11 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
           onEdit={(op) => call.current?.editCreate(create.version, op)}
           onExport={(aspect) => call.current?.exportCreate(aspect)}
           onOpenExport={(id) => setMonitor({ source: { kind: "export", id }, key: Date.now() })}
+          guest={
+            guest ? (
+              <GuestRow guest={guest} onInvite={() => call.current?.inviteGuest()} onRemove={() => call.current?.removeGuest()} />
+            ) : null
+          }
         />
       ) : null}
 
@@ -1209,7 +1231,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         <div className="oc-captions" aria-live="polite">
           {lines.map((line, index) => (
             <p key={index}>
-              <b>{line.who === "you" ? "You" : botName}</b> {line.text}
+              <b>{line.who === "you" ? "You" : line.who === "bot" ? botName : line.name}</b> {line.text}
             </p>
           ))}
         </div>
@@ -1392,12 +1414,22 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
 
       {fullscreen.on ? null : confirmCard}
 
+      {guest?.seat === "waiting" && inCall ? (
+        <KnockCard
+          guest={guest}
+          botName={botName}
+          onAdmit={(steer) => call.current?.admitGuest(steer)}
+          onDeny={() => call.current?.removeGuest()}
+        />
+      ) : null}
+
       {chatOpen ? (
         <CallChat
           botName={botName}
           messages={chat}
           phase={phase}
           onSend={sendChat}
+          onSendToBot={(id) => call.current?.sendToBot(id)}
           onClose={() => toggleChat(false)}
         />
       ) : null}
@@ -1650,7 +1682,7 @@ function ZoomStage({
 const WAVE =
   "M3 11a1 1 0 0 1 2 0v2a1 1 0 0 1-2 0zM7 8a1 1 0 0 1 2 0v8a1 1 0 0 1-2 0zM11 5a1 1 0 0 1 2 0v14a1 1 0 0 1-2 0zM15 8a1 1 0 0 1 2 0v8a1 1 0 0 1-2 0zM19 11a1 1 0 0 1 2 0v2a1 1 0 0 1-2 0z";
 
-function Control(props: {
+export function Control(props: {
   label: string;
   off: boolean;
   path: string;
@@ -1790,14 +1822,22 @@ function MarkCaption({ mark, style, frame }: { mark: ScreenOverlay; style: MarkS
  * Enter (Shift+Enter for a new line). Sending waits for the call to be live; after it, the
  * messages stay to read.
  */
-function CallChat(props: {
+export function CallChat(props: {
   botName: string;
   messages: ChatMessage[];
   phase: Phase;
+  /** Who the field writes to, and what the empty chat says, when that is not the bot (a guest writes to the host). */
+  to?: string;
+  empty?: string;
+  /** Why this caller cannot send here (a guest who only watches). */
+  closed?: string;
   onSend: (text: string) => boolean;
+  /** The owner sends a guest's message on to the bot. */
+  onSendToBot?: (id: string) => void;
   onClose: () => void;
 }) {
-  const canSend = props.phase === "live";
+  const canSend = props.phase === "live" && !props.closed;
+  const to = props.to ?? props.botName;
   const [draft, setDraft] = useState("");
   const list = useRef<HTMLOListElement | null>(null);
 
@@ -1820,19 +1860,28 @@ function CallChat(props: {
       <ol className="oc-chat-list" ref={list} aria-live="polite">
         {props.messages.length === 0 ? (
           <li className="oc-chat-empty">
-            Type or paste a link for {props.botName}. Links {props.botName} shares show up here.
+            {props.empty ?? `Type or paste a link for ${props.botName}. Links ${props.botName} shares show up here.`}
           </li>
         ) : null}
-        {props.messages.map((message) => (
-          <li key={message.key} className="oc-chat-msg" data-state={message.state}>
-            <span className="oc-chat-meta">
-              <b>{message.who === "you" ? "You" : props.botName}</b>
-              {new Date(message.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-              {message.state === "sending" ? " · Sending…" : message.state === "failed" ? " · Not sent" : null}
-            </span>
-            <p>{chatText(message.text)}</p>
-          </li>
-        ))}
+        {props.messages.map((message) => {
+          const { held } = message;
+          return (
+            <li key={message.key} className="oc-chat-msg" data-state={message.state}>
+              <span className="oc-chat-meta">
+                <b>{message.who === "you" ? "You" : message.who === "bot" ? props.botName : message.name}</b>
+                {new Date(message.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                {message.state === "sending" ? " · Sending…" : message.state === "failed" ? " · Not sent" : null}
+                {message.forwarded ? ` · Sent to ${props.botName}` : null}
+              </span>
+              <p>{chatText(message.text)}</p>
+              {held && !message.forwarded && props.onSendToBot ? (
+                <button type="button" className="oc-chat-forward" disabled={props.phase !== "live"} onClick={() => props.onSendToBot?.(held)}>
+                  Send to {props.botName}
+                </button>
+              ) : null}
+            </li>
+          );
+        })}
       </ol>
       <form
         className="oc-chat-send"
@@ -1846,13 +1895,14 @@ function CallChat(props: {
           rows={Math.min(5, draft.split("\n").length)}
           maxLength={CHAT_MAX_CHARS}
           placeholder={
-            canSend
-              ? `Message ${props.botName}`
+            props.closed ??
+            (canSend
+              ? `Message ${to}`
               : props.phase === "ended"
                 ? "The call has ended"
-                : "Chat opens once the call connects"
+                : "Chat opens once the call connects")
           }
-          aria-label={`Message ${props.botName}`}
+          aria-label={`Message ${to}`}
           disabled={!canSend}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -1937,7 +1987,7 @@ function PickControl(props: {
   );
 }
 
-function Icon({ path, slash, className }: { path: string; slash?: boolean; className?: string }) {
+export function Icon({ path, slash, className }: { path: string; slash?: boolean; className?: string }) {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
       <path d={path} fill="currentColor" />
@@ -1957,7 +2007,7 @@ const CAM_OFF =
   "M21 6.5l-4 4V7c0-.55-.45-1-1-1H9.82L21 17.18V6.5zM3.27 2L2 3.27 4.73 6H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.21 0 .39-.08.54-.18L19.73 21 21 19.73 3.27 2z";
 const BOT =
   "M20 9V7c0-1.1-.9-2-2-2h-3c0-1.66-1.34-3-3-3S9 3.34 9 5H6c-1.1 0-2 .9-2 2v2c-1.66 0-3 1.34-3 3s1.34 3 3 3v4c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-4c1.66 0 3-1.34 3-3s-1.34-3-3-3zM7.5 11.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5S9.83 13 9 13s-1.5-.67-1.5-1.5zM16 17H8v-2h8v2zm-1-4c-.83 0-1.5-.67-1.5-1.5S14.17 10 15 10s1.5.67 1.5 1.5S15.83 13 15 13z";
-const CC =
+export const CC =
   "M19 4H5c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm-8 7H9.5v-.5h-2v3h2V13H11v1c0 .55-.45 1-1 1H7c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1zm7 0h-1.5v-.5h-2v3h2V13H18v1c0 .55-.45 1-1 1h-3c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1z";
 const VOICE =
   "M9 13c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4zm6.08-7.95c.84 1.18.84 2.71 0 3.89l1.68 1.69c2.02-2.02 2.02-5.07 0-7.27l-1.68 1.69zM20.07 2l-1.63 1.63c2.77 3.02 2.77 7.56 0 10.74L20.07 16c3.9-3.89 3.91-9.95 0-14z";
@@ -1972,7 +2022,7 @@ const COMPUTER =
   "M20 18c1.1 0 1.99-.9 1.99-2L22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z";
 const KEYBOARD =
   "M20 5H4c-1.1 0-1.99.9-1.99 2L2 17c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm-9 3h2v2h-2V8zm0 3h2v2h-2v-2zM8 8h2v2H8V8zm0 3h2v2H8v-2zm-1 2H5v-2h2v2zm0-3H5V8h2v2zm9 7H8v-2h8v2zm0-4h-2v-2h2v2zm0-3h-2V8h2v2zm3 3h-2v-2h2v2zm0-3h-2V8h2v2z";
-const HANG_UP =
+export const HANG_UP =
   "M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z";
 const PAUSE = "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
 const PLAY = "M8 5v14l11-7z";
@@ -2003,7 +2053,7 @@ const PALETTE =
 function pageAddress(url: string): string {
   return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 }
-const CHAT =
+export const CHAT =
   "M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z";
 const SEND = "M2.01 21 23 12 2.01 3 2 10l15 2-15 2z";
 const CLOSE =
