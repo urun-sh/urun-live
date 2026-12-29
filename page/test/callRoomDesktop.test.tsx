@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The desktop app's commands on the call page: the "control computer" bar's text goes out as chat,
-// and the mic shortcuts mute, unmute and push to talk.
+// the mic shortcuts mute, unmute and push to talk, and the ⚡ shortcut turns fast mode on and off.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +8,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CallHostOptions } from "../src/callHost";
 import type { DesktopCommand } from "../src/desktop";
 
-const { started, chats, mutes } = vi.hoisted(() => ({ started: [] as CallHostOptions[], chats: [] as string[], mutes: [] as boolean[] }));
+const { started, chats, mutes, fasts } = vi.hoisted(() => ({
+  started: [] as CallHostOptions[],
+  chats: [] as string[],
+  mutes: [] as boolean[],
+  fasts: [] as boolean[],
+}));
 vi.mock("../src/callHost", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   prewarmCall: async () => null,
@@ -16,6 +21,7 @@ vi.mock("../src/callHost", async (importOriginal) => ({
     started.push(options);
     return {
       mute: (muted: boolean) => mutes.push(muted),
+      setFast: (on: boolean) => fasts.push(on),
       setCamera: async () => null,
       setBotVideo() {},
       setAspect() {},
@@ -91,5 +97,19 @@ describe("CallRoom in the desktop app", () => {
     // A toggle while talking keeps the caller's choice: the release does not mute again.
     await send(mic("hold"), mic("toggle"), mic("release"));
     expect(mutes).toEqual([true, false, true, false, true]);
+  });
+
+  it("turns ⚡ to the other side of what the bot last said, and does nothing for a bot without it", async () => {
+    const { send } = await mount();
+    const notice = (on: boolean) => act(async () => started.at(-1)?.onNotice({ type: "fast", on }));
+
+    await send({ type: "fast" });
+    expect(fasts).toEqual([]);
+
+    await notice(false);
+    await send({ type: "fast" });
+    await notice(true);
+    await send({ type: "fast" });
+    expect(fasts).toEqual([true, false]);
   });
 });

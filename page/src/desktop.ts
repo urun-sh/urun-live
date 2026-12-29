@@ -10,7 +10,9 @@ export type DesktopCommand =
    * The caller's mic: `toggle` mutes or unmutes it; `hold` unmutes a muted mic for push to talk, and
    * `release` mutes it again, only if `hold` unmuted it.
    */
-  | { type: "mic"; action: "toggle" | "hold" | "release" };
+  | { type: "mic"; action: "toggle" | "hold" | "release" }
+  /** Fast mode (⚡) on when it is off, off when it is on; nothing for a bot without it. */
+  | { type: "fast" };
 
 export type DesktopBridge = {
   /** Calls `listener` with each command from the app; returns the function that stops it. */
