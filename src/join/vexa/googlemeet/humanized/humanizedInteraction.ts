@@ -1,6 +1,7 @@
 // Vendored from Vexa-ai/vexa core/meetings/modules/join/src/googlemeet/humanized/humanizedInteraction.ts
-// at 6b26f7b9 (Apache-2.0; see NOTICE). urun-live change: a trajectory replays through
-// X11Input.moveRelSequence (one xdotool chain on a remote display); Playwright types from playwright-core.
+// at 6b26f7b9 (Apache-2.0; see NOTICE). urun-live changes: a trajectory replays through
+// X11Input.moveRelSequence and a press with its release is one xdotool chain (remote display); a page is calibrated
+// once, not per knock; Playwright types from playwright-core.
 //
 // Clean-room humanized interaction orchestrator (Apache-2.0).
 //
@@ -21,6 +22,9 @@ import { X11Input, type PointerLocation } from "./x11Input";
 import type { MocapLibrary } from "./types";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** urun-live: a page's calibration, kept across knocks: its window does not move, and a miss calibrates again. */
+const CALIBRATIONS = new WeakMap<Page, { offsetX: number; offsetY: number; dpr: number }>();
 
 export interface HumanizedOptions {
   display?: string;
@@ -50,7 +54,6 @@ export class HumanizedInteractor {
   private offsetX = 0; // device-px from page-client origin to X screen origin
   private offsetY = 0;
   private dpr = 1;
-  private calibrated = false;
   private mocapMisses = 0;
   private onMissScreenshot?: (page: Page, reason: string) => Promise<void>;
   /** Slack (device px) allowed between the real pointer and the live button rect. */
@@ -69,18 +72,20 @@ export class HumanizedInteractor {
 
   /**
    * Derive the linear mapping between page client coords (CSS px) and X screen
-   * coords (device px) by moving the real pointer to two known screen points
-   * and reading the resulting mousemove events. Falls back to the
-   * window.screenX/Y + devicePixelRatio formula if events aren't observed.
+   * coords (device px) by moving the real pointer to a known screen point
+   * and reading the resulting mousemove event. Falls back to the
+   * window.screenX/Y + devicePixelRatio formula if no event is observed.
    */
   async calibrate(page: Page, force = false): Promise<void> {
-    if (this.calibrated && !force) return;
+    const known = force ? undefined : CALIBRATIONS.get(page);
+    if (known) {
+      ({ offsetX: this.offsetX, offsetY: this.offsetY, dpr: this.dpr } = known);
+      return;
+    }
     // DPR / screenX can change between page load and lobby render (zoom,
-    // window move, OS scaling). Always re-read on a (re)calibrate so the
-    // offset reflects the geometry at click time, not at page-load time.
-    this.dpr = await page.evaluate(() => window.devicePixelRatio || 1);
-
-    await page.evaluate(() => {
+    // window move, OS scaling). Read on a (re)calibrate so the offset
+    // reflects the geometry at click time, not at page-load time.
+    const geo = await page.evaluate(() => {
       (window as any).__vexaLastMouse = null;
       window.addEventListener(
         "mousemove",
@@ -89,34 +94,37 @@ export class HumanizedInteractor {
         },
         { capture: true }
       );
+      return {
+        sx: window.screenX,
+        sy: window.screenY,
+        iw: window.innerWidth,
+        ih: window.innerHeight,
+        dpr: window.devicePixelRatio || 1,
+      };
     });
+    this.dpr = geo.dpr;
 
-    const geo = await page.evaluate(() => ({
-      sx: window.screenX,
-      sy: window.screenY,
-      iw: window.innerWidth,
-      ih: window.innerHeight,
-    }));
-
-    // Two probe points well inside the viewport (device px).
+    // Two probe points well inside the viewport (device px); the second only if the first moved nothing.
     const probes = [
       { x: Math.round((geo.sx + geo.iw * 0.35) * this.dpr), y: Math.round((geo.sy + geo.ih * 0.4) * this.dpr) },
       { x: Math.round((geo.sx + geo.iw * 0.6) * this.dpr), y: Math.round((geo.sy + geo.ih * 0.6) * this.dpr) },
     ];
 
-    const samples: { sx: number; sy: number; cx: number; cy: number }[] = [];
+    let sample: { sx: number; sy: number; cx: number; cy: number } | undefined;
     for (const p of probes) {
       await this.x11.moveAbs(p.x, p.y);
       await sleep(120);
       const ev = await page.evaluate(() => (window as any).__vexaLastMouse);
-      if (ev) samples.push({ sx: p.x, sy: p.y, cx: ev.clientX, cy: ev.clientY });
+      if (ev) {
+        sample = { sx: p.x, sy: p.y, cx: ev.clientX, cy: ev.clientY };
+        break;
+      }
     }
 
-    if (samples.length >= 1) {
-      // offset = screen_px - client_css * dpr  (consistent across samples)
-      const s = samples[0];
-      this.offsetX = s.sx - s.cx * this.dpr;
-      this.offsetY = s.sy - s.cy * this.dpr;
+    if (sample) {
+      // offset = screen_px - client_css * dpr
+      this.offsetX = sample.sx - sample.cx * this.dpr;
+      this.offsetY = sample.sy - sample.cy * this.dpr;
       this.log(`humanized: calibrated offset=(${this.offsetX.toFixed(0)},${this.offsetY.toFixed(0)}) dpr=${this.dpr}`);
     } else {
       // Fallback to the documented screenX/Y formula.
@@ -124,7 +132,7 @@ export class HumanizedInteractor {
       this.offsetY = geo.sy * this.dpr;
       this.log(`humanized: calibration fell back to screenX/Y formula`);
     }
-    this.calibrated = true;
+    CALIBRATIONS.set(page, { offsetX: this.offsetX, offsetY: this.offsetY, dpr: this.dpr });
   }
 
   private rectDevicePx(m: PageMetrics): Rect {
@@ -271,9 +279,7 @@ export class HumanizedInteractor {
     const downDt = 0.06 + Math.random() * 0.05;
     const upDt = 0.05 + Math.random() * 0.05;
     await sleep(downDt * 1000);
-    await this.x11.buttonDown(1);
-    await sleep(upDt * 1000);
-    await this.x11.buttonUp(1);
+    await this.x11.click(upDt);
   }
 
   /**

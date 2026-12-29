@@ -72,7 +72,7 @@ afterEach(async () => {
 });
 
 /** A bridge call on the real controller; `links` are the Dexter connections ⚡ opened. */
-async function bridgeCall() {
+async function bridgeCall({ fastMode = true } = {}) {
 	const links: FakeLink[] = [];
 	DexterSession.open = async () => {
 		const link = new FakeLink(`hub-${links.length + 1}`);
@@ -96,6 +96,7 @@ async function bridgeCall() {
 			},
 		},
 	});
+	const pageClosed = Promise.withResolvers<void>();
 	const bridge = Bun.serve({
 		port: 0,
 		fetch: (request, srv) => (srv.upgrade(request, { data: undefined }) ? undefined : new Response("no", { status: 400 })),
@@ -103,13 +104,16 @@ async function bridgeCall() {
 			open(ws) {
 				page = ws;
 			},
+			close() {
+				pageClosed.resolve();
+			},
 			message(_ws, message) {
 				if (typeof message === "string") pageFrames.push(JSON.parse(message));
 			},
 		},
 	});
 	servers.push(server, bridge);
-	const live = new LiveController({ events: { emit() {} }, sendUserMessage: async () => {}, sendMessage() {} } as never);
+	const live = new LiveController({ events: { emit() {} }, sendUserMessage: async () => {}, sendMessage() {} } as never, { fastMode });
 	controller = live;
 	const ctx = { ui: { setStatus() {}, setWidget() {}, notify() {} }, isIdle: () => true };
 	await live.start(ctx as never, { apiKey: "stub", baseUrl: `http://127.0.0.1:${server.port}`, source: "env" }, { audio: false, bridge: { url: `ws://127.0.0.1:${bridge.port}` } });
@@ -120,7 +124,7 @@ async function bridgeCall() {
 		await until(() => pageFrames.some(frame => frame.type === "fast" && frame.on === true) && (links[0]?.sent.some(m => m.type === "warmup") ?? false));
 		return links[0];
 	};
-	return { live, links, fastOn, page: () => page as ServerWebSocket<unknown>, session: () => session as ServerWebSocket<unknown> };
+	return { live, links, fastOn, pageFrames, pageClosed: pageClosed.promise, page: () => page as ServerWebSocket<unknown>, session: () => session as ServerWebSocket<unknown> };
 }
 
 describe("a call's held Dexter session", () => {
@@ -154,5 +158,18 @@ describe("a call's held Dexter session", () => {
 		expect(link.closes).toBe(1);
 		expect(done).toBe(false);
 		await stopped;
+	});
+});
+
+describe("a call without fast mode (the extension's)", () => {
+	it("never offers it to the page and cannot turn it on", async () => {
+		const call = await bridgeCall({ fastMode: false });
+		call.live.setFast(true);
+		await call.live.stop();
+		await call.pageClosed;
+		expect(call.live.fast).toBe(false);
+		expect(call.links).toHaveLength(0);
+		expect(call.pageFrames.filter(frame => frame.type === "fast")).toEqual([]);
+		expect(call.pageFrames.length).toBeGreaterThan(0);
 	});
 });

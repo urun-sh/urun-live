@@ -1,8 +1,12 @@
-// In-page call to a bot through its call host over WS /voice/call, bridge schema v2. The socket carries
-// only JSON text: signaling and the bot's control frames, never media. `state` is the bot's ack of
-// mute / video-enable that the page renders from. `voices` lists the voices the bot can speak and
-// the one speaking; a `voice` pick is acked by the next `voices`. A bot that never sends `voices`
-// has no voice choice.
+// In-page call to a bot through its call host over WS /voice/call, bridge schema v2. JSON text is
+// signaling and the bot's control frames. `state` is the bot's ack of mute / video-enable that the
+// page renders from. `voices` lists the voices the bot can speak and the one speaking; a `voice`
+// pick is acked by the next `voices`. A bot that never sends `voices` has no voice choice.
+//
+// Audio takes exactly one path each way: the voice session's room, else the peer, else the socket.
+// With a host that offers no peer, from `ready` until a room carries the voice (and again whenever it
+// stops), the mic goes up and the bot's voice comes down on the socket as binary PCM16 mono 24 kHz.
+// The page says so once it gives up waiting for the room.
 //
 // Rooms first: the bot's voice, the mic and its shared screen run through the voice session's own
 // room, and its avatar through the avatar's room (below). The host still offers one WebRTC peer
@@ -54,7 +58,8 @@
 // with `timeline`, its whole workspace, again after every change. `create-play {id}` asks for a
 // clip's or export's mp4, which arrives as `clip-data` chunks on the socket; `create-edit {version,
 // op}` and `create-export {aspect}` change the workspace, and a stale or bad edit is answered with
-// `create-refused`.
+// `create-refused`. `create-seek {clip, clipTime, at}` (bot to page) moves the program's playhead to `at`, `clipTime`
+// into `clip`; the monitor opens there, or moves there if it is already open.
 //
 // Screen shape: `{type: "aspect", width, height}` is the caller's screen shape as a ratio (the call's stage, or
 // the shape picked in the aspect menu), sent at every `ready` and again at every change: the bot sizes its shared
@@ -69,6 +74,9 @@
 // (`by: "agent"`, kept when ⚡ goes off): points are pixels of the shared screen's frame, `duration`
 // seconds, `shape: "clear"` removes `id` (`"*"`: every mark). `trail {x, y}` (0-1 of the frame) is where
 // the agent is about to click: the page's cursor flies there with a trail.
+//
+// Confirm button (confirmPress.ts): `confirm` and `confirm-end` from the bot ask for it and take it away;
+// `confirm-shown` and `confirm-press` from the page say it is on screen and that the caller pressed it.
 
 import { type AvatarRoom, browserReceivesH264, joinAvatarRoom, roomGrantOf, sameLeg } from "./avatarRoom";
 import { cameraStills } from "./cameraStills";
@@ -80,9 +88,11 @@ import {
   MediaAssembler,
   timelineOf,
 } from "./create/createTimeline";
+import { type Confirm, createConfirmPress } from "./confirmPress";
 import { micFrames } from "./micFrames";
 import { MARK_SHAPES, MAX_POINTS, type MarkShape, type ScreenOverlay } from "./screenOverlay";
 import { joinSessionRoom, type SessionRoom } from "./sessionRoom";
+import { socketAudio } from "./socketAudio";
 
 /** Why the microphone did not start, by the browser's error name. */
 const MIC_PROBLEMS: Record<string, string> = {
@@ -91,6 +101,8 @@ const MIC_PROBLEMS: Record<string, string> = {
   NotReadableError: "Your microphone could not be opened. Close other apps that use it, then call again.",
 };
 const UNREACHABLE = "Could not reach the call host.";
+/** Shown once no room took the call's audio and no peer can: it stays on the socket. */
+const NO_ROOM = "No direct audio connection. Sound goes over the call connection instead.";
 /** The bot looks at one camera still every 3 s, so a small, slow stream is plenty. */
 const CAMERA_W = 640;
 const CAMERA_H = 480;
@@ -178,8 +190,12 @@ export type CallNotice =
   | ({ type: "create-media" } & CreateMedia)
   /** The bot refused a Create edit or request (a stale version, a clip that is gone). */
   | { type: "create-refused"; reason: string }
+  /** The bot moves the program's playhead to `at` seconds: `clipTime` into `clip`. */
+  | { type: "create-seek"; clip: string; clipTime: number; at: number }
   /** ⚡ fast mode is on or off; a bot that never sends it has no fast mode. */
   | { type: "fast"; on: boolean }
+  /** The bot's confirm button, as it should show now; null takes it away. */
+  | { type: "confirm"; confirm: Confirm | null }
   /** A mark on the shared screen, or the mark `id` cleared (`overlay` null; id "*" clears every mark). */
   | { type: "overlay"; id: string; overlay: ScreenOverlay | null }
   /** The agent is about to click at (x, y), 0-1 of the shared screen's frame. */
@@ -237,6 +253,10 @@ export type HostCall = {
   setCreate(on: boolean): void;
   /** Turn ⚡ fast mode on or off; the bot answers with `fast`. */
   setFast(on: boolean): void;
+  /** The confirm button `id` is on screen. */
+  confirmShown(id: string): void;
+  /** The caller pressed the confirm button `id`; only the first press goes to the bot. */
+  confirmPress(id: string): void;
   /** Move the bot into the meeting at `url` (a Google Meet link); this call ends when it goes. */
   joinCall(url: string): void;
   /** Ask for a ready clip's or export's mp4; it comes as `create-media`. */
@@ -292,11 +312,15 @@ export function startCall(options: CallHostOptions): HostCall {
    *  browser publishes), silent while the mic is muted. */
   let roomMic: MediaStreamTrack | null = null;
   let micMuted = false;
-  /** ⚡ on a host with no peer: the mic's audio goes to the bot as binary frames on the socket. */
+  /** A host with no peer: the mic's frames, sent to the bot on the socket while no room carries it. */
   let socketMic: { track: MediaStreamTrack; stop(): void } | null = null;
+  /** A host with no peer: the bot's voice as it comes on the socket. */
+  const socketVoice = socketAudio(() => onNotice({ type: "audio-blocked" }));
   /** ⚡ fast mode is on (the bot's `fast` frames). */
   let fastOn = false;
   let speaking = false;
+  /** The page is showing NO_ROOM: a room that carries the voice after all takes it down. */
+  let noRoom = false;
   let camera: MediaStream | null = null;
   /** The mid of the peer's camera transceiver, from the host's offer. */
   let cameraMid: string | null = null;
@@ -342,6 +366,7 @@ export function startCall(options: CallHostOptions): HostCall {
   /** Create mode's last workspace (a clip the next one sends without a thumb keeps this one's). */
   let timeline: CreateTimeline | null = null;
   const media = new MediaAssembler();
+  const confirmStep = createConfirmPress(send, (confirm) => onNotice({ type: "confirm", confirm }));
   /** The caller's screen shape; sent once the bot is ready (`ready`), and on every change. */
   let aspect: { width: number; height: number } | null = null;
   let ready = false;
@@ -381,6 +406,11 @@ export function startCall(options: CallHostOptions): HostCall {
     stopStills = null;
     syncSessionVoice();
     answerHeldOffer();
+    if (!offered && !voiceDirect && reason !== "fast") {
+      console.warn(`uRun Live: no direct audio connection (${reason}); the call's audio stays on the socket.`);
+      noRoom = true;
+      onNotice({ type: "status", text: NO_ROOM });
+    }
   }
 
   function answerHeldOffer() {
@@ -478,6 +508,10 @@ export function startCall(options: CallHostOptions): HostCall {
         sessionVoice = null;
         if (on) syncSessionVoice();
         else awaitDirect("voice", DIRECT_LOST_MS);
+        if (on && noRoom) {
+          noRoom = false;
+          onNotice({ type: "status", text: "Connected" });
+        }
       },
       onAudioBlocked: () => onNotice({ type: "audio-blocked" }),
     });
@@ -501,8 +535,10 @@ export function startCall(options: CallHostOptions): HostCall {
     directWaits.clear();
     stream?.getTracks().forEach((track) => track.stop());
     socketMic?.stop();
+    socketVoice.close();
     roomMic?.stop();
     stopCamera();
+    confirmStep.close();
     peer = null;
     controlChannel = null;
     leaveAvatar();
@@ -593,12 +629,25 @@ export function startCall(options: CallHostOptions): HostCall {
     if (track !== undefined && audio) void audio.sender.replaceTrack(track).catch(() => undefined);
   }
 
-  /** ⚡ hears the mic itself, over the peer or, with none, over the socket. */
+  /** With no peer the socket is the mic's way to the bot whenever no room carries it; ⚡ hears it
+   *  there besides. The frames run all call, so a room that drops loses nothing to a slow start. */
   function syncSocketMic() {
-    const track = fastOn && !offered && !ended ? (stream?.getAudioTracks()[0] ?? null) : null;
+    const track = (ready || fastOn) && !offered && !ended ? (stream?.getAudioTracks()[0] ?? null) : null;
     if (track === (socketMic?.track ?? null)) return;
     socketMic?.stop();
-    const stop = track && micFrames(track, (pcm) => socket.readyState === WebSocket.OPEN && socket.send(pcm));
+    const stop =
+      track &&
+      micFrames(
+        track,
+        (pcm) => {
+          if ((fastOn || !voiceDirect) && socket.readyState === WebSocket.OPEN) socket.send(pcm);
+        },
+        (error) => {
+          console.error("uRun Live: the mic's sound cannot be sent to the bot.", error);
+          const why = error instanceof Error ? error.message : String(error);
+          onNotice({ type: "status", text: `The bot cannot hear you: ${why}. Hang up and call again.` });
+        },
+      );
     socketMic = track && stop && { track, stop };
   }
 
@@ -643,13 +692,13 @@ export function startCall(options: CallHostOptions): HostCall {
   }
 
   /** Speaking, for the avatar ring, from the power of every voice the page plays: the peer's, the
-   *  avatar room's and the session room's. Starts with the first of them. */
+   *  avatar room's, the session room's and the socket's. Starts with the first of them. */
   function watchLevels() {
     if (levelTimer !== undefined || ended) return;
     let energy = 0;
     let duration = 0;
     levelTimer = setInterval(() => {
-      const rooms = Math.max(avatar?.power() ?? 0, sessionRoom?.power() ?? 0);
+      const rooms = Math.max(avatar?.power() ?? 0, sessionRoom?.power() ?? 0, socketVoice.power());
       if (!peerAudio) return setSpeaking(rooms > SPEAKING_POWER);
       void peerAudio.getStats().then((stats) =>
         stats.forEach((report: RTCInboundRtpStreamStats) => {
@@ -819,14 +868,19 @@ export function startCall(options: CallHostOptions): HostCall {
   socket.onopen = () => {
     opened = true;
     if (typeof RTCPeerConnection !== "function") return end("This browser cannot make calls (no WebRTC).");
-    // `rtc` opens the leg on a host from before every call was WebRTC.
-    send({ type: "start", grant, botId, ...(warmId ? { warmId } : {}), rtc: true, screen: true });
+    // `rtc` opens the leg on a host from before every call was WebRTC; `pcm` says the page plays binary audio.
+    send({ type: "start", grant, botId, ...(warmId ? { warmId } : {}), rtc: true, screen: true, pcm: true });
     startMic().catch((error: unknown) =>
       end(MIC_PROBLEMS[(error as DOMException).name] ?? `Could not start the microphone: ${error instanceof Error ? error.message : String(error)}`),
     );
   };
+  socket.binaryType = "arraybuffer";
   socket.onmessage = (event: MessageEvent<unknown>) => {
-    if (typeof event.data === "string") onText(event.data);
+    if (typeof event.data === "string") return onText(event.data);
+    // A peer or a room carries the voice: nothing else may play it.
+    if (ended || offered || voiceDirect || !(event.data instanceof ArrayBuffer)) return;
+    socketVoice.play(event.data);
+    watchLevels();
   };
 
   function onOverlay(frame: Record<string, unknown>) {
@@ -896,14 +950,19 @@ export function startCall(options: CallHostOptions): HostCall {
         return;
       case "ended":
         return end(typeof frame.reason === "string" && frame.reason ? frame.reason : "Call ended.");
-      case "ready":
-        // A session with no room of its own carries the voice on the peer: answer it now.
-        if (frame.rooms === false) usePeer("no rooms");
-        // Otherwise its voice should run direct soon (the bot's answer to voice-direct).
-        else if (!voiceDirect || sessionVoice === null) awaitDirect("voice", DIRECT_JOIN_MS);
+      case "ready": {
         ready = true;
+        syncSocketMic();
         if (aspect) send({ type: "aspect", ...aspect });
-        return onNotice({ type: "ready", sessionId: frame.sessionId as string | undefined });
+        onNotice({ type: "ready", sessionId: frame.sessionId as string | undefined });
+        // "Connected" just took the note's place.
+        if (noRoom) onNotice({ type: "status", text: NO_ROOM });
+        // A session with no room of its own carries the voice on the peer: answer it now.
+        if (frame.rooms === false) return usePeer("no rooms");
+        // Otherwise its voice should run direct soon (the bot's answer to voice-direct).
+        if (!voiceDirect || sessionVoice === null) awaitDirect("voice", DIRECT_JOIN_MS);
+        return;
+      }
       case "status":
         return onNotice({ type: "status", text: String(frame.text ?? ""), ...(frame.say === true ? { say: true } : {}) });
       case "transcript":
@@ -1022,6 +1081,12 @@ export function startCall(options: CallHostOptions): HostCall {
         const whole = media.push(frame);
         return whole ? onNotice({ type: "create-media", ...whole }) : undefined;
       }
+      case "create-seek": {
+        const at = Number(frame.at);
+        const clipTime = Number(frame.clipTime);
+        if (typeof frame.clip !== "string" || !Number.isFinite(at) || !Number.isFinite(clipTime)) return;
+        return onNotice({ type: "create-seek", clip: frame.clip, clipTime, at });
+      }
       case "create-refused":
         return onNotice({ type: "create-refused", reason: typeof frame.reason === "string" ? frame.reason : "" });
       case "fast":
@@ -1033,6 +1098,11 @@ export function startCall(options: CallHostOptions): HostCall {
         attachMic();
         syncRoomMic();
         return onNotice({ type: "fast", on: frame.on });
+      case "confirm":
+        // The socket closes a moment after the call ends; nothing may show by then.
+        return ended ? undefined : confirmStep.ask(frame);
+      case "confirm-end":
+        return confirmStep.end(frame.id);
       case "overlay":
         return onOverlay(frame);
       case "trail": {
@@ -1114,6 +1184,8 @@ export function startCall(options: CallHostOptions): HostCall {
     setFast(on: boolean) {
       send({ type: "fast", on });
     },
+    confirmShown: confirmStep.shown,
+    confirmPress: confirmStep.press,
     joinCall(url: string) {
       send({ type: "join", url });
     },
@@ -1136,7 +1208,7 @@ export function startCall(options: CallHostOptions): HostCall {
       return id;
     },
     async resumeAudio() {
-      await Promise.all([remoteAudio?.play(), avatar?.resumeAudio(), sessionRoom?.resumeAudio()]);
+      await Promise.all([remoteAudio?.play(), avatar?.resumeAudio(), sessionRoom?.resumeAudio(), socketVoice.resume()]);
     },
     hangUp() {
       send({ type: "stop" });

@@ -1,7 +1,7 @@
 import * as assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { newerVersion } from "../src/updates.ts";
+import { AnswerError, newerVersion } from "../src/updates.ts";
 
 const listing = (...releases: [tag: string, over?: object][]) =>
 	(async () => Response.json(releases.map(([tag_name, over]) => ({ tag_name, draft: false, prerelease: false, ...over })))) as unknown as typeof fetch;
@@ -15,5 +15,5 @@ test("the newest published app version is found among the repository's other rel
 
 test("no release of the app is no news, and no answer is an error", async () => {
 	assert.equal(await newerVersion("0.5.2", listing(["vectorcraft-v9.0.0"])), undefined);
-	await assert.rejects(newerVersion("0.5.2", (async () => new Response("", { status: 403 })) as unknown as typeof fetch), /403/);
+	await assert.rejects(newerVersion("0.5.2", (async () => new Response("", { status: 403 })) as unknown as typeof fetch), (error: Error) => error instanceof AnswerError && /403/.test(error.message));
 });

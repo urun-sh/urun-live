@@ -19,9 +19,16 @@ const CALL_SCREEN_INSTRUCTIONS = `
 
 This is a video call, and the caller can watch the coding agent's screen: it can share its web browser or its computer desktop on the call. When the user asks you to share or show your screen, open a website, or use the browser or the computer, say yes and delegate it; never say you cannot share a screen. The coding agent turns the share on and does the rest. Likewise delegate "stop sharing".`;
 
-/** Session instructions for a live session; `call`: it is a video call with a screen share. */
-export function liveInstructions(call: boolean): string {
-	return call ? LIVE_INSTRUCTIONS + CALL_SCREEN_INSTRUCTIONS : LIVE_INSTRUCTIONS;
+/** Added on a call in a meeting it joined: without it the voice answers "I can't end the call" itself instead of
+ *  delegating, and nobody can ask it out. */
+export const MEETING_INSTRUCTIONS = `
+
+This call is a meeting you joined as a guest, and you can leave it. When someone in the meeting asks you to leave (leave, hang up, drop off, go now, we're done here), call delegate right away, with no words before it: the coding agent takes you out of the meeting. Never say you cannot leave or end the call, and never ask them to do it for you.`;
+
+/** Session instructions for a live session; `call`: it is a video call with a screen share; `meeting`: that call is in
+ *  a meeting it joined. */
+export function liveInstructions(call: boolean, meeting = false): string {
+	return `${LIVE_INSTRUCTIONS}${call ? CALL_SCREEN_INSTRUCTIONS : ""}${meeting ? MEETING_INSTRUCTIONS : ""}`;
 }
 
 /** The call's screen share as the coding agent should know it: `browser` is the shared Chromium's

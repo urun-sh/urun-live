@@ -15,6 +15,9 @@ import {
 import { CallBar } from "./CallBar";
 import { chatText } from "./callChatText";
 import { useControlKeyboard, useControlPointer, useKeyTakesControl } from "./callScreenControl";
+import { ConfirmCard } from "./ConfirmCard";
+import { ConfirmPanel } from "./ConfirmPanel";
+import type { Confirm } from "./confirmPress";
 import { CreateStrip } from "./create/CreateStrip";
 import type { CreateTimeline } from "./create/createTimeline";
 import { type MonitorSource, ProgramMonitor } from "./create/ProgramMonitor";
@@ -53,7 +56,8 @@ import {
 import type { DesktopBridge } from "./desktop";
 
 type Phase = "connecting" | "live" | "ended";
-type Line = { who: "you" | "bot"; text: string };
+/** `at`: when its latest words came. */
+type Line = { who: "you" | "bot"; text: string; at: number };
 type LogLine = { id: number; kind: "step" | "action"; text: string };
 /** A chat message; the caller's own is "sending" until the bot echoes its id, "failed" if the call had no socket. */
 type ChatMessage = { key: string; who: "you" | "bot"; text: string; at: number; state: "sending" | "sent" | "failed" };
@@ -73,8 +77,16 @@ type CallRoomProps = {
   speak?: (text: string) => void;
   /** What the bot's video costs, said before it is turned on. */
   videoPrice?: string;
-  /** Fast mode works the caller's own Mac, in uRun Live's own window (CallBar.tsx); `price` is what a minute of it adds. */
-  ownScreen?: { price: string };
+  /**
+   * Fast mode works the caller's own Mac, in uRun Live's own window (CallBar.tsx); `price` is what a minute of it adds,
+   * `perMinute` the published credits a minute of each thing the call is charged for.
+   */
+  ownScreen?: { price: string; perMinute: { talking: number; fastMode: number; botVideo: number } };
+  /**
+   * The viewer is the caller whose call this is, signed in: the bot's confirm button shows to them
+   * and they can press it. Off, the page draws none and never says one was shown.
+   */
+  canConfirm?: boolean;
   /** The desktop app's commands, when the page runs in it (desktop.ts). */
   desktop?: DesktopBridge;
 };
@@ -82,6 +94,11 @@ type CallRoomProps = {
 const CAPTION_LINES = 2;
 /** The action log shows this many lines, each for this long. */
 const LOG_LINES = 3;
+/** A speaker quiet for this long starts a new caption line. */
+const CAPTION_PAUSE_MS = 2_000;
+const CREDITS_URL = "https://console.urun.sh/settings/credits";
+/** The extension's words while it gets a lost call back. */
+const RECONNECTING = "reconnecting…";
 const LOG_LINE_MS = 12_000;
 /** ⚡'s marks that are words to the caller: what it is doing or asking, and what came of it. */
 const SAID_MARKS = ["fast-line", "fast-caption"];
@@ -159,7 +176,7 @@ const ASPECTS: (PickOption & { shape?: Shape })[] = [
  * drawn takes a tap: clicks reach the stage under it. The palette button restyles marks (a colour
  * over the agent's, a text size), kept in this browser for the caller's next calls.
  */
-export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, onAgain, speak, videoPrice, ownScreen, desktop }: CallRoomProps) {
+export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, onAgain, speak, videoPrice, ownScreen, canConfirm, desktop }: CallRoomProps) {
   const [phase, setPhase] = useState<Phase>("connecting");
   const [status, setStatus] = useState(warmId ? `${botName} is waiting…` : `Calling ${botName}…`);
   const [local, setLocal] = useState<CallState>({ mic: "on", camera: "off", botVideo: "off" });
@@ -173,6 +190,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [liveSince, setLiveSince] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  /** Credits the ended screen says the call used: the published prices over the time each was on. */
+  const [spent, setSpent] = useState(0);
   const [voices, setVoices] = useState<{ list: CallVoice[]; speaking: string } | null>(null);
   const [pendingVoice, setPendingVoice] = useState<string | null>(null);
   const [voiceMenu, setVoiceMenu] = useState(false);
@@ -207,6 +226,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   /** What the caller is typing in the browser's address bar; null shows the tab's URL. */
   const [address, setAddress] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
   /** The agent is looking at the caller's camera: the self-view says so while it does. */
   const [looking, setLooking] = useState(false);
   /** Create mode's workspace, from the bot; its strip shows while `on`. */
@@ -263,15 +283,17 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         setPhase("live");
         setStatus("Connected");
         return setLiveSince(Date.now());
-      case "transcript":
+      case "transcript": {
+        const at = Date.now();
         return setLines((current) => {
           const last = current[current.length - 1];
           const next =
-            last && last.who === notice.who
-              ? [...current.slice(0, -1), { who: last.who, text: last.text + notice.text }]
-              : [...current, { who: notice.who, text: notice.text }];
+            last && last.who === notice.who && at - last.at < CAPTION_PAUSE_MS
+              ? [...current.slice(0, -1), { who: last.who, text: last.text + notice.text, at }]
+              : [...current, { who: notice.who, text: notice.text, at }];
           return next.slice(-CAPTION_LINES);
         });
+      }
       case "video-stream":
         return setBotStream(notice.stream);
       case "screen-stream":
@@ -341,11 +363,16 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         return setTabs({ list: notice.tabs, shown: notice.shown, back: notice.back, forward: notice.forward });
       case "handoff":
         return setHandoff(notice.on ? (notice.reason ?? "a step on the shared screen") : null);
+      case "confirm":
+        return setConfirm(notice.confirm);
       case "looking":
         return setLooking(notice.on);
       case "create-timeline":
         if (!notice.timeline.on) setMonitor(null);
         return setCreate(notice.timeline);
+      case "create-seek":
+        // The monitor opens at the bot's time, or moves there: a new key remounts ProgramMonitor at `at`.
+        return setMonitor({ source: { kind: "program", at: notice.at }, key: Date.now() });
       case "create-media": {
         if (createUrls.current.has(notice.id)) return;
         const url = URL.createObjectURL(notice.blob);
@@ -389,6 +416,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         call.current = null;
         setPhase("ended");
         setStatus(notice.reason);
+        // The clock ticks once a second: the call's length is read at its end.
+        setNow(Date.now());
         if (!notice.hungUp) speak?.(notice.reason);
         setSelfStream(null);
         setBotStream(null);
@@ -405,6 +434,7 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
         screenSource.current = undefined;
         setTabs({ list: [] });
         setHandoff(null);
+        setConfirm(null);
         setAudioBlocked(false);
         setVoiceMenu(false);
         setMonitor(null);
@@ -539,6 +569,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   function pickVoice(id: string) {
     setVoiceMenu(false);
     if (!voices || id === voices.speaking) return;
+    // "input" copies the caller's own voice: ask before it is made.
+    if (id === "input" && !window.confirm("Copy your voice? uRun's voice server makes the copy from the last 3 s you said on this call."))
+      return;
     call.current?.setVoice(id);
     setPendingVoice(id);
   }
@@ -578,6 +611,15 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
   const clock = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
   const botVideoOn = shown.botVideo === "on" && botStream !== null;
   const frameFace = useFaceFraming(botVideoOn);
+  const perMinute = ownScreen?.perMinute;
+  const rate =
+    phase === "live" && perMinute ? perMinute.talking + (fast ? perMinute.fastMode : 0) + (botVideoOn ? perMinute.botVideo : 0) : 0;
+  useEffect(() => {
+    if (!rate) return;
+    const from = Date.now();
+    return () => setSpent((total) => total + (rate * (Date.now() - from)) / 60_000);
+  }, [rate]);
+  const used = Math.round(spent);
   const createOn = inCall && create?.on === true;
   const monitoring = createOn && create && monitor ? { timeline: create, ...monitor } : null;
   // The monitor plays on the stage: a shared screen steps aside until Live.
@@ -602,6 +644,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
 
   const said = SAID_MARKS.map((id) => overlays.find((mark) => mark.id === id)?.text).find(Boolean);
   const note = sentence(ownScreen && said ? said : status);
+  const reconnecting = phase === "live" && status === RECONNECTING;
+  /** Only uRun Live's app can take a new key; elsewhere "Call again" stays. */
+  const newKey = ownScreen !== undefined && status.includes("did not accept your API key");
 
   // An ended call shows only why it ended.
   const botTile = phase === "ended" ? null : botVideoOn ? (
@@ -641,10 +686,25 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       </button>
     </div>
   );
+  const ask =
+    canConfirm && confirm
+      ? {
+          confirm,
+          onShown: () => call.current?.confirmShown(confirm.id),
+          onPress: () => call.current?.confirmPress(confirm.id),
+        }
+      : null;
+  // In the Mac app the caller works in another app: the button goes in a panel over it, not in this window.
+  const confirmCard = ask && !ownScreen ? <ConfirmCard key={ask.confirm.id} {...ask} /> : null;
   const stageNotes = (
     <>
-      {phase === "live" && note !== "Connected" ? <p className="oc-note">{note}</p> : null}
-      {ownScreen && !presenting && !botVideoOn ? (
+      {phase === "live" && note !== "Connected" && !reconnecting ? (
+        <p className="oc-note">
+          {chatText(note)}
+          <Fixes text={note} app={ownScreen !== undefined} />
+        </p>
+      ) : null}
+      {ownScreen && !presenting && !botVideoOn && !reconnecting ? (
         <p className="oc-hint">
           {phase === "connecting"
             ? sentence(status)
@@ -689,7 +749,23 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
       {phase === "ended" ? (
         <div className="oc-ended">
           <p>{chatText(sentence(status))}</p>
-          {onAgain ? (
+          {liveSince ? <small>Call length {clock}</small> : null}
+          {used > 0 ? (
+            <small>
+              About {used.toLocaleString("en-US")} credits (${(used / 1000).toFixed(2)}) used, plus what your agent’s model used.
+            </small>
+          ) : null}
+          {ownScreen && (used > 0 || status === "You hung up.") && !status.includes(CREDITS_URL) ? (
+            <a href={CREDITS_URL} target="_blank" rel="noopener noreferrer">
+              See your credits
+            </a>
+          ) : null}
+          <Fixes text={status} app={ownScreen !== undefined} />
+          {newKey ? (
+            <a className="oc-again" href="urun-live://switch-account">
+              Enter a new key
+            </a>
+          ) : onAgain ? (
             <button type="button" className="oc-again" onClick={onAgain}>
               Call again
             </button>
@@ -748,9 +824,9 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
     >
       <header className="oc-top">
         <span className="oc-name">{botName}</span>
-        <span className="oc-conn" role="status" data-phase={phase}>
+        <span className="oc-conn" role="status" data-phase={reconnecting ? "connecting" : phase}>
           <i aria-hidden="true" />
-          {phase === "live" ? `Connected · ${clock}` : phase === "ended" ? "Call ended" : ownScreen ? "Connecting" : status}
+          {reconnecting ? "Reconnecting…" : phase === "live" ? `Connected · ${clock}` : phase === "ended" ? "Call ended" : ownScreen ? "Connecting" : status}
         </span>
       </header>
 
@@ -1077,6 +1153,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
               ) : null}
               {stageNotes}
             </ZoomStage>
+            {/* Full screen shows only what is inside this element. */}
+            {fullscreen.on ? confirmCard : null}
           </div>
           <div className="oc-film">
             <section className="oc-tile" aria-label={`${botName}'s video`}>
@@ -1275,13 +1353,16 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
 
       {ownScreen && phase === "live" ? (
         <CallBar
-          text={sentence(said ?? (agent === "working" ? "working" : status === "Connected" ? "listening" : status))}
+          text={sentence(reconnecting ? status : (said ?? (agent === "working" ? "working" : status === "Connected" ? "listening" : status)))}
           working={agent !== "idle"}
           muted={shown.mic === "muted"}
           onMute={toggleMic}
           onStop={() => call.current?.controlAgent("stop")}
+          onHangUp={() => call.current?.hangUp()}
         />
       ) : null}
+
+      {ask && ownScreen ? <ConfirmPanel key={ask.confirm.id} {...ask} /> : null}
 
       {audioBlocked && inCall ? (
         <button
@@ -1296,6 +1377,8 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
           Tap to hear {botName}
         </button>
       ) : null}
+
+      {fullscreen.on ? null : confirmCard}
 
       {chatOpen ? (
         <CallChat
@@ -1312,6 +1395,35 @@ export function CallRoom({ hostUrl, grant, botId, botName, warmId, unreachable, 
 
 /** A status as a line of its own. The name uRun keeps its small u. */
 const sentence = (text: string) => (text.startsWith("uRun") ? text : text.charAt(0).toUpperCase() + text.slice(1));
+
+/** The buttons that fix what `text` says is wrong. The `urun-live://` ones are uRun Live's app's own (`app`). */
+function Fixes({ text, app }: { text: string; app: boolean }) {
+  const micOff = /microphone is turned off/i.test(text);
+  // A rejected key also says to open the app again: a new key is what fixes that one.
+  const reopen =
+    micOff ||
+    (!text.includes("did not accept your API key") &&
+      /Screen Recording|reopen uRun Live|open uRun Live again|close uRun Live and open it again/i.test(text));
+  return (
+    <>
+      {text.includes(CREDITS_URL) ? (
+        <a className="oc-again" href={CREDITS_URL} target="_blank" rel="noopener noreferrer">
+          Add credits
+        </a>
+      ) : null}
+      {app && micOff ? (
+        <a className="oc-again" href="urun-live://grant?grant=microphone">
+          Open Microphone Settings
+        </a>
+      ) : null}
+      {app && reopen ? (
+        <a className="oc-again" href="urun-live://reopen">
+          Reopen uRun Live
+        </a>
+      ) : null}
+    </>
+  );
+}
 
 type Corner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 

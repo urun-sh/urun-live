@@ -20,6 +20,8 @@ import { CallRoom } from "../src/CallRoom";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
+const PER_MINUTE = { talking: 100, fastMode: 80, botVideo: 5_400 };
+
 let container: HTMLElement;
 let root: Root;
 let bar: { document: Document; close: Mock };
@@ -33,7 +35,9 @@ beforeEach(async () => {
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => {
-    root.render(<CallRoom hostUrl="https://host" grant="g" botId="b" botName="uRun" warmId="w1" ownScreen={{ price: "80 credits more" }} />);
+    root.render(
+      <CallRoom hostUrl="https://host" grant="g" botId="b" botName="uRun" warmId="w1" ownScreen={{ price: "80 credits more", perMinute: PER_MINUTE }} />,
+    );
   });
   await notice({ type: "ready" });
   await notice({ type: "fast", on: false });
@@ -57,9 +61,28 @@ it("offers nothing a Mac cannot do, and says what fast mode costs before it is o
 });
 
 it("says what it is waiting for in a sentence of its own while the call connects", async () => {
-  await act(async () => root.render(<CallRoom key="again" hostUrl="https://host" grant="g" botId="b" botName="uRun" ownScreen={{ price: "x" }} />));
+  await act(async () =>
+    root.render(<CallRoom key="again" hostUrl="https://host" grant="g" botId="b" botName="uRun" ownScreen={{ price: "x", perMinute: PER_MINUTE }} />),
+  );
   await act(async () => started.at(-1)?.onNotice({ type: "status", text: "connecting…" }));
   expect(container.querySelector(".oc-hint")?.textContent).toBe("Connecting…");
+});
+
+it("says about how many credits the call used, fast mode's time at its own price", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
+  await act(async () =>
+    root.render(<CallRoom key="paid" hostUrl="https://host" grant="g" botId="b" botName="uRun" ownScreen={{ price: "x", perMinute: PER_MINUTE }} />),
+  );
+  const say = (value: Parameters<CallHostOptions["onNotice"]>[0]) => act(async () => started.at(-1)?.onNotice(value));
+  await say({ type: "ready" });
+  now.mockReturnValue(160_000);
+  await say({ type: "fast", on: true });
+  now.mockReturnValue(190_000);
+  await say({ type: "ended", reason: "You hung up.", hungUp: true });
+  // 60 s of talking at 100 a minute, then 30 s with fast mode at 180.
+  const ended = container.querySelector(".oc-ended")?.textContent;
+  expect(ended).toContain("Call length 1:30");
+  expect(ended).toContain("About 190 credits ($0.19) used");
 });
 
 it("says in the bar what fast mode does and asks, mutes and stops from it, and closes it with the call", async () => {
@@ -76,4 +99,33 @@ it("says in the bar what fast mode does and asks, mutes and stops from it, and c
   expect(asked).toEqual(["mute true", "stop"]);
   await notice({ type: "ended", reason: "done" });
   expect(bar.close).toHaveBeenCalled();
+});
+
+it("shows one reconnecting state, in the header and the bar, with no hint", async () => {
+  await notice({ type: "status", text: "reconnecting…" });
+  expect(container.querySelector(".oc-conn")?.textContent).toBe("Reconnecting…");
+  expect(bar.document.querySelector("p")?.textContent).toBe("Reconnecting…");
+  expect(container.querySelector(".oc-hint")).toBeNull();
+  expect(container.querySelector(".oc-note")).toBeNull();
+});
+
+it("offers what fixes a microphone that is off, and a new key in place of calling again", async () => {
+  const links = () => [...container.querySelectorAll(".oc-ended a")].map((link) => link.getAttribute("href"));
+  await notice({ type: "ended", reason: "Your microphone is turned off for uRun Live. Turn it on, then call again." });
+  expect(links()).toEqual(["urun-live://grant?grant=microphone", "urun-live://reopen"]);
+  await notice({ type: "ended", reason: "uRun did not accept your API key. Close uRun Live and open it again to enter a new one." });
+  expect(links()).toEqual(["urun-live://switch-account"]);
+});
+
+it("starts a new caption line after a speaker's pause", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
+  await notice({ type: "transcript", who: "you", text: "write " });
+  now.mockReturnValue(11_000);
+  await notice({ type: "transcript", who: "you", text: "hello." });
+  now.mockReturnValue(14_000);
+  await notice({ type: "transcript", who: "you", text: "Open a new note" });
+  expect([...container.querySelectorAll(".oc-captions p")].map((line) => line.textContent)).toEqual([
+    "You write hello.",
+    "You Open a new note",
+  ]);
 });

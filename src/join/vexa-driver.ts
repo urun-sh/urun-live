@@ -47,14 +47,17 @@ export function joinError(error: unknown): JoinOutcome {
 	return { outcome: "join_failure", detail };
 }
 
-async function turnOnMicrophone(page: Page, selector: string, request: JoinRequest): Promise<void> {
-	const button = page.locator(selector).first();
+/** Unmutes the bot once admitted. With `muteControl` (the control a live microphone shows), a microphone already on
+ *  ends the wait at once instead of waiting out the unmute control it will never show. */
+async function turnOnMicrophone(page: Page, { unmute, muteControl }: VexaService, request: JoinRequest): Promise<void> {
+	const off = page.locator(unmute).first();
 	try {
-		await button.waitFor({ state: "visible", timeout: 5_000 });
-		await button.click({ timeout: 5_000 });
+		await (muteControl ? off.or(page.locator(muteControl)).first() : off).waitFor({ state: "visible", timeout: 5_000 });
+		if (muteControl && !(await off.isVisible())) return request.log("microphone already on");
+		await off.click({ timeout: 5_000 });
 		request.log("microphone turned on");
 	} catch {
-		request.log(`no muted microphone control (${selector}); the microphone is taken to be on`);
+		request.log(`no muted microphone control (${unmute}); the microphone is taken to be on`);
 	}
 }
 
@@ -73,9 +76,11 @@ export interface VexaService {
 	 *  refused knock never reaches the host, so the bot knocks again; each re-knock keeps the guest state
 	 *  (Vexa's matrix had the wipe doing worse). */
 	maxKnocks?: number;
-	/** The in-call control that turns the bot's microphone on. Vexa's joins are a recorder's and leave
+	/** The in-call control that turns the bot's microphone on. Vexa's joins are a recorder's and can leave
 	 *  the microphone muted; the bot speaks, so it unmutes once admitted. */
 	unmute: string;
+	/** The control a live microphone shows: with it, a join whose microphone is already on goes on at once. */
+	muteControl?: string;
 }
 
 export function vexaDriver(service: VexaService): JoinDriver {
@@ -102,7 +107,7 @@ export function vexaDriver(service: VexaService): JoinDriver {
 					},
 				});
 				if (result.admitted) {
-					await turnOnMicrophone(page, service.unmute, request);
+					await turnOnMicrophone(page, service, request);
 					return { outcome: "admitted", ms: Date.now() - started };
 				}
 				return { outcome: "lobby_timeout", detail: `nobody admitted me within ${ADMISSION_TIMEOUT_MS / 60_000} minutes` };
