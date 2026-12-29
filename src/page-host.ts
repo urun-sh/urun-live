@@ -11,6 +11,11 @@
  * back as the start frame's `grant`): random per server, never in a request line. Requests must name
  * this server as their Host, and the page's socket must come from its origin, so another site in
  * the browser cannot reach it.
+ *
+ * Chat is the one frame this server answers itself, as a hosted call host does: the caller's typed
+ * `chat {id, text}` (the page's chat panel, or the desktop app's "control computer" bar) goes into
+ * the call as typed speech, the way the caller's voice does, and is echoed back as
+ * `chat {who: "you", id, text}` once it is in; when it cannot go in, a `chat {who: "bot"}` says why.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import * as path from "node:path";
@@ -60,9 +65,10 @@ export interface PageHost {
 /**
  * Serves the call page on 127.0.0.1 (an OS-picked port). A page's start frame runs
  * `startCall(bridgeUrl)`, which starts the voice call on that bridge; it rejects when no call can
- * start (one is already running, no key), and the page is told why.
+ * start (one is already running, no key), and the page is told why. A chat frame on a started call
+ * runs `say(text)`, which throws when the call cannot take it.
  */
-export function servePage(startCall: (bridgeUrl: string) => Promise<void>): PageHost {
+export function servePage(startCall: (bridgeUrl: string) => Promise<void>, say: (text: string) => void): PageHost {
 	const code = randomBytes(24).toString("base64url");
 	const calls = new Map<string, Call>();
 
@@ -89,6 +95,30 @@ export function servePage(startCall: (bridgeUrl: string) => Promise<void>): Page
 		startCall(`ws://127.0.0.1:${server.port}/bridge/${call.nonce}`).catch((error: unknown) =>
 			end(call, error instanceof Error ? error.message : String(error)),
 		);
+	};
+
+	/** A chat frame goes into the call as typed speech; true when `message` was one. */
+	const onChat = (call: Call, message: string): boolean => {
+		let frame: unknown;
+		try {
+			frame = JSON.parse(message);
+		} catch {
+			return false;
+		}
+		const record = typeof frame === "object" && frame !== null ? (frame as Record<string, unknown>) : null;
+		if (record?.type !== "chat" || typeof record.text !== "string") return false;
+		const text = record.text.trim();
+		const id = typeof record.id === "string" ? { id: record.id } : {};
+		if (!text) return true;
+		try {
+			if (!call.bridge) throw new Error("the call is still connecting");
+			say(text);
+		} catch (error) {
+			call.page.send(JSON.stringify({ type: "chat", who: "bot", text: `Not sent: ${error instanceof Error ? error.message : String(error)}` }));
+			return true;
+		}
+		call.page.send(JSON.stringify({ type: "chat", who: "you", ...id, text }));
+		return true;
 	};
 
 	const server = Bun.serve({
@@ -151,6 +181,7 @@ export function servePage(startCall: (bridgeUrl: string) => Promise<void>): Page
 					}
 					return;
 				}
+				if (message.includes('"chat"') && onChat(call, message)) return;
 				if (call.bridge) call.bridge.send(message);
 				else if (call.early.length < EARLY_FRAMES_MAX) call.early.push(message);
 			},

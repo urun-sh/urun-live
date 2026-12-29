@@ -29,8 +29,8 @@ describe("servePage", () => {
 	let host: PageHost | undefined;
 	afterEach(() => host?.stop());
 
-	function serve(startCall: (bridgeUrl: string) => Promise<void>) {
-		host = servePage(startCall);
+	function serve(startCall: (bridgeUrl: string) => Promise<void>, say: (text: string) => void = () => {}) {
+		host = servePage(startCall, say);
 		const link = new URL(host.url);
 		const code = new URLSearchParams(link.hash.slice(1)).get("t") ?? "";
 		return { origin: link.origin, callUrl: `ws://${link.host}/voice/call`, code };
@@ -97,5 +97,41 @@ describe("servePage", () => {
 		page.socket.send(JSON.stringify({ type: "start", grant: code, botId: "local" }));
 		expect(await page.next()).toEqual({ type: "ended", reason: "A uRun Live call is already running here; end it first." });
 		expect(await page.closed).toBe(1000);
+	});
+
+	it("puts the caller's chat into the call as typed speech and echoes it, or says why it could not", async () => {
+		let bridgeUrl = "";
+		let dialed: () => void = () => {};
+		const dialedOnce = new Promise<void>(resolve => (dialed = resolve));
+		const said: string[] = [];
+		let refuse = false;
+		const { origin, callUrl, code } = serve(
+			async url => {
+				bridgeUrl = url;
+				dialed();
+			},
+			text => {
+				if (refuse) throw new Error("No live session");
+				said.push(text);
+			},
+		);
+		const page = await connect(callUrl, origin);
+		page.socket.send(JSON.stringify({ type: "start", grant: code, botId: "local" }));
+		await dialedOnce;
+		page.socket.send(JSON.stringify({ type: "chat", id: "chat-1", text: "too early" }));
+		expect(await page.next()).toEqual({ type: "chat", who: "bot", text: "Not sent: the call is still connecting" });
+
+		const bridge = await connect(bridgeUrl);
+		page.socket.send(JSON.stringify({ type: "chat", id: "chat-2", text: "  open my calendar " }));
+		expect(await page.next()).toEqual({ type: "chat", who: "you", id: "chat-2", text: "open my calendar" });
+		refuse = true;
+		page.socket.send(JSON.stringify({ type: "chat", id: "chat-3", text: "and mail" }));
+		expect(await page.next()).toEqual({ type: "chat", who: "bot", text: "Not sent: No live session" });
+		expect(said).toEqual(["open my calendar"]);
+
+		// Chat stays here; every other frame still goes to the bridge.
+		page.socket.send(JSON.stringify({ type: "mute", muted: true }));
+		expect(await bridge.next()).toEqual({ type: "mute", muted: true });
+		expect(bridge.frames).toEqual([]);
 	});
 });
