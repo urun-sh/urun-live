@@ -99,6 +99,15 @@ function extract(archive, into) {
 	execFileSync("tar", ["-xf", archive, "-C", into], { stdio: "inherit" });
 }
 
+/** libxcb's headers, which x11grab (the Linux screen share) is built on: without them ffmpeg builds with no screen capture. */
+function requireXcb() {
+	const found = () => ["xcb", "xcb-shm", "xcb-xfixes", "xcb-shape"].every(name => has("pkg-config", ["--exists", name]));
+	const packages = ["libxcb1-dev", "libxcb-shm0-dev", "libxcb-xfixes0-dev", "libxcb-shape0-dev"];
+	// GitHub's Ubuntu runners come without them and give sudo without a password.
+	if (!found() && process.env.GITHUB_ACTIONS) execFileSync("sudo", ["apt-get", "install", "-y", "--no-install-recommends", ...packages], { stdio: "inherit" });
+	if (!found()) throw new Error(`libxcb's headers are needed to build ffmpeg on Linux (apt install ${packages.join(" ")})`);
+}
+
 /** Copies `from` to `to`, a symlink as the file it points to (the loader asks for a library by its soname), executable. */
 const copyFile = (from, to) => {
 	fs.copyFileSync(fs.realpathSync(from), to);
@@ -182,14 +191,15 @@ async function build(platform, arch, work) {
 			];
 		} else if (platform === "linux") {
 			if (!has("pkg-config", ["--version"])) throw new Error("pkg-config is needed to build ffmpeg on Linux (apt install pkg-config)");
+			requireXcb();
 			env.PKG_CONFIG_PATH = [loader.pkgConfigPath, process.env.PKG_CONFIG_PATH].filter(Boolean).join(":");
 			configure = [
 				...COMMON,
 				// The encoder is Cisco's, opened by the loader. ffmpeg's own decoder reads H.264; OpenH264's decoder is left out (the loader has no decoder).
 				"--enable-libopenh264", "--disable-decoder=libopenh264",
 				...(has("pkg-config", ["--exists", "zlib"]) ? ["--enable-zlib"] : []),
-				// x11grab, for a desktop the agent has: only if the machine that builds has libxcb's headers.
-				...(["xcb", "xcb-shm", "xcb-xfixes", "xcb-shape"].every(name => has("pkg-config", ["--exists", name])) ? ["--enable-libxcb"] : []),
+				// x11grab, the screen share of a desktop.
+				"--enable-libxcb",
 				...asm,
 			];
 		} else {
@@ -292,6 +302,7 @@ function verify(platform, dir) {
 	if (/\blibx264\b/.test(encoders)) throw new Error("the staged ffmpeg has libx264");
 	if (platform !== "linux" && /\blibopenh264\b/.test(encoders)) throw new Error("the staged ffmpeg has OpenH264 compiled in");
 	if (!/\bmjpeg\b/.test(run(["-decoders"]))) throw new Error("the staged ffmpeg cannot decode MJPEG");
+	if (platform === "linux" && !/\bx11grab\b/.test(run(["-devices"]))) throw new Error("the staged ffmpeg has no x11grab, the Linux screen share");
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
