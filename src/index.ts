@@ -17,6 +17,7 @@ import {
 	keyFilePath,
 	liveWebSocketUrl,
 	normalizeBaseUrl,
+	pageHostOptions,
 	pageLinkFile,
 	readKeyFile,
 	resolveCredentials,
@@ -185,15 +186,21 @@ export default function urunLive(pi: ExtensionAPI): void {
 	async function page(ctx: ExtensionCommandContext): Promise<void> {
 		if (!credentials(ctx)) return;
 		await home.resumeChat(ctx);
-		pageHost ??= servePage(
-			async url => {
-				if (controller.active) throw new Error("A uRun Live call is already running here; end it first.");
-				const creds = resolveCredentials(agentDir);
-				if (!creds) throw new Error(`No uRun API key. Run /${COMMAND} key (or set URUN_API_KEY).`);
-				await controller.start(ctx, creds, { audio: false, bridge: { url } });
-			},
-			text => controller.say(text),
-		);
+		try {
+			pageHost ??= servePage(
+				async url => {
+					if (controller.active) throw new Error("A uRun Live call is already running here; end it first.");
+					const creds = resolveCredentials(agentDir);
+					if (!creds) throw new Error(`No uRun API key. Run /${COMMAND} key (or set URUN_API_KEY).`);
+					await controller.start(ctx, creds, { audio: false, bridge: { url } });
+				},
+				text => controller.say(text),
+				pageHostOptions(),
+			);
+		} catch (error) {
+			ctx.ui.notify(`uRun Live call page failed to start: ${error instanceof Error ? error.message : String(error)}`, "error");
+			return;
+		}
 		// The desktop app reads the link from this file; when it started this omp, it shows the page itself.
 		writePageLink(pageLinkFile(agentDir), pageHost.url);
 		if (!process.env.URUN_LIVE_PAGE_FILE) openInBrowser(pageHost.url);

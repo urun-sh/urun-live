@@ -513,6 +513,25 @@ body {
 .oc-chat-msg a:hover {
   text-decoration-color: currentColor;
 }
+/* A guest's message, with the owner's one way to hand it to the bot. */
+.oc-chat-forward {
+  min-height: 40px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--oc-r-sm);
+  background: var(--oc-raised-hover);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke-strong);
+  color: var(--oc-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.oc-chat-forward:disabled {
+  color: var(--oc-text-soft);
+  cursor: default;
+}
 .oc-chat-send {
   display: flex;
   align-items: flex-end;
@@ -819,6 +838,7 @@ body {
   }
   .oc-controls > .oc-hangup {
     flex-basis: 60px;
+    min-height: 40px;
     align-self: stretch;
     aspect-ratio: auto;
     margin-left: 0;
@@ -1351,7 +1371,8 @@ html:has(> body.oc-overlay),
 /* The bot's confirm button (ConfirmCard.tsx): a card over the call, above the controls, with what it
    is about and one button. Long contents scroll; the button stays in reach. No motion: it must not
    move under a pointer. */
-.oc-confirm {
+.oc-confirm,
+.oc-knock {
   position: fixed;
   z-index: 8;
   bottom: calc(96px + env(safe-area-inset-bottom));
@@ -2076,6 +2097,16 @@ html:has(> body.oc-overlay),
   color: var(--oc-text-sub);
   white-space: nowrap;
 }
+/* The guest's line wraps rather than scrolls on a phone, so its name and buttons stay put. */
+.oc-guest > b {
+  flex: none;
+  max-width: 40%;
+}
+.oc-guest > span {
+  min-width: 0;
+  line-height: 1.3;
+  white-space: normal;
+}
 .oc-create-exports {
   display: flex;
   gap: 4px;
@@ -2265,6 +2296,95 @@ html:has(> body.oc-overlay),
   .oc-room {
     --oc-create-h: 128px;
   }
+}
+/* The second seat's line under the strip's head takes its own height. */
+.oc-room[data-guest="true"] {
+  --oc-create-h: 210px;
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .oc-room[data-guest="true"] {
+    --oc-create-h: 162px;
+  }
+}
+/* Someone asking to join (create/GuestSeat.tsx): the confirm card's shape, with the three answers. */
+.oc-knock {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.oc-knock p {
+  margin: 0;
+}
+.oc-knock-who {
+  color: var(--oc-text-sub);
+  font-size: 12px;
+  line-height: 16px;
+}
+.oc-knock-actions {
+  display: flex;
+  gap: 8px;
+}
+.oc-knock-actions button {
+  flex: 1;
+  min-height: 48px;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--oc-r-sm);
+  background: var(--oc-raised-hover);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke-strong);
+  color: var(--oc-text);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.oc-knock-actions button:first-child {
+  background: var(--oc-accent);
+  box-shadow: none;
+  color: #fff;
+}
+.oc-knock-actions button:first-child:hover {
+  background: var(--oc-accent-hover);
+}
+/* A guest's name before they ask to join (GuestRoom.tsx). */
+.oc-join {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: min(320px, 100%);
+}
+.oc-join label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  margin-top: 16px;
+  color: var(--oc-text-sub);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+}
+.oc-join input {
+  box-sizing: border-box;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: 1px solid var(--oc-stroke-strong);
+  border-radius: var(--oc-r-sm);
+  background: var(--oc-bg);
+  color: var(--oc-text);
+  font: inherit;
+  font-size: 16px;
+}
+.oc-join input:focus-visible {
+  outline: none;
+  border-color: var(--oc-accent-ring);
+  box-shadow: 0 0 0 3px var(--oc-accent-soft);
+}
+.oc-join .oc-again {
+  width: 100%;
+  min-height: 48px;
+  margin-top: 8px;
 }
 /* A phone has room for the title and the buttons, not the program's length. */
 @media (max-width: 600px) {
@@ -2526,6 +2646,14 @@ html:has(> body.oc-overlay),
 }
 .oc-again:hover {
   background: var(--oc-accent-hover);
+}
+/* Backing out is not the page's main action (a guest's Cancel while they wait). */
+.oc-again[data-quiet] {
+  background: var(--oc-raised);
+  box-shadow: inset 0 0 0 1px var(--oc-stroke-strong);
+}
+.oc-again[data-quiet]:hover {
+  background: var(--oc-raised-hover);
 }
 /* A link that fixes what a status or a failed call says, drawn as a button. */
 .oc-ended a,

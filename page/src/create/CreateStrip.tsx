@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import {
   CREATE_ASPECTS,
@@ -33,6 +33,10 @@ export function CreateStrip(props: {
   onEdit: (op: CreateEditOp) => void;
   onExport: (aspect: CreateAspect) => void;
   onOpenExport: (id: string) => void;
+  /** A guest who only watches: they play the program and the exports, and change nothing. */
+  readOnly?: boolean;
+  /** The second seat's line, under the head. */
+  guest?: ReactNode;
 }) {
   const { timeline } = props;
   const [picked, setPicked] = useState<string | null>(null);
@@ -52,20 +56,23 @@ export function CreateStrip(props: {
         <button type="button" disabled={spans.length === 0} onClick={() => props.onPlay(0)}>
           Play
         </button>
-        <span className="oc-create-exports">
-          {CREATE_ASPECTS.map((aspect) => (
-            <button
-              key={aspect}
-              type="button"
-              disabled={spans.length === 0}
-              title={`Export ${aspect}`}
-              onClick={() => props.onExport(aspect)}
-            >
-              {aspect}
-            </button>
-          ))}
-        </span>
+        {props.readOnly ? null : (
+          <span className="oc-create-exports">
+            {CREATE_ASPECTS.map((aspect) => (
+              <button
+                key={aspect}
+                type="button"
+                disabled={spans.length === 0}
+                title={`Export ${aspect}`}
+                onClick={() => props.onExport(aspect)}
+              >
+                {aspect}
+              </button>
+            ))}
+          </span>
+        )}
       </header>
+      {props.guest}
       <ol className="oc-create-strip">
         {spans.map(({ clip, start }) => (
           <li key={clip.id}>
@@ -95,78 +102,84 @@ export function CreateStrip(props: {
           <button type="button" onClick={() => props.onPlay(span.start)}>
             Play from here
           </button>
-          <button
-            type="button"
-            aria-label="Move earlier"
-            disabled={selected === 0}
-            onClick={() => props.onEdit({ kind: "move", clip: span.clip.id, to: selected - 1 })}
-          >
-            ◀
-          </button>
-          <button
-            type="button"
-            aria-label="Move later"
-            disabled={selected === spans.length - 1}
-            onClick={() => props.onEdit({ kind: "move", clip: span.clip.id, to: selected + 1 })}
-          >
-            ▶
-          </button>
-          <form
-            className="oc-create-trim"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const form = new FormData(event.currentTarget);
-              const from = Number(form.get("in"));
-              const to = Number(form.get("out"));
-              if (Number.isFinite(from) && Number.isFinite(to)) {
-                props.onEdit({ kind: "trim", clip: span.clip.id, in: from, out: to });
-              }
-            }}
-          >
-            <label>
-              In
-              <input
-                name="in"
-                type="number"
-                min={0}
-                max={span.clip.seconds - MIN_CLIP_SECONDS}
-                step={0.1}
-                defaultValue={span.clip.in}
-              />
-            </label>
-            <label>
-              Out
-              <input
-                name="out"
-                type="number"
-                min={MIN_CLIP_SECONDS}
-                max={span.clip.seconds}
-                step={0.1}
-                defaultValue={span.clip.out}
-              />
-            </label>
-            <button type="submit">Trim</button>
-          </form>
-          <button
-            type="button"
-            className="oc-create-delete"
-            onClick={() => props.onEdit({ kind: "delete", clip: span.clip.id })}
-          >
-            Delete
-          </button>
+          {props.readOnly ? null : (
+            <>
+              <button
+                type="button"
+                aria-label="Move earlier"
+                disabled={selected === 0}
+                onClick={() => props.onEdit({ kind: "move", clip: span.clip.id, to: selected - 1 })}
+              >
+                ◀
+              </button>
+              <button
+                type="button"
+                aria-label="Move later"
+                disabled={selected === spans.length - 1}
+                onClick={() => props.onEdit({ kind: "move", clip: span.clip.id, to: selected + 1 })}
+              >
+                ▶
+              </button>
+              <form
+                className="oc-create-trim"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const form = new FormData(event.currentTarget);
+                  const from = Number(form.get("in"));
+                  const to = Number(form.get("out"));
+                  if (Number.isFinite(from) && Number.isFinite(to)) {
+                    props.onEdit({ kind: "trim", clip: span.clip.id, in: from, out: to });
+                  }
+                }}
+              >
+                <label>
+                  In
+                  <input
+                    name="in"
+                    type="number"
+                    min={0}
+                    max={span.clip.seconds - MIN_CLIP_SECONDS}
+                    step={0.1}
+                    defaultValue={span.clip.in}
+                  />
+                </label>
+                <label>
+                  Out
+                  <input
+                    name="out"
+                    type="number"
+                    min={MIN_CLIP_SECONDS}
+                    max={span.clip.seconds}
+                    step={0.1}
+                    defaultValue={span.clip.out}
+                  />
+                </label>
+                <button type="submit">Trim</button>
+              </form>
+              <button
+                type="button"
+                className="oc-create-delete"
+                onClick={() => props.onEdit({ kind: "delete", clip: span.clip.id })}
+              >
+                Delete
+              </button>
+            </>
+          )}
         </div>
       ) : null}
       {failed ? (
         <div className="oc-create-clip">
           <b title={failed.prompt}>{failed.label}</b>
           <span>{failed.error ?? "failed"}</span>
-          <button
-            type="button"
-            className="oc-create-delete"
-            onClick={() => props.onEdit({ kind: "delete", clip: failed.id })}
-          >
-            Delete
-          </button>
+          {props.readOnly ? null : (
+            <button
+              type="button"
+              className="oc-create-delete"
+              onClick={() => props.onEdit({ kind: "delete", clip: failed.id })}
+            >
+              Delete
+            </button>
+          )}
         </div>
       ) : null}
       {timeline.exports.length > 0 ? (

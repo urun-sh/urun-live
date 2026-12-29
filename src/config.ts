@@ -49,6 +49,18 @@ export function pageLinkFile(hostAgentDir?: string): string {
 	return process.env.URUN_LIVE_PAGE_FILE?.trim() || path.join(agentDir(hostAgentDir), "urun-live-page.json");
 }
 
+/**
+ * Where `/urun-live page` listens and how a guest on another machine reaches it:
+ * `URUN_LIVE_PAGE_PORT` fixes the loopback port, `URUN_LIVE_GUEST_URL` names the owner's proxy to
+ * it. Throws on a port that is not one.
+ */
+export function pageHostOptions(): { port?: number; guestUrl?: string } {
+	const port = process.env.URUN_LIVE_PAGE_PORT?.trim();
+	const guestUrl = process.env.URUN_LIVE_GUEST_URL?.trim();
+	if (port && !(/^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536)) throw new Error(`URUN_LIVE_PAGE_PORT is not a port: ${port}`);
+	return { ...(port ? { port: Number(port) } : {}), ...(guestUrl ? { guestUrl } : {}) };
+}
+
 export function writePageLink(file: string, url: string): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
 	const temp = `${file}.${process.pid}.tmp`;

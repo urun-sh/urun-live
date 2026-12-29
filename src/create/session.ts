@@ -31,7 +31,8 @@ export type TimelineFrame = { type: "timeline"; on: boolean; seconds: number; cl
 export type CreateFrame =
 	| TimelineFrame
 	| { type: "clip-data"; id: string; kind: "clip" | "export"; seq: number; last: boolean; b64: string }
-	| { type: "create-refused"; version: number; reason: string };
+	/** `id`: the clip or export a refused `create-play` named. */
+	| { type: "create-refused"; version: number; reason: string; id?: string };
 
 export interface CreateHost {
 	/** Writes a patch to the generator session's controls. */
@@ -151,7 +152,7 @@ export class CreateSession {
 		const job = this.workspace.data.exports.find(e => e.id === id && e.state === "ready");
 		const file = clip ? this.workspace.clipFile(id) : job ? this.workspace.exportFile(id) : undefined;
 		if (!file || !fs.existsSync(file)) {
-			this.#host.send({ type: "create-refused", version: this.workspace.version, reason: `no ready clip or export ${id}` });
+			this.#host.send({ type: "create-refused", version: this.workspace.version, reason: `no ready clip or export ${id}`, id });
 			return;
 		}
 		const bytes = fs.readFileSync(file);
