@@ -13,7 +13,8 @@
  * the page as a `say` command (preload.ts), and from the page into the call as their chat. Others
  * mute the mic, turn ⚡ on or off, stop the agent's turn and show or hide the window; a held key
  * (talk.ts) unmutes the mic while held: push to talk. While the bot shares a screen and the window
- * is not in front, a small mirror of that screen stays on top of other apps (mirror.ts).
+ * is not in front, a small mirror of that screen stays on top of other apps (mirror.ts); when the
+ * shared screen is this machine's own, ⚡ marks go on it instead, in a click-through overlay (overlay.ts).
  */
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
@@ -55,6 +56,7 @@ import {
 	SWITCH_ACCOUNT_URL,
 } from "./pages.ts";
 import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, StartError, startOmp } from "./omp";
+import { attachOverlay, isOverlay, overlayOptions } from "./overlay";
 import { startTalkKey } from "./talk";
 import { AnswerError, DOWNLOAD_URL, newerVersion } from "./updates.ts";
 import { resolveWorkspace } from "./workspace.ts";
@@ -661,6 +663,7 @@ function createWindow(): BrowserWindow {
 	});
 	win.webContents.setWindowOpenHandler(({ url, frameName }) => {
 		if (isMirror(url, frameName)) return { action: "allow", overrideBrowserWindowOptions: mirrorOptions(win) };
+		if (isOverlay(url, frameName)) return { action: "allow", overrideBrowserWindowOptions: overlayOptions() };
 		if (process.platform === "darwin" && sameOrigin(win.webContents.getURL())) {
 			if (frameName === BAR_WINDOW) return { action: "allow", overrideBrowserWindowOptions: barOptions() };
 			if (isConfirmWindow(frameName)) {
@@ -677,6 +680,7 @@ function createWindow(): BrowserWindow {
 	// would never get it.
 	win.webContents.on("did-create-window", (bar, { url, frameName }) => {
 		if (isMirror(url, frameName)) return attachMirror(win, bar);
+		if (isOverlay(url, frameName)) return attachOverlay(bar);
 		if (isConfirmWindow(frameName)) return runConfirmPanel(bar, win, powerMonitor);
 		bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 		let hiding: NodeJS.Timeout | undefined;
