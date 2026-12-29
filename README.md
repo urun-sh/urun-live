@@ -13,7 +13,6 @@ Talk to your [omp](https://github.com/can1357/oh-my-pi) or [Pi](https://github.c
 - **Transcripts.** Both sides of the conversation are transcribed live in your session.
 - **Voices.** On a web call, pick one of several voices, or have the agent speak in your own voice.
 - **Create mode.** On a web call, direct short video shots live, cut them into a program, add titles, and export mp4s for 9:16, 1:1 or 16:9. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#create-mode).
-- **⚡ Fast mode.** On a web call, ⚡ (or `/urun-live fast on`) runs your requests on the shared screen without a coding-agent turn, on shared models through their public APIs: the voice agent, Sense and Dexter. The call keeps its one voice-agent session; ⚡ on opens one Sense session and one Dexter session beside it, and ⚡ off closes both. Each request is a module: a yes/no question Sense asks about your words, and a short task program that runs the moment Sense says yes: clicks and typing by control name on the shared browser, keys on either screen, and pointer gestures (drags, clicks on what has no name) by Dexter. Each step is checked on the page or by Sense. When no module fits a request, the voice agent writes a new one, which joins Sense for the rest of the call; when it cannot, the call moves to a planner session that writes the task program as you talk, and can click, type, scroll and draw marks over the screen itself. Taking control of the screen stops it at once. Off by default; off, calls behave as before. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#fast-mode).
 
 ## Requirements
 
@@ -76,7 +75,6 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `/urun-live play <file>` | Send an audio file as if you spoke it (needs `ffmpeg`) |
 | `/urun-live text` | Start a session without audio devices; drive it with `say` and `play` |
 | `/urun-live video [on\|off]` | Turn the avatar on or off during a web call |
-| `/urun-live fast [on\|off]` | Show or set ⚡ fast mode: Sense arms modules on the caller's words and their programs act on the shared screen; with no module that fits, a planner session takes the request |
 | `/urun-live avatar [look\|reset]` | Show or set the avatar's look and scene |
 | `/urun-live page` | Open the call page in your browser, served from this machine: voice, avatar, camera, screen and chat |
 | `/urun-live home [new\|forget <fact>\|remember <fact>]` | Show the agent's home, start a fresh Home Chat, or forget or add a memory line |
@@ -95,7 +93,6 @@ Use headphones if you can. Without them, the mic stays silent while the agent sp
 | `URUN_LIVE_DESKTOP_SESSION` | `urun-desktop-session` on `PATH` | The desktop session started on the shared desktop |
 | `URUN_LIVE_NODE` | `node` | The Node.js binary that runs avatar video |
 | `URUN_LIVE_HOME` | `<agent dir>/urun-live/home` | The agent's home: `SOUL.md`, `MEMORY.md`, `memory/`, `skills/` |
-| `URUN_LIVE_SENSE_MODEL` | `sense-latest` | The Sense model ⚡ fast mode asks about the shown screen (`/v1/systemone`) |
 
 ## How it works
 
@@ -106,6 +103,8 @@ Other extensions can claim spoken requests before they reach the coding agent, f
 The call page lives in [`page/`](page): React components for a web call through a call host. The host bridges the call's signaling over one WebSocket, `/voice/call`. The page takes the bot's voice, shared screen and avatar from their own realtime video rooms, and answers the host's single WebRTC peer only as a fallback: when a room does not carry its stream in time, when the bot's `ready {rooms: false}` says its session has no room (answered at once), or when the caller takes control of the shared screen. An app installs this repo at a commit (`github:urun-sh/urun-live#<sha>`), imports `CallRoom` from `@urun-sh/urun-live/page/src` and the styles from `@urun-sh/urun-live/page/src/call.css`, and transpiles `@urun-sh/urun-live`, which ships TypeScript sources. It brings its own `react` and `@urun-sh/openai`.
 
 `/urun-live page` is the same page with no app: a server on `127.0.0.1` serves the prebuilt bundle in `page/dist` and is its call host. It offers no WebRTC peer, so every stream rides the rooms and the caller's control of the shared screen rides the socket. The link carries a random code in its fragment; only a page opened from that link can start a call. After changing the page, run `npm run build` in `page/` (`npm run build:check` fails while `page/dist` is stale).
+
+The page can show a confirm button. On a `confirm` frame it draws one card with a summary, its lines as plain text and the button, above the call, and answers `confirm-shown`. A press on the button by the caller's own click, tap or key sends `confirm-press` once; the card goes on `confirm-end`, when its time is up, or when the call ends. It draws only when the host passes `CallRoom` the `canConfirm` prop, which a host sets for the signed-in caller whose call it is; meetings have no call page and so no button. In the Mac app the card is in a panel over other apps ([docs/desktop-app.md](docs/desktop-app.md)).
 
 ### The agent's home
 

@@ -18,6 +18,7 @@ export const googleMeet = vexaDriver({
 	watch: (page, onRemoval) => startGoogleRemovalMonitor(page, onRemoval),
 	leave: page => leaveGoogleMeet(page),
 	unmute: 'button[aria-label*="Turn on microphone"]',
+	muteControl: 'button[aria-label*="Turn off microphone"]',
 	// Vexa's most. Live on item 4425 one join took 17 refused knocks before admission.
 	maxKnocks: 20,
 });
