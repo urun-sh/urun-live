@@ -1,7 +1,7 @@
 /**
  * Chromium's --remote-debugging-pipe (NUL-terminated JSON both ways, carried by a sandbox command's
  * stdin and stdout) as a loopback WebSocket, so playwright-core's connectOverCDP drives the remote
- * browser as if it were local. One client at a time; nothing listens beyond 127.0.0.1.
+ * browser as if it were local. One client at a time; it listens on 127.0.0.1 and serves only that name.
  */
 import type { Server, ServerWebSocket } from "bun";
 
@@ -27,7 +27,12 @@ export class CdpRelay {
 		this.#server = Bun.serve<undefined>({
 			hostname: "127.0.0.1",
 			port: 0,
-			fetch: (request, server) => (server.upgrade(request) ? undefined : new Response("CDP relay", { status: 426 })),
+			// A sandbox's public address for a port has no access check and can reach loopback, with the public
+			// name (an upgrade) or <sandbox id>.envd.internal as Host. connectOverCDP sends the URL's.
+			fetch: (request, server) => {
+				if (request.headers.get("host") !== `127.0.0.1:${server.port}`) return new Response("Forbidden", { status: 403 });
+				return server.upgrade(request) ? undefined : new Response("CDP relay", { status: 426 });
+			},
 			websocket: {
 				open: socket => {
 					this.#client?.close(1000, "replaced");

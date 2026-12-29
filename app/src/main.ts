@@ -17,13 +17,15 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, Menu, type MenuItemConstructorOptions, nativeTheme, screen, session, shell, systemPreferences } from "electron";
+import { setTimeout as sleep } from "node:timers/promises";
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, Menu, type MenuItemConstructorOptions, nativeTheme, powerMonitor, screen, session, shell, systemPreferences } from "electron";
 
 import type { DesktopCommand } from "../../page/src/desktop";
 import { DEFAULT_BASE_URL } from "../../src/config.ts";
 import { readAccount } from "./account.ts";
 import { type Bar, createBar } from "./bar";
 import { baseUrlFor, checkApiKey, chooseModel, cleanApiKey, copiedApiKey, findApiKey } from "./credentials.ts";
+import { confirmOptions, isConfirmWindow, runConfirmPanel } from "./confirm-panel.ts";
 import { type Device, decide, explanation, type Grant, GRANTS } from "./consent.ts";
 import { extensionNeeds } from "./extension-needs.ts";
 import { ffmpegName, withBundledFfmpeg } from "./ffmpeg.ts";
@@ -31,11 +33,13 @@ import { COMMAND_CHANNEL } from "./ipc";
 import { install as installOpenH264, linkPath, OPENH264_CREDIT, setEnabled as setOpenH264Enabled } from "./openh264.ts";
 import { loadKey, storeKey } from "./keychain";
 import {
+	CHECK_AGAIN_URL,
 	CONTINUE_URL,
 	CREDITS_URL,
 	errorPage,
 	GO_ON_URL,
 	GRANT_URL,
+	HELP_URL,
 	KEY_URL,
 	keyPage,
 	messagePage,
@@ -45,11 +49,12 @@ import {
 	readyPage,
 	REOPEN_URL,
 	RETRY_URL,
+	SHOW_LOG_URL,
 	SWITCH_ACCOUNT_URL,
 } from "./pages.ts";
 import { attachablePage, chooseOmp, defaultAgentDir, loginShellEnv, type OmpServer, openLog, StartError, startOmp } from "./omp";
 import { startTalkKey } from "./talk";
-import { DOWNLOAD_URL, newerVersion } from "./updates.ts";
+import { AnswerError, DOWNLOAD_URL, newerVersion } from "./updates.ts";
 import { resolveWorkspace } from "./workspace.ts";
 
 const TITLE = "uRun Live";
@@ -77,13 +82,13 @@ let omp: OmpServer | undefined;
 let textBar: Bar | undefined;
 /** The page's origin, once it is known; the window never navigates elsewhere. */
 let pageOrigin: string | undefined;
-/** Waiting for the caller to submit the key form; the window's navigation to KEY_URL resolves it. */
-let keySubmitted: ((key: string) => void) | undefined;
+/** Waiting on the key page: the window's navigation to KEY_URL resolves it with the key, to CHECK_AGAIN_URL with none. */
+let keySubmitted: ((key?: string) => void) | undefined;
 /** The caller left the key page for the browser to get a key: one copied there is taken when they come back. */
 let fetchingKey = false;
 /** Waiting on a page that has a Continue button; CONTINUE_URL resolves it. */
 let goAhead: (() => void) | undefined;
-/** Waiting on the permissions page; "Go on without them" resolves it. */
+/** Waiting on the permissions page; "Go on without the others" resolves it. */
 let goOn: (() => void) | undefined;
 /** A key the Keychain could not keep: used for this run only. */
 let memoryKey: string | undefined;
@@ -229,45 +234,54 @@ async function ensureKey(env: NodeJS.ProcessEnv): Promise<string> {
 	const given = findApiKey(env);
 	if (given) return given;
 	let problem: string | undefined;
+	let after: "rejected" | "unreachable" | undefined;
+	/** A pasted key uRun could not be reached to check: kept here only, for "Try again". */
+	let unchecked = "";
 	const kept = memoryKey ?? loadKey(keyFile());
 	if (kept) {
 		if (await accountReady(env, kept, false)) return kept;
 		problem = "uRun no longer accepts your saved API key. Create a new one.";
+		after = "rejected";
 	}
 	for (;;) {
-		const typed = await askForKey(problem);
-		const key = cleanApiKey(typed);
+		const typed = await askForKey(problem, after);
+		const key = typed === undefined ? unchecked : cleanApiKey(typed);
 		if (!key) {
 			problem = "That does not look like an API key. Copy the whole key and paste it again.";
+			after = undefined;
 			continue;
 		}
 		await showMessage("Starting uRun Live…", "Checking your key.");
 		const check = await checkApiKey(env, key);
 		if (check === "rejected") {
 			problem = "uRun did not accept that key. Check that you copied all of it, or create a new one.";
+			after = "rejected";
 			continue;
 		}
 		if (check === "unreachable") {
 			problem = "Could not reach uRun to check the key. Check your connection and try again.";
+			after = "unreachable";
+			unchecked = key;
 			continue;
 		}
 		if (!storeKey(keyFile(), key)) memoryKey = key;
 		log("uRun API key accepted");
 		if (await accountReady(env, key, true)) return key;
 		problem = "uRun did not accept that key. Create a new one.";
+		after = "rejected";
 	}
 }
 
-function askForKey(problem?: string): Promise<string> {
-	const { promise, resolve } = Promise.withResolvers<string>();
+function askForKey(problem?: string, after?: "rejected" | "unreachable"): Promise<string | undefined> {
+	const { promise, resolve } = Promise.withResolvers<string | undefined>();
 	keySubmitted = resolve;
 	fetchingKey = false;
 	pageOrigin = undefined;
-	void window?.loadURL(dataUrl(keyPage(problem)));
+	void window?.loadURL(dataUrl(keyPage(problem, after)));
 	return promise;
 }
 
-function submitKey(key: string): void {
+function submitKey(key?: string): void {
 	const submit = keySubmitted;
 	keySubmitted = undefined;
 	submit?.(key);
@@ -308,7 +322,20 @@ function askToContinue(html: string): Promise<void> {
 	return promise;
 }
 
-function switchAccount(): void {
+/** Asks before a menu item or link restarts the app. */
+async function confirmRestart(message: string, detail: string, button: string): Promise<boolean> {
+	const options = { type: "warning" as const, message, detail, buttons: [button, "Cancel"], defaultId: 1, cancelId: 1 };
+	const { response } = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
+	return response === 0;
+}
+
+async function switchAccount(): Promise<void> {
+	const confirmed = await confirmRestart(
+		"Use another account?",
+		"uRun Live deletes the saved API key and restarts, which ends a call that is on. Then it asks for another key.",
+		"Use Another Account",
+	);
+	if (!confirmed) return;
 	fs.rmSync(keyFile(), { force: true });
 	app.relaunch();
 	app.quit();
@@ -327,14 +354,14 @@ async function checkForUpdate(asked: boolean): Promise<void> {
 		newer = await newerVersion(current);
 	} catch (cause) {
 		log(`update check failed: ${cause instanceof Error ? cause.message : String(cause)}`);
-		if (asked) dialog.showErrorBox("Could not check for updates", "Check your internet connection and try again.");
+		if (asked) dialog.showErrorBox("Could not check for updates", cause instanceof AnswerError ? "GitHub did not give the list of versions. Try again later." : "Check your internet connection and try again.");
 		return;
 	}
 	log(newer ? `uRun Live ${newer} is out` : "no newer uRun Live");
 	// A script that brings its own key has nobody to answer a dialog.
 	if (!asked && (!newer || findApiKey(process.env))) return;
 	const options = newer
-		? { type: "info" as const, message: `uRun Live ${newer} is out`, detail: `You have ${current}. Download the new one and drag it over this one in Applications.`, buttons: ["Download", "Later"], defaultId: 0, cancelId: 1 }
+		? { type: "info" as const, message: `uRun Live ${newer} is out`, detail: `You have ${current}. Download the new one, quit uRun Live, then drag the new one over this one in Applications. macOS will ask for the permissions again.`, buttons: ["Download", "Later"], defaultId: 0, cancelId: 1 }
 		: { type: "info" as const, message: "You have the newest uRun Live", detail: `This is ${current}.`, buttons: ["OK"] };
 	const { response } = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
 	if (newer && response === 0) openExternal(DOWNLOAD_URL);
@@ -455,6 +482,7 @@ async function deviceAllowed(device: Device): Promise<boolean> {
 	const status = systemPreferences.getMediaAccessStatus?.(device) ?? "unknown";
 	const decision = decide(process.platform, status);
 	if (decision === "allow") return true;
+	if (decision === "settings" && device !== "screen" && (await reopenedForTurnedOn(device))) return false;
 	const kind = decision === "ask" ? "ask" : "settings";
 	const text = explanation(device, kind);
 	const options = { type: "info" as const, message: text.title, detail: text.detail, buttons: [text.button, "Not now"], defaultId: 0, cancelId: 1 };
@@ -479,10 +507,46 @@ function grants(): Record<Grant, boolean> {
 	};
 }
 
+/** Set on the process started to pick up a permission turned on outside macOS's own prompt, so it starts no other. */
+const REOPENED_ARG = "--reopened-for-permission";
+let reopening = false;
+
+/**
+ * macOS goes on telling a process what it first told it about the microphone and camera: a switch turned on since,
+ * outside macOS's own prompt, shows only to a new process. When a new one (osascript, which macOS answers for its
+ * parent, this app) sees `device` on and this one does not, the app reopens. Never call it while a call is on.
+ */
+async function reopenedForTurnedOn(device: "microphone" | "camera"): Promise<boolean> {
+	if (process.platform !== "darwin" || process.argv.includes(REOPENED_ARG) || systemPreferences.getMediaAccessStatus(device) === "granted") return false;
+	// AVMediaTypeAudio and AVMediaTypeVideo. `ObjC.import` does not expose AVFoundation's classes: its bundle is loaded.
+	const type = device === "microphone" ? "soun" : "vide";
+	const script = `$.NSBundle.bundleWithPath("/System/Library/Frameworks/AVFoundation.framework").load; $.NSClassFromString("AVCaptureDevice").authorizationStatusForMediaType($("${type}"))`;
+	const { promise, resolve } = Promise.withResolvers<boolean>();
+	// 3 is AVAuthorizationStatusAuthorized.
+	execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], { timeout: 10_000 }, (error, stdout) => {
+		if (error) log(`could not read what macOS allows a new process: ${error.message}`);
+		resolve(!error && stdout.trim() === "3");
+	});
+	if (!(await promise)) return false;
+	// An Allow in macOS's own prompt reaches this process within a moment: no reopen for that.
+	await sleep(1000);
+	if (systemPreferences.getMediaAccessStatus(device) === "granted") return false;
+	// The poll and the window's focus may both get here; one reopens.
+	if (reopening) return true;
+	reopening = true;
+	log(`${device} was turned on outside macOS's prompt: reopening to pick it up`);
+	app.relaunch({ args: [...process.argv.slice(1), REOPENED_ARG] });
+	app.quit();
+	return true;
+}
+
 /** Shows what macOS has yet to allow until all of it is on, or the caller goes on without. */
 async function askForGrants(): Promise<void> {
 	const { promise, resolve } = Promise.withResolvers<void>();
-	goOn = resolve;
+	// A call without the microphone ends at once, whatever page asked to go on.
+	goOn = () => {
+		if (grants().microphone) resolve();
+	};
 	let shown = "";
 	const look = () => {
 		const granted = grants();
@@ -496,7 +560,10 @@ async function askForGrants(): Promise<void> {
 	};
 	look();
 	// macOS tells an app nothing when a switch in System Settings is turned.
-	const timer = setInterval(look, 1000);
+	const timer = setInterval(() => {
+		look();
+		void reopenedForTurnedOn("microphone");
+	}, 1000);
 	await promise;
 	clearInterval(timer);
 	goOn = undefined;
@@ -591,15 +658,22 @@ function createWindow(): BrowserWindow {
 		},
 	});
 	win.webContents.setWindowOpenHandler(({ url, frameName }) => {
-		if (process.platform === "darwin" && frameName === BAR_WINDOW && sameOrigin(win.webContents.getURL())) {
-			return { action: "allow", overrideBrowserWindowOptions: barOptions() };
+		if (process.platform === "darwin" && sameOrigin(win.webContents.getURL())) {
+			if (frameName === BAR_WINDOW) return { action: "allow", overrideBrowserWindowOptions: barOptions() };
+			if (isConfirmWindow(frameName)) {
+				// On the display the caller's pointer is on.
+				const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+				return { action: "allow", overrideBrowserWindowOptions: confirmOptions(workArea) };
+			}
 		}
 		openExternal(url);
 		return { action: "deny" };
 	});
-	// The bar stands in for the window while it is behind the app being worked in. macOS 27 also brings the window to the
-	// front for a click on the bar, so the bar stays until that click is over: hidden sooner, its button never gets it.
-	win.webContents.on("did-create-window", bar => {
+	// The bar stands in for the window while it is behind the app being worked in. On macOS 27 a click on the bar may also
+	// bring the window to the front (unproven), so the bar stays until that click is over: hidden sooner, its button
+	// would never get it.
+	win.webContents.on("did-create-window", (bar, { frameName }) => {
+		if (isConfirmWindow(frameName)) return runConfirmPanel(bar, win, powerMonitor);
 		bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 		let hiding: NodeJS.Timeout | undefined;
 		// The call's own buttons may still show behind the other app: the bar goes above them, not over them.
@@ -641,7 +715,9 @@ function createWindow(): BrowserWindow {
 		if (url === RETRY_URL) return retry();
 		if (url === GO_ON_URL) return goOn?.();
 		if (url === CONTINUE_URL) return goAhead?.();
-		if (url === SWITCH_ACCOUNT_URL) return switchAccount();
+		if (url === SWITCH_ACCOUNT_URL) return void switchAccount();
+		if (url === CHECK_AGAIN_URL) return submitKey();
+		if (url === SHOW_LOG_URL) return shell.showItemInFolder(logFile);
 		if (url === REOPEN_URL) {
 			app.relaunch();
 			return app.quit();
@@ -656,6 +732,8 @@ function createWindow(): BrowserWindow {
 		openExternal(url);
 	});
 	win.on("focus", async () => {
+		// Back from System Settings with the microphone turned on there. A call without it has ended: none is cut.
+		if (await reopenedForTurnedOn("microphone")) return;
 		if (!fetchingKey) return;
 		const copied = copiedApiKey(await clipboard.readText());
 		if (copied) submitKey(copied);
@@ -696,10 +774,13 @@ function stopAgent(): void {
 	});
 }
 
+const AGENT_FOLDER = "The agent folder is where your agent works and saves its files. uRun Live restarts to change it, which ends a call that is on.";
+
 function buildMenu(): void {
 	const changeFolder: MenuItemConstructorOptions = {
 		label: "Choose Agent Folder…",
 		click: async () => {
+			if (!(await confirmRestart("Choose another agent folder?", AGENT_FOLDER, "Choose Folder…"))) return;
 			const settings = readSettings();
 			const picked = await pickWorkspace(settings.workspace);
 			if (!picked) return;
@@ -710,7 +791,8 @@ function buildMenu(): void {
 	};
 	const useDefaultFolder: MenuItemConstructorOptions = {
 		label: "Use the Default Agent Folder",
-		click: () => {
+		click: async () => {
+			if (!(await confirmRestart("Use the default agent folder?", AGENT_FOLDER, "Use the Default"))) return;
 			const { workspace: _chosen, ...settings } = readSettings();
 			writeSettings(settings);
 			app.relaunch();
@@ -762,6 +844,8 @@ function buildMenu(): void {
 		{
 			role: "help",
 			submenu: [
+				{ label: "Get Help…", click: () => openExternal(HELP_URL) },
+				{ label: "Show Log", click: () => shell.showItemInFolder(logFile) },
 				{ label: "Check for Updates…", click: () => void checkForUpdate(true) },
 				{
 					// FFmpeg is LGPL: its notice, source and the offer of it travel with the app (and Cisco's licence text on Linux).
@@ -871,7 +955,9 @@ async function main(): Promise<void> {
 	log = openLog(logFile);
 	console.log(`uRun Live log: ${logFile}`);
 	log(`uRun Live ${app.getVersion()} on ${process.platform}-${process.arch}`);
-	void checkForUpdate(false);
+	// Before the call starts: its dialog must not cover a live one.
+	await showMessage("Starting uRun Live…", "Getting ready.");
+	await checkForUpdate(false);
 	await start();
 }
 

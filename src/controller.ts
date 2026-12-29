@@ -162,10 +162,12 @@ function sleep(ms: number): Promise<void> {
 	return promise;
 }
 
-/** Bridge socket that replaces the microphone and speaker; `by` is who is calling. */
+/** Bridge socket that replaces the microphone and speaker; `by` is who is calling; `meeting`: the socket's host is a
+ *  meeting the call joined. */
 export interface BridgeTarget {
 	url: string;
 	by?: string;
+	meeting?: boolean;
 }
 
 export class LiveController {
@@ -181,6 +183,8 @@ export class LiveController {
 	/** Delegation ids announced by the server that still wait for an answer, oldest first. */
 	#open: string[] = [];
 	#micMuted = false;
+	/** The call is in a meeting it joined ({@link BridgeTarget}): its sessions carry the meeting's instructions. */
+	#meetingCall = false;
 	#headphones = false;
 	#transcript: string[] = [];
 	#assistantLine = "";
@@ -295,8 +299,12 @@ export class LiveController {
 	/** dexter() drags the page saw released on their drop target: the page confirms them, not Sense. */
 	#droppedOnTarget = new WeakSet<StepAction>();
 
-	constructor(pi: ExtensionAPI) {
+	/** Whether calls offer ⚡ fast mode. The extension's do not; the fast-mode tests' do. */
+	#offersFast: boolean;
+
+	constructor(pi: ExtensionAPI, { fastMode = false }: { fastMode?: boolean } = {}) {
 		this.#pi = pi;
+		this.#offersFast = fastMode;
 	}
 
 	bind(ctx: ExtensionContext): void {
@@ -379,6 +387,7 @@ export class LiveController {
 		this.#audioBytes = 0;
 		this.#transcript = [];
 		if (options.bridge) this.#micMuted = false;
+		this.#meetingCall = options.bridge?.meeting === true;
 		this.#credentials = credentials;
 		this.#callStartedAt = Date.now();
 		this.#cameraOn = false;
@@ -396,7 +405,7 @@ export class LiveController {
 		await ensureAgentModel(this.#pi, ctx, credentials);
 		try {
 			if (options.bridge) this.#bridge = await this.#openBridge(options.bridge.url);
-			this.#connection = await this.#connect(credentials, { model: DEFAULT_MODEL, instructions: liveInstructions(Boolean(this.#bridge)) });
+			this.#connection = await this.#connect(credentials, { model: DEFAULT_MODEL, instructions: liveInstructions(Boolean(this.#bridge), this.#meetingCall) });
 			if (options.bridge && !this.#bridge) throw new Error("voice bridge closed while connecting");
 		} catch (error) {
 			this.#status(undefined);
@@ -469,7 +478,7 @@ export class LiveController {
 	#sessionConfig(fast: boolean, voice: string | undefined): SessionConfig {
 		const config: SessionConfig = {
 			model: fast ? PLANNER_MODEL : this.#model,
-			instructions: liveInstructions(Boolean(this.#bridge)),
+			instructions: liveInstructions(Boolean(this.#bridge), this.#meetingCall),
 			voice,
 			input: this.#transcript.map(line => (line.startsWith("you: ") ? transcriptItem("user", line.slice(5)) : transcriptItem("assistant", line.slice(6)))),
 		};
@@ -1343,6 +1352,7 @@ export class LiveController {
 	 * ⚡ on shows the caller "⚡ unavailable"; the page hears the state now in force.
 	 */
 	setFast(on: boolean): void {
+		if (!this.#offersFast) return;
 		const connection = this.#requireConnection();
 		if (on === this.#fast || this.#switching) {
 			this.#sendFast();
@@ -1387,7 +1397,7 @@ export class LiveController {
 		const credentials = this.#credentials;
 		if (!credentials) return false;
 		if (!on) {
-			if (this.#model === PLANNER_MODEL) this.#connection?.send(fastUpdate(false, liveInstructions(Boolean(this.#bridge))));
+			if (this.#model === PLANNER_MODEL) this.#connection?.send(fastUpdate(false, liveInstructions(Boolean(this.#bridge), this.#meetingCall)));
 			return true;
 		}
 		const sense = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
@@ -1609,7 +1619,7 @@ export class LiveController {
 	}
 
 	#sendFast(): void {
-		if (this.#bridgeReady) this.#bridge?.send({ type: "fast", on: this.#fast });
+		if (this.#offersFast && this.#bridgeReady) this.#bridge?.send({ type: "fast", on: this.#fast });
 	}
 
 	/** The session's room (or a fresh token for it): the screen publisher joins or keeps it. */

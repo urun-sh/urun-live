@@ -4,7 +4,7 @@
  * the program's clock for playing and seeking across its clips.
  *
  * Bot to page: `timeline {on, version, title, seconds, clips, program, overlays, exports}` |
- * `clip-data {id, kind, seq, last, b64}` | `create-refused {version, reason}`.
+ * `clip-data {id, kind, seq, last, b64}` | `create-refused {version, reason}` | `create-seek {clip, clipTime, at}`.
  * Page to bot: `create {on}` | `create-play {id}` | `create-edit {version, op}` | `create-export {aspect}`.
  */
 

@@ -39,9 +39,11 @@ The app logs how it started omp and what omp said to `omp.log` in its logs folde
 
 The window shows only the page's origin. Other links open in your browser. The page gets the microphone, the camera, fullscreen and clipboard writes, and no other permission. On macOS, before the system asks for the microphone or the camera, a plain dialog says what it is for and that the Mac will ask next (Continue / Not now); if the caller has refused before, it says so and opens the Privacy pane in System Settings. The words are in `app/src/consent.ts`. Screen Recording has the same step in the handler for `getDisplayMedia`; the page does not call it today, since the screen the agent sees is the agent's own, so the app asks the Mac for Screen Recording only if that changes. Windows and Linux show nothing of their own.
 
+When the bot asks for the confirm button, the Mac app shows it in a small panel at the top right of the display the pointer is on, over other apps and full screen ones, not in the call window (`app/src/confirm-panel.ts`). The panel never takes the keyboard. The call page reports the button as shown only once macOS says the panel is uncovered and the screen is not locked.
+
 ## Control computer bar
 
-⌘⇧Space (Ctrl+Shift+Space on Windows and Linux) opens a floating text bar from any app, as does Call > Control Computer…. Enter sends what you typed into the call as if you had said it: to the voice agent, or to the planner in ⚡ fast mode. This is the same path as `/urun-live say`. The bar hides on Esc or when it loses focus. If the call is not live, it says why instead.
+⌘⇧Space (Ctrl+Shift+Space on Windows and Linux) opens a floating text bar from any app, as does Call > Control Computer…. Enter sends what you typed into the call as if you had said it, by the same path as `/urun-live say`. The bar hides on Esc or when it loses focus. If the call is not live, it says why instead.
 
 The path: the bar window → the main process → the call page's preload (`window.urunDesktop.onCommand`) → `CallRoom`'s chat → the host's `{type:"chat"}` frame → `controller.say` in `src/page-host.ts`. The page echoes the text in its in-call messages, marked sent or not.
 
@@ -61,7 +63,7 @@ Three more shortcuts work from any app, and each has an item in the Call menu:
 
 | Shortcut | Does |
 | --- | --- |
-| ⌘⇧⌥F (Ctrl+Shift+Alt+F) | Turns ⚡ fast mode on or off, like the page's ⚡ button. A bot without fast mode ignores it. |
+| ⌘⇧⌥F (Ctrl+Shift+Alt+F) | Turns ⚡ fast mode on or off, like the page's ⚡ button. A bot without fast mode ignores it: the extension offers none since #105, so for now it does nothing. |
 | ⌘⇧⌥X (Ctrl+Shift+Alt+X) | Stops what the coding agent is doing: it aborts the current turn of the omp the app started (RPC `abort`). The call goes on. |
 | ⌘⇧⌥U (Ctrl+Shift+Alt+U) | Brings the call window to the front, or hides it if it is already in front. The call goes on while the window is hidden. |
 

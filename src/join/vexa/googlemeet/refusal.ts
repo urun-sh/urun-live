@@ -171,18 +171,19 @@ export function resetGoogleJoinRefusal(page: Page): void {
   refusedCall.delete(page as unknown as object);
 }
 
+/** Which of selectors show, all asked at once: asked one by one, each cost a round trip to the browser (urun-live). */
+export function visibleEach(page: Page, selectors: readonly string[]): Promise<boolean[]> {
+  return Promise.all(selectors.map(async (selector) => {
+    try { return await page.locator(selector).first().isVisible(); } catch { return false; }
+  }));
+}
+
 /** What shows Meet refused this knock, or null. Either signal alone is enough. */
 export async function checkForGoogleJoinRefused(page: Page): Promise<string | null> {
   const evidence: string[] = [];
   const call = refusedCall.get(page as unknown as object);
   if (call) evidence.push(call);
-  for (const selector of googleJoinRefusedIndicators) {
-    const visible = await page.locator(selector).first().isVisible().catch(() => false);
-    if (visible) {
-      evidence.push(`Meet showed "You can't join this video call"`);
-      break;
-    }
-  }
+  if ((await visibleEach(page, googleJoinRefusedIndicators)).includes(true)) evidence.push(`Meet showed "You can't join this video call"`);
   return evidence.length ? evidence.join("; ") : null;
 }
 

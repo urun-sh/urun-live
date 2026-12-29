@@ -25,6 +25,11 @@ export const KEY_URL = "urun-live://key";
 export const GRANT_URL = "urun-live://grant";
 export const REOPEN_URL = "urun-live://reopen";
 export const GO_ON_URL = "urun-live://go-on";
+/** Checks a pasted key again, after uRun could not be reached: the app has kept it. */
+export const CHECK_AGAIN_URL = "urun-live://check-again";
+/** Shows the app's log file. */
+export const SHOW_LOG_URL = "urun-live://show-log";
+export const HELP_URL = "https://urun.sh/contact";
 
 export const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
@@ -46,20 +51,29 @@ export function messagePage(heading: string, body: string): string {
 	return SHELL(`<h1>${escapeHtml(heading)}</h1><p>${escapeHtml(body)}</p>`, true);
 }
 
-/** A failure in plain words with a Retry; the technical account and the log's path are behind Details. */
+/** A failure in plain words with a Retry and ways to get help; the technical account and the log's path are behind Details. */
 export function errorPage(heading: string, summary: string, details: string): string {
 	return SHELL(
-		`<h1>${escapeHtml(heading)}</h1><p>${escapeHtml(summary)}</p><a class="button" href="${RETRY_URL}">Retry</a>` +
+		`<h1>${escapeHtml(heading)}</h1><p>${escapeHtml(summary)}</p><p>If Retry does not help, install uRun Live again.</p>` +
+			`<a class="button" href="${RETRY_URL}">Retry</a>&emsp;<a href="${HELP_URL}">Get help</a>&emsp;<a href="${SHOW_LOG_URL}">Show log</a>` +
 			`<details><summary>Details</summary><pre>${escapeHtml(details)}</pre></details>`,
 	);
 }
 
-/** The first-run page: sign up or sign in, and a masked field for the API key. `problem` is why the last try failed. */
-export function keyPage(problem?: string): string {
+/**
+ * The first-run page: sign up or sign in, and a masked field for the API key. `problem` is why the last try failed;
+ * `after`: uRun turned a key down (the caller has an account), or could not be reached to check one.
+ */
+export function keyPage(problem?: string, after?: "rejected" | "unreachable"): string {
+	const actions = {
+		first: `<a class="button" href="${SIGN_UP_URL}">Create an account</a>&emsp;<a href="${API_KEYS_URL}">I have an account</a>`,
+		rejected: `<a class="button" href="${API_KEYS_URL}">Create a new key</a>`,
+		unreachable: `<a class="button" href="${CHECK_AGAIN_URL}">Try again</a>`,
+	}[after ?? "first"];
 	return SHELL(
 		`<h1>Connect your uRun account</h1>` +
 			`<p>uRun Live runs on your uRun account. In your browser, choose <strong>Create API key</strong> and copy the key. When you come back here, uRun Live picks it up.</p>` +
-			`<p><a class="button" href="${SIGN_UP_URL}">Create an account</a>&emsp;<a href="${API_KEYS_URL}">I have an account</a></p>` +
+			`<p>${actions}</p>` +
 			(problem ? `<p class="error" role="alert">${escapeHtml(problem)}</p>` : "") +
 			`<form action="${KEY_URL}" method="get" autocomplete="off"><label>Or paste the API key. It is kept in your Mac's Keychain.<input type="password" name="key" required spellcheck="false" autocomplete="off"></label>` +
 			`<button type="submit">Continue</button></form>`,
@@ -69,10 +83,11 @@ export function keyPage(problem?: string): string {
 /** After the first sign-in: what is left on the account and what a call costs. `credits` is undefined when uRun did not say. */
 export function readyPage(credits: number | null | undefined): string {
 	const left = typeof credits === "number" ? `You have ${creditsLeft(credits)}.` : "Your account is connected.";
-	const row = (what: string, price: string) => `<li><strong>${what}</strong><span>${price}</span></li>`;
+	const row = (what: string, credits: number, per: string) =>
+		`<li><strong>${what}</strong><span>${credits.toLocaleString("en-US")} credits ($${(credits / 1000).toFixed(2)}) ${per}</span></li>`;
 	return SHELL(
 		`<h1>You are ready to talk</h1><p>${escapeHtml(left)}</p>` +
-			`<ul>${row("Talking", `${PRICES.talking} credits a minute`)}${row("Fast mode, when you turn it on", `${PRICES.fastMode} more a minute`)}${row("Bot video, when you turn it on", `${PRICES.videoSecond} credits a second`)}</ul>` +
+			`<ul>${row("Talking", PRICES.talking, "a minute")}${row("Fast mode, when you turn it on", PRICES.fastMode, "more a minute")}${row("Bot video, when you turn it on", PRICES.videoSecond * 60, "a minute")}</ul>` +
 			`<p>1,000 credits are $1. The model your agent thinks with is charged by use, at the <a href="${PRICING_URL}">published prices</a>. Your Mac may ask for permissions next. The call then starts by itself, and ends when you hang up or close the window.</p>` +
 			`<p><a class="button" href="${CONTINUE_URL}">Continue</a>&emsp;<a href="${CREDITS_URL}">Add credits</a></p>`,
 	);
@@ -98,7 +113,8 @@ export function permissionsPage(granted: Record<Grant, boolean>): string {
 			`<p>Your Mac asks you to allow each of these. Turn on uRun Live in the System Settings window that opens, then come back here: the call page opens once all three are on.</p>` +
 			`<ul>${rows.join("")}</ul>` +
 			`<p>Turned one on and it still says Turn on? <a href="${REOPEN_URL}">Reopen uRun Live</a>.</p>` +
-			`<p><a href="${GO_ON_URL}">Go on without them</a>: you can talk, but fast mode stays off.</p>`,
+			// A call without the microphone ends at once.
+			(granted.microphone ? `<p><a href="${GO_ON_URL}">Go on without the others</a>: you can talk, but fast mode stays off.</p>` : ""),
 	);
 }
 
