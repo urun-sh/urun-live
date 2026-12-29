@@ -11,7 +11,7 @@
 		"./call.css": "./src/call.css"
 	},
 	"scripts": {
-		"test": "vitest run",
+		"test": "node build.mjs --check && vitest run",
 		"test:browser": "node test/browser/overlay.mjs",
 		"typecheck": "tsc --noEmit",
 		"build": "node build.mjs",

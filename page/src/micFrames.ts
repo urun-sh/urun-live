@@ -8,8 +8,13 @@ const WORKLET = `registerProcessor("mic-frames", class extends AudioWorkletProce
   }
 });`;
 
-/** Hands `onFrame` the mic's audio until the returned stop. A disabled track gives silence. */
-export function micFrames(track: MediaStreamTrack, onFrame: (pcm: ArrayBuffer) => void): () => void {
+/** Hands `onFrame` the mic's audio until the returned stop. A disabled track gives silence.
+ *  `onFailure`: the browser refused, so no audio will come. */
+export function micFrames(
+  track: MediaStreamTrack,
+  onFrame: (pcm: ArrayBuffer) => void,
+  onFailure: (error: unknown) => void,
+): () => void {
   const context = new AudioContext({ sampleRate: RATE });
   let frame = new Int16Array(FRAME);
   let filled = 0;
@@ -34,7 +39,10 @@ export function micFrames(track: MediaStreamTrack, onFrame: (pcm: ArrayBuffer) =
       node.connect(context.destination);
       return context.resume();
     })
-    .catch(() => undefined)
+    .catch((error: unknown) => {
+      // Stopping closes the context under a load still running: not a failure.
+      if (context.state !== "closed") onFailure(error);
+    })
     .finally(() => URL.revokeObjectURL(module));
   return () => void context.close().catch(() => undefined);
 }

@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import type { Page } from "playwright-core";
 
-import { takeMessages } from "../src/join/cdp-relay";
+import { CdpRelay, takeMessages } from "../src/join/cdp-relay";
 import { driverFor, type JoinDriver, parseJoinArgs } from "../src/join/driver";
 import { googleMeetUrl } from "../src/join/google-meet";
 import { jitsiUrl } from "../src/join/jitsi";
@@ -78,6 +78,27 @@ describe("CDP over a pipe", () => {
 		const { whole, rest } = takeMessages(first);
 		expect(whole.map(message => JSON.parse(message))).toEqual([{ id: 1, result: {} }, { method: "Page.loadEventFired" }]);
 		expect(takeMessages(`${rest}2}\0`).whole).toEqual(['{"id":2}']);
+	});
+
+	it("refuses the Hosts a sandbox's public address arrives with", async () => {
+		const relay = new CdpRelay(async () => {});
+		try {
+			const url = relay.url.replace("ws:", "http:");
+			const upgrade = { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==" };
+			// The sandbox edge: the public name on an upgrade, its envd.internal rewrite on plain HTTP.
+			for (const host of ["40000-sb-test.sea2.dev.cloud.urun.sh", "sb-test.envd.internal"]) {
+				expect((await fetch(url, { headers: { host } })).status).toBe(403);
+				expect((await fetch(url, { headers: { ...upgrade, host } })).status).toBe(403);
+			}
+			const own = Promise.withResolvers<boolean>();
+			const socket = new WebSocket(relay.url);
+			socket.onopen = () => own.resolve(true);
+			socket.onerror = () => own.resolve(false);
+			expect(await own.promise).toBe(true);
+			socket.close();
+		} finally {
+			relay.close();
+		}
 	});
 });
 

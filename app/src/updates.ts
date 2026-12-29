@@ -14,10 +14,13 @@ function compare(a: string, b: string): number {
 	return left[0] - right[0] || left[1] - right[1] || left[2] - right[2];
 }
 
-/** The newest published version if it is newer than `current`, else undefined. Throws when GitHub does not answer. */
+/** GitHub answered, with an error status: not the person's connection. */
+export class AnswerError extends Error {}
+
+/** The newest published version if it is newer than `current`, else undefined. Throws when there is no answer, or an AnswerError. */
 export async function newerVersion(current: string, fetcher: typeof fetch = fetch, timeoutMs = 8000): Promise<string | undefined> {
 	const response = await fetcher(RELEASES_API, { headers: { Accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(timeoutMs) });
-	if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
+	if (!response.ok) throw new AnswerError(`GitHub answered ${response.status}`);
 	const releases = (await response.json()) as { tag_name: string; draft: boolean; prerelease: boolean }[];
 	const [newest] = releases
 		.filter(release => !release.draft && !release.prerelease && TAG.test(release.tag_name))
