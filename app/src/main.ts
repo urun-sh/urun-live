@@ -682,6 +682,8 @@ function createWindow(): BrowserWindow {
 		if (isMirror(url, frameName)) return attachMirror(win, bar);
 		if (isOverlay(url, frameName)) return attachOverlay(bar);
 		if (isConfirmWindow(frameName)) return runConfirmPanel(bar, win, powerMonitor);
+		// The caller sees the bar; the agent does not. It would read the bar's Stop as a way to stop its own typing.
+		bar.setContentProtection(true);
 		bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 		let hiding: NodeJS.Timeout | undefined;
 		// The call's own buttons may still show behind the other app: the bar goes above them, not over them.
