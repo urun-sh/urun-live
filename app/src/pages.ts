@@ -87,7 +87,7 @@ export function readyPage(credits: number | null | undefined): string {
 		`<li><strong>${what}</strong><span>${credits.toLocaleString("en-US")} credits ($${(credits / 1000).toFixed(2)}) ${per}</span></li>`;
 	return SHELL(
 		`<h1>You are ready to talk</h1><p>${escapeHtml(left)}</p>` +
-			`<ul>${row("Talking", PRICES.talking, "a minute")}${row("Fast mode, when you turn it on", PRICES.fastMode, "more a minute")}${row("Bot video, when you turn it on", PRICES.videoSecond * 60, "a minute")}</ul>` +
+			`<ul>${row("Talking", PRICES.talking, "a minute")}${row("Fast mode, on until you turn it off", PRICES.fastMode, "more a minute")}${row("Bot video, when you turn it on", PRICES.videoSecond * 60, "a minute")}</ul>` +
 			`<p>1,000 credits are $1. The model your agent thinks with is charged by use, at the <a href="${PRICING_URL}">published prices</a>. Your Mac may ask for permissions next. The call then starts by itself, and ends when you hang up or close the window.</p>` +
 			`<p><a class="button" href="${CONTINUE_URL}">Continue</a>&emsp;<a href="${CREDITS_URL}">Add credits</a></p>`,
 	);
