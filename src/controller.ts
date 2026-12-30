@@ -459,7 +459,16 @@ export class LiveController {
 		this.#switching = true;
 		this.#status("changing voice…");
 		try {
-			if (await this.#switchSession(this.#fast, voice)) this.#voice = voice;
+			// The call keeps its model: the hub bills Sense nothing only beside the voice agent's session.
+			if (await this.#switchSession(this.#planning(), voice)) {
+				this.#voice = voice;
+				// A new Sense session names the new voice session: one that names the old one is billed.
+				const door = this.#frontDoor;
+				if (door) {
+					this.#closeFrontDoor(door);
+					await this.#moveFast(true);
+				}
+			}
 			this.#status(this.#idleStatus());
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -1397,7 +1406,7 @@ export class LiveController {
 			if (this.#model === PLANNER_MODEL) this.#connection?.send(fastUpdate(false, liveInstructions(Boolean(this.#bridge), this.#meetingCall)));
 			return true;
 		}
-		const sense = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey);
+		const sense = openSense(normalizeBaseUrl(credentials.baseUrl), credentials.apiKey, () => this.#connection?.sessionId ?? "");
 		const planning = this.#model === PLANNER_MODEL;
 		// Each turn the front door hands the planner opens with the wall clock, for "set it to the current time".
 		let lastAudio = 0;

@@ -77,6 +77,9 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 	/** Sense sessions the call opened and closed. */
 	let senseOpened = 0;
 	let senseClosed = 0;
+	/** The URL of each Sense dial, and the id of the latest voice session the stub started. */
+	const senseDials: URL[] = [];
+	let voiceId = "";
 	let pageSocket: ServerWebSocket<unknown> | undefined;
 	let server: Server<unknown>;
 	let bridge: Server<unknown>;
@@ -168,6 +171,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 				}
 				if (pathname === "/second") return new Response("<!doctype html><title>second</title>", { headers: { "content-type": "text/html" } });
 				const data = new URL(request.url).searchParams.get("model") === "sense-latest:bf16" ? "sense" : "session";
+				if (data === "sense") senseDials.push(new URL(request.url));
 				return srv.upgrade(request, { data }) ? undefined : new Response("no", { status: 400 });
 			},
 			websocket: {
@@ -181,7 +185,10 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 					const frame = JSON.parse(String(message)) as Frame;
 					if (ws.data === "sense") return sense.push(frame);
 					session.push(frame);
-					if (frame.type === "session.start") ws.send(JSON.stringify({ type: "session.started", session: { id: "sess_stub" } }));
+					if (frame.type === "session.start") {
+						voiceId = `sess_stub_${session.frames.filter(f => f.type === "session.start").length}`;
+						ws.send(JSON.stringify({ type: "session.started", session: { id: voiceId } }));
+					}
 				},
 				close(ws) {
 					if (ws.data === "sense") senseClosed += 1;
@@ -263,6 +270,8 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		await sense.next(frame => frame.type === "response.create");
 		// The voice agent hears the caller too.
 		expect((await session.next(frame => frame.type === "session.input_audio.append", from)).audio).toBe(mic.toString("base64"));
+		// The hub bills a Sense session that names the call's voice session nothing.
+		expect(senseDials.at(-1)?.searchParams.get("voice_session")).toBe(voiceId);
 	});
 
 	it("with no module fired the voice agent writes one, unheard; it joins Sense and runs on the tab, and answers the delegation", async () => {
@@ -349,6 +358,25 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		await toggle(false);
 		expect(starts()).toBe(before);
 		expect(notices.frames.filter(notice => /error/i.test(String(notice.text)))).toEqual([]);
+	});
+
+	it("a voice pick moves ⚡ to a Sense session that names the new voice session", async () => {
+		const opened = sense.frames.length;
+		await toggle(true);
+		const named = voiceId;
+		// The first Sense is up before the pick, so what follows `from` is the change.
+		await sense.next(frame => frame.type === "session.update", opened);
+		expect(senseDials.at(-1)?.searchParams.get("voice_session")).toBe(named);
+		const from = sense.frames.length;
+		await controller.setVoice("Cole");
+		expect(voiceId).not.toBe(named);
+		// The call stays on the voice agent: the planner is only for a request no module does.
+		expect((session.frames.findLast(frame => frame.type === "session.start")?.session as Frame).model).not.toBe("s2s-fastmode");
+		// The new Sense opens (its question set) and the one that named the old session ends.
+		await sense.next(frame => frame.type === "urun.session.end", from);
+		await sense.next(frame => frame.type === "session.update", from);
+		expect(senseDials.at(-1)?.searchParams.get("voice_session")).toBe(voiceId);
+		await toggle(false);
 	});
 
 	it("with no valid module from the voice agent, the call falls back to the planner: the s2s-fastmode session takes the request and the mic", async () => {
