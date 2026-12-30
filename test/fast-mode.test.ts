@@ -361,8 +361,12 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 	});
 
 	it("a voice pick moves ⚡ to a Sense session that names the new voice session", async () => {
+		const opened = sense.frames.length;
 		await toggle(true);
 		const named = voiceId;
+		// The first Sense is up before the pick, so what follows `from` is the change.
+		await sense.next(frame => frame.type === "session.update", opened);
+		expect(senseDials.at(-1)?.searchParams.get("voice_session")).toBe(named);
 		const from = sense.frames.length;
 		await controller.setVoice("Cole");
 		expect(voiceId).not.toBe(named);
