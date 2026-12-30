@@ -50,6 +50,17 @@ export function avatarVideoProblem(): string | undefined {
 	return undefined;
 }
 
+/** The caller's line while the avatar video waits in the GPU queue. */
+export function avatarQueuedStatus(position: number | null, depth: number | null): string {
+	if (position === null || depth === null) return "Bot video is queued…";
+	return `Bot video is queued, position ${position} of ${depth}…`;
+}
+
+/** The caller's line when the avatar video stopped on its own (the call goes on). */
+export function avatarEndedStatus(reason: string): string {
+	return `Bot video stopped: ${reason}`;
+}
+
 /** `https://inference.urun.sh` -> `wss://inference.urun.sh/v1/realtime`. */
 export function realtimeUrl(baseUrl: string): string {
 	const url = new URL(`${normalizeBaseUrl(baseUrl)}/v1/realtime`);
