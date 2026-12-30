@@ -35,7 +35,7 @@ import { type Act, framePath, parseAct } from "./act";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
-import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarEndedStatus, avatarQueuedStatus, avatarVideoProblem } from "./avatar-video";
+import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarEndedStatus, avatarVideoProblem, avatarWaitingStatus } from "./avatar-video";
 import { BridgeAudio, type CallState, type CreateIn, type MeetingChat, type ShareState, type ShareTarget } from "./bridge-audio";
 import { activityLine } from "./browser-activity";
 import { type CameraStill, CameraStills } from "./camera-stills";
@@ -581,7 +581,7 @@ export class LiveController {
 		this.#video = video;
 		video.set(director.baseline());
 		this.#videoWaiting = true;
-		this.#status("Bot video is starting…");
+		this.#status(avatarWaitingStatus());
 		this.#sendState();
 	}
 
@@ -1884,7 +1884,7 @@ export class LiveController {
 		const director = this.#director;
 		switch (event.type) {
 			case "queued":
-				this.#status(avatarQueuedStatus(event.position, event.depth));
+				this.#status(avatarWaitingStatus());
 				return;
 			case "live":
 				if (this.#videoWaiting) {
@@ -1923,8 +1923,8 @@ export class LiveController {
 				this.#avatarGrant = undefined;
 				this.#avatarDirect = false;
 				this.#videoWaiting = false;
-				if (event.failed) this.#notify(`uRun Live bot video stopped: ${event.reason}`, "warning");
-				this.#status(event.failed ? avatarEndedStatus(event.reason) : this.#idleStatus());
+				if (event.failed) this.#notify("uRun Live bot video stopped. Voice is still on.", "warning");
+				this.#status(event.failed ? avatarEndedStatus() : this.#idleStatus());
 				this.#sendState();
 				return;
 		}

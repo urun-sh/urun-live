@@ -50,15 +50,16 @@ export function avatarVideoProblem(): string | undefined {
 	return undefined;
 }
 
-/** The caller's line while the avatar video waits in the GPU queue. */
-export function avatarQueuedStatus(position: number | null, depth: number | null): string {
-	if (position === null || depth === null) return "Bot video is queued…";
-	return `Bot video is queued, position ${position} of ${depth}…`;
+/** The caller's line while the bot's video is not live yet (queued or starting). Says what the caller can do
+ * meanwhile: a video machine can take minutes from zero, and voice works now. */
+export function avatarWaitingStatus(): string {
+	return "Bot video is still starting and may take several minutes. Voice works meanwhile.";
 }
 
-/** The caller's line when the avatar video stopped on its own (the call goes on). */
-export function avatarEndedStatus(reason: string): string {
-	return `Bot video stopped: ${reason}`;
+/** The caller's line when the bot's video stopped on its own. The child's own reason stays out of the
+ * caller's line (it is technical); the call goes on with voice. */
+export function avatarEndedStatus(): string {
+	return "Bot video stopped. Voice is still on.";
 }
 
 /** `https://inference.urun.sh` -> `wss://inference.urun.sh/v1/realtime`. */
