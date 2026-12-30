@@ -459,7 +459,8 @@ export class LiveController {
 		this.#switching = true;
 		this.#status("changing voice…");
 		try {
-			if (await this.#switchSession(this.#fast, voice)) {
+			// The call keeps its model: the hub bills Sense nothing only beside the voice agent's session.
+			if (await this.#switchSession(this.#planning(), voice)) {
 				this.#voice = voice;
 				// A new Sense session names the new voice session: one that names the old one is billed.
 				const door = this.#frontDoor;

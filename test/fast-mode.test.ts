@@ -366,6 +366,8 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		const from = sense.frames.length;
 		await controller.setVoice("Cole");
 		expect(voiceId).not.toBe(named);
+		// The call stays on the voice agent: the planner is only for a request no module does.
+		expect((session.frames.findLast(frame => frame.type === "session.start")?.session as Frame).model).not.toBe("s2s-fastmode");
 		// The new Sense opens (its question set) and the one that named the old session ends.
 		await sense.next(frame => frame.type === "urun.session.end", from);
 		await sense.next(frame => frame.type === "session.update", from);
