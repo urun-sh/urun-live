@@ -1923,8 +1923,8 @@ export class LiveController {
 				this.#avatarGrant = undefined;
 				this.#avatarDirect = false;
 				this.#videoWaiting = false;
-				if (event.failed) this.#notify("uRun Live bot video stopped. Voice is still on.", "warning");
-				this.#status(event.failed ? avatarEndedStatus() : this.#idleStatus());
+				if (event.failed) this.#notify(`uRun Live: ${avatarEndedStatus(event.reason)}`, "warning");
+				this.#status(event.failed ? avatarEndedStatus(event.reason) : this.#idleStatus());
 				this.#sendState();
 				return;
 		}
