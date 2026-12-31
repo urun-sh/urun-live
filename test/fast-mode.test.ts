@@ -270,7 +270,7 @@ describe.skipIf(!chrome)("fast mode against a stub session and the call's Chromi
 		await sense.next(frame => frame.type === "response.create");
 		// The voice agent hears the caller too.
 		expect((await session.next(frame => frame.type === "session.input_audio.append", from)).audio).toBe(mic.toString("base64"));
-		// The hub bills a Sense session that names the call's voice session nothing.
+		// The Sense dial names the call's voice session.
 		expect(senseDials.at(-1)?.searchParams.get("voice_session")).toBe(voiceId);
 	});
 

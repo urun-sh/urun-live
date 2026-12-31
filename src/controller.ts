@@ -459,10 +459,10 @@ export class LiveController {
 		this.#switching = true;
 		this.#status("changing voice…");
 		try {
-			// The call keeps its model: the hub bills Sense nothing only beside the voice agent's session.
+			// The call keeps its model: a voice pick must not move it to the planner.
 			if (await this.#switchSession(this.#planning(), voice)) {
 				this.#voice = voice;
-				// A new Sense session names the new voice session: one that names the old one is billed.
+				// A new Sense session names the new voice session.
 				const door = this.#frontDoor;
 				if (door) {
 					this.#closeFrontDoor(door);

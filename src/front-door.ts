@@ -152,8 +152,8 @@ export function openSense(base: string, apiKey: string, voiceSession: () => stri
 }
 
 /**
- * Each dial names the call's voice session: the hub bills a Sense session that names a live voice session of the
- * same org nothing (hub docs/api.md). Only the hub's WebSocket relay reads the name, so a named dial takes that wire.
+ * Each dial names the call's voice session (`voice_session`) and takes the WebSocket wire. The hub ignores the name:
+ * fast mode's Sense minute is billed at 80 credits on top of the call.
  * `wireFactory` is the SDK's dial hook, private in its types.
  */
 function linkVoice(session: Session, voiceSession: () => string): void {
