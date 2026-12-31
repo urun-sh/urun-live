@@ -554,6 +554,7 @@ export class LiveController {
 	setVideo(on: boolean): void {
 		if (!on) {
 			this.#stopVideo();
+			if (this.active) this.#status(this.#idleStatus());
 			this.#sendState();
 			return;
 		}
@@ -1939,6 +1940,7 @@ export class LiveController {
 		this.#avatarDirect = false;
 		this.#replyTiming = undefined;
 		this.#replyAudioAt = 0;
+		this.#videoWaiting = false;
 		video?.stop();
 	}
 
