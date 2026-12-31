@@ -56,6 +56,13 @@ export function avatarWaitingStatus(): string {
 	return "Bot video is still starting and may take several minutes. Voice works meanwhile.";
 }
 
+/** The caller's line when nothing more urgent is showing: muted first, then the wait for the bot's video, then the mic state. */
+export function idleStatusLine(state: { muted: boolean; videoWaiting: boolean; listening: boolean }): string {
+	if (state.muted) return "muted";
+	if (state.videoWaiting) return avatarWaitingStatus();
+	return state.listening ? "listening" : "connected (text mode)";
+}
+
 /** The caller's line when the bot's video stopped on its own. The child's reason (`ltx-tap.mjs`, `screen-pub.mjs`,
  * or `avatar video exited (code)`) is technical, so it maps to a plain cause; anything unknown is a generic line. */
 export function avatarEndedStatus(reason: string): string {

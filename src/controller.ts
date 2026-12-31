@@ -35,7 +35,7 @@ import { type Act, framePath, parseAct } from "./act";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
-import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarEndedStatus, avatarVideoProblem, avatarWaitingStatus } from "./avatar-video";
+import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarEndedStatus, avatarVideoProblem, avatarWaitingStatus, idleStatusLine } from "./avatar-video";
 import { BridgeAudio, type CallState, type CreateIn, type MeetingChat, type ShareState, type ShareTarget } from "./bridge-audio";
 import { activityLine } from "./browser-activity";
 import { type CameraStill, CameraStills } from "./camera-stills";
@@ -710,7 +710,7 @@ export class LiveController {
 	setMuted(muted: boolean): void {
 		this.#micMuted = muted;
 		this.#connection?.send(inputMute(muted));
-		this.#status(muted ? "muted" : "listening");
+		this.#status(idleStatusLine({ muted, videoWaiting: this.#videoWaiting, listening: true }));
 		this.#sendState();
 	}
 
@@ -1973,8 +1973,7 @@ export class LiveController {
 	}
 
 	#idleStatus(): string {
-		if (this.#micMuted) return "muted";
-		return this.#micEnabled || this.#bridge ? "listening" : "connected (text mode)";
+		return idleStatusLine({ muted: this.#micMuted, videoWaiting: this.#videoWaiting, listening: this.#micEnabled || !!this.#bridge });
 	}
 
 	#notify(message: string, type: "info" | "warning" | "error"): void {

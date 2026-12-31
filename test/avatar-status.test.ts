@@ -1,7 +1,7 @@
 // bun test test/avatar-status.test.ts: the lines a caller reads while the bot's video waits, or stops.
 import { describe, expect, it } from "bun:test";
 
-import { avatarEndedStatus, avatarWaitingStatus } from "../src/avatar-video";
+import { avatarEndedStatus, avatarWaitingStatus, idleStatusLine } from "../src/avatar-video";
 
 describe("avatarWaitingStatus", () => {
 	it("says video is still starting, may take minutes, and voice works meanwhile", () => {
@@ -42,5 +42,23 @@ describe("avatarEndedStatus", () => {
 
 	it("never shows the child's own text to the caller", () => {
 		expect(avatarEndedStatus("avatar video exited (1)")).not.toContain("exited");
+	});
+});
+
+describe("idleStatusLine", () => {
+	it("shows muted over the video wait", () => {
+		expect(idleStatusLine({ muted: true, videoWaiting: true, listening: true })).toBe("muted");
+	});
+
+	it("keeps the video wait line while the caller can talk, so a turn's status does not drop it", () => {
+		expect(idleStatusLine({ muted: false, videoWaiting: true, listening: true })).toBe(avatarWaitingStatus());
+	});
+
+	it("shows the mic state once the video is live", () => {
+		expect(idleStatusLine({ muted: false, videoWaiting: false, listening: true })).toBe("listening");
+	});
+
+	it("shows text mode when there is no mic and no wait", () => {
+		expect(idleStatusLine({ muted: false, videoWaiting: false, listening: false })).toBe("connected (text mode)");
 	});
 });
