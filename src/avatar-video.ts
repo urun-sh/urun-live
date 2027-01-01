@@ -105,6 +105,9 @@ export class FrameReader {
 }
 
 export class AvatarVideo {
+	/** No video session starts while this is true: the avatar and Create mode answer with their paused line. */
+	static paused = true;
+
 	#child: ChildProcess;
 	#ended = false;
 

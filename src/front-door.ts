@@ -19,7 +19,7 @@
  * ({@link moduleRequest}), to write a new module as text ({@link parseModule}). It joins the live Sense
  * app (`setQuestions`) and runs. When the voice agent writes none, the planner takes the request.
  */
-import { Question, Sense, type Session, type Wave } from "@urun-sh/sense";
+import { Question, Sense, type Session, type Wave, type WireDialer } from "@urun-sh/sense";
 import { MAX_APPEND_CHARS } from "./protocol";
 
 /** Sense on the realtime wire. */
@@ -137,16 +137,32 @@ export function parseModule(reply: string): Module | string {
 /**
  * Opens a Sense session for the front door; `base` is the hub's https:// origin. It asks `route` and
  * `user_speaking` (worded as the live voice agent's, examples qwen-voice-sense `sense-questions.ts`)
- * until modules join it.
+ * until modules join it. `voiceSession` is the call's session id, read at each dial.
  */
-export function openSense(base: string, apiKey: string): Session {
+export function openSense(base: string, apiKey: string, voiceSession: () => string): Session {
 	const app = new Sense({ apiKey, baseUrl: base.replace(/^http/, "ws"), model: SENSE_MODEL });
 	app.choice("route", { instructions: "Who should handle what the user is saying now?", criteria: ROUTE_RULES });
 	app.noul("user_speaking", {
 		instructions: "Is a human speaking in this audio right now?",
 		criteria: { true: "human speech", false: "silence or non-speech" },
 	});
-	return app.session();
+	const session = app.session();
+	linkVoice(session, voiceSession);
+	return session;
+}
+
+/**
+ * Each dial names the call's voice session (`voice_session`) and takes the WebSocket wire. The hub ignores the name:
+ * fast mode's Sense minute is billed at 80 credits on top of the call.
+ * `wireFactory` is the SDK's dial hook, private in its types.
+ */
+function linkVoice(session: Session, voiceSession: () => string): void {
+	const lane = session as unknown as { wireFactory: WireDialer };
+	const dial = lane.wireFactory;
+	lane.wireFactory = options => {
+		const id = voiceSession();
+		return dial(id ? { ...options, transport: "ws", wsUrl: `${options.wsUrl}&voice_session=${encodeURIComponent(id)}` } : options);
+	};
 }
 
 /** What the front door needs of a Sense session: {@link Session} is one. */
