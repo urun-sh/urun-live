@@ -35,7 +35,7 @@ import { type Act, framePath, parseAct } from "./act";
 import { audioSetupProblem, CHUNK_BYTES, decodeAudioFile, Microphone, Speaker } from "./audio";
 import { REPLY_GAP_MS, voiced } from "./audio-sync";
 import { AvatarDirector, type ClipFrames, type ControlsPatch, DEFAULT_AVATAR_LOOK, DEFAULT_CLIP_FRAMES, LIPS_AFTER_CLIP_OUT_MS } from "./avatar";
-import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarVideoProblem } from "./avatar-video";
+import { type AvatarEvent, AvatarVideo, type AvatarViewerGrant, avatarEndedStatus, avatarVideoProblem, avatarWaitingStatus, idleStatusLine } from "./avatar-video";
 import { BridgeAudio, type CallState, type CreateIn, type MeetingChat, type ShareState, type ShareTarget } from "./bridge-audio";
 import { activityLine } from "./browser-activity";
 import { type CameraStill, CameraStills } from "./camera-stills";
@@ -222,6 +222,8 @@ export class LiveController {
 	#avatarVoice = false;
 	/** The caller barged in: the rest of the avatar's current reply is dropped until its next reply. */
 	#avatarVoiceCut = false;
+	/** The avatar video's queue or start line is on the caller's status; `live` clears it. */
+	#videoWaiting = false;
 	/** The avatar room's latest play-only token (participant tokens only); the page gets each one. */
 	#avatarGrant: { grant: AvatarViewerGrant; expiresAt: number | null } | undefined;
 	/** The page plays the avatar's room itself: the avatar's video and voice stay off the bridge. */
@@ -561,6 +563,7 @@ export class LiveController {
 	setVideo(on: boolean): void {
 		if (!on) {
 			this.#stopVideo();
+			if (this.active) this.#status(this.#idleStatus());
 			this.#sendState();
 			return;
 		}
@@ -588,7 +591,8 @@ export class LiveController {
 		});
 		this.#video = video;
 		video.set(director.baseline());
-		this.#status("avatar video starting…");
+		this.#videoWaiting = true;
+		this.#status(avatarWaitingStatus());
 		this.#sendState();
 	}
 
@@ -718,7 +722,7 @@ export class LiveController {
 	setMuted(muted: boolean): void {
 		this.#micMuted = muted;
 		this.#connection?.send(inputMute(muted));
-		this.#status(muted ? "muted" : "listening");
+		this.#status(idleStatusLine({ muted, videoWaiting: this.#videoWaiting, listening: true }));
 		this.#sendState();
 	}
 
@@ -1892,9 +1896,13 @@ export class LiveController {
 		const director = this.#director;
 		switch (event.type) {
 			case "queued":
-				this.#status(`avatar video queued ${event.position ?? "?"}/${event.depth ?? "?"}…`);
+				this.#status(avatarWaitingStatus());
 				return;
 			case "live":
+				if (this.#videoWaiting) {
+					this.#videoWaiting = false;
+					this.#status(this.#idleStatus());
+				}
 				return;
 			case "controls":
 				director?.setControls(event.controls);
@@ -1926,8 +1934,9 @@ export class LiveController {
 				this.#director = undefined;
 				this.#avatarGrant = undefined;
 				this.#avatarDirect = false;
-				if (event.failed) this.#notify(`uRun Live avatar video ended: ${event.reason}`, "warning");
-				this.#status(event.failed ? `avatar video ended: ${event.reason}` : this.#idleStatus());
+				this.#videoWaiting = false;
+				if (event.failed) this.#notify(`uRun Live: ${avatarEndedStatus(event.reason)}`, "warning");
+				this.#status(event.failed ? avatarEndedStatus(event.reason) : this.#idleStatus());
 				this.#sendState();
 				return;
 		}
@@ -1942,6 +1951,7 @@ export class LiveController {
 		this.#avatarDirect = false;
 		this.#replyTiming = undefined;
 		this.#replyAudioAt = 0;
+		this.#videoWaiting = false;
 		video?.stop();
 	}
 
@@ -1976,8 +1986,7 @@ export class LiveController {
 	}
 
 	#idleStatus(): string {
-		if (this.#micMuted) return "muted";
-		return this.#micEnabled || this.#bridge ? "listening" : "connected (text mode)";
+		return idleStatusLine({ muted: this.#micMuted, videoWaiting: this.#videoWaiting, listening: this.#micEnabled || !!this.#bridge });
 	}
 
 	#notify(message: string, type: "info" | "warning" | "error"): void {

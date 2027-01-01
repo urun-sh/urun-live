@@ -50,6 +50,34 @@ export function avatarVideoProblem(): string | undefined {
 	return undefined;
 }
 
+/** The caller's line while the bot's video is not live yet (queued or starting). Says what the caller can do
+ * meanwhile: a video machine can take minutes from zero, and voice works now. */
+export function avatarWaitingStatus(): string {
+	return "Bot video is still starting and may take several minutes. Voice works meanwhile.";
+}
+
+/** The caller's line when nothing more urgent is showing: muted first, then the wait for the bot's video, then the mic state. */
+export function idleStatusLine(state: { muted: boolean; videoWaiting: boolean; listening: boolean }): string {
+	if (state.muted) return "muted";
+	if (state.videoWaiting) return avatarWaitingStatus();
+	return state.listening ? "listening" : "connected (text mode)";
+}
+
+/** The caller's line when the bot's video stopped on its own. The child's reason (`ltx-tap.mjs`, `screen-pub.mjs`,
+ * or `avatar video exited (code)`) is technical, so it maps to a plain cause; anything unknown is a generic line. */
+export function avatarEndedStatus(reason: string): string {
+	return `Bot video stopped: ${plainVideoCause(reason)}. Voice is still on.`;
+}
+
+/** The plain cause for a child's ended reason. Matched on the text the child writes; unknown text gets the fallback. */
+export function plainVideoCause(reason: string): string {
+	if (/queue_timeout|no video machine|no capacity/i.test(reason)) return "no video machine was free";
+	if (/media grant/i.test(reason)) return "the video machine did not send its media";
+	if (/time limit/i.test(reason)) return "the video session reached its time limit";
+	if (/URUN_LTX_KEY|URUN_LTX_URL|dependencies are not installed/.test(reason)) return "video is not set up on this bot";
+	return "the video connection was lost";
+}
+
 /** `https://inference.urun.sh` -> `wss://inference.urun.sh/v1/realtime`. */
 export function realtimeUrl(baseUrl: string): string {
 	const url = new URL(`${normalizeBaseUrl(baseUrl)}/v1/realtime`);
