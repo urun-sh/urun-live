@@ -52,13 +52,18 @@ export function baseUrlFor(env: NodeJS.ProcessEnv): string {
 	return normalizeBaseUrl(env.URUN_BASE_URL?.trim() || fromFile || DEFAULT_BASE_URL);
 }
 
+/** The key, and on the Mac the app's name and version (main.ts sets URUN_LIVE_CLIENT), which the extension sends too. */
+function headers(env: NodeJS.ProcessEnv, apiKey: string): Record<string, string> {
+	return { Authorization: `Bearer ${apiKey}`, ...(env.URUN_LIVE_CLIENT ? { "x-urun-client": env.URUN_LIVE_CLIENT } : {}) };
+}
+
 /**
  * One call to uRun with the key, as the extension's own check does (`GET /v1/models`): a 401 or 403
  * says it was refused; no answer says nothing about the key. The key goes in the header only.
  */
 export async function checkApiKey(env: NodeJS.ProcessEnv, apiKey: string, timeoutMs = 8000): Promise<KeyCheck> {
 	try {
-		const response = await fetch(`${baseUrlFor(env)}/v1/models`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(timeoutMs) });
+		const response = await fetch(`${baseUrlFor(env)}/v1/models`, { headers: headers(env, apiKey), signal: AbortSignal.timeout(timeoutMs) });
 		return response.status === 401 || response.status === 403 ? "rejected" : "ok";
 	} catch {
 		return "unreachable";
@@ -74,7 +79,7 @@ export async function chooseModel(env: NodeJS.ProcessEnv, apiKey: string, timeou
 	const chosen = env.URUN_LIVE_MODEL?.trim();
 	if (chosen) return chosen;
 	try {
-		const response = await fetch(`${baseUrlFor(env)}/v1/models`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(timeoutMs) });
+		const response = await fetch(`${baseUrlFor(env)}/v1/models`, { headers: headers(env, apiKey), signal: AbortSignal.timeout(timeoutMs) });
 		if (!response.ok) return undefined;
 		const [first] = chatModels(await response.json());
 		return first && `urun/${first.id}`;

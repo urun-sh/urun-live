@@ -396,6 +396,8 @@ async function pageUrl(log: (line: string) => void): Promise<string> {
 		env.URUN_LIVE_NODE = app.isPackaged ? path.join(process.resourcesPath, "node-shim.sh") : path.join(app.getAppPath(), "scripts", "node-shim.sh");
 		env.URUN_LIVE_APP = process.execPath;
 	}
+	// Every request to uRun from the Mac app says its name and version, for the hub to refuse a build too old to serve.
+	env.URUN_LIVE_CLIENT = process.platform === "darwin" ? `urun-live-mac/${app.getVersion()}` : undefined;
 	// The one key is also the agent's model login (urun-models/index.ts) and the call's.
 	const key = await ensureKey(env);
 	env.URUN_API_KEY = key;

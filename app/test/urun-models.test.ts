@@ -77,3 +77,23 @@ test("the models come from the key's own listing", async () => {
 		server.close();
 	}
 });
+
+test("the Mac app's agent model says its name and version, on the provider and its listing; anything else does not", async () => {
+	const seen: unknown[] = [];
+	const server = http.createServer((request, response) => {
+		seen.push(request.headers["x-urun-client"]);
+		response.end(JSON.stringify(listing));
+	});
+	await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+	const env = { URUN_API_KEY: "urun_sk_x", URUN_BASE_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+	try {
+		for (const client of ["urun-live-mac/9.9.9", undefined]) {
+			const [only] = register$(client ? { ...env, URUN_LIVE_CLIENT: client } : env);
+			assert.deepEqual(only.config.headers, client ? { "x-urun-client": client } : {});
+			await only.config.fetchDynamicModels("urun_sk_x");
+		}
+		assert.deepEqual(seen, ["urun-live-mac/9.9.9", undefined]);
+	} finally {
+		server.close();
+	}
+});
