@@ -567,6 +567,7 @@ export class LiveController {
 		if (this.#video?.running) return;
 		const credentials = this.#credentials;
 		if (!this.active || !credentials) throw new Error("No live session; start a call first.");
+		if (AvatarVideo.paused) throw new Error("Avatar video is paused. Voice still works.");
 		const problem = avatarVideoProblem();
 		if (problem) throw new Error(problem);
 		const director = new AvatarDirector(this.#avatarLook, this.#clipFrames);
@@ -618,6 +619,7 @@ export class LiveController {
 			this.#create.sendTimeline();
 			return this.#create;
 		}
+		if (AvatarVideo.paused) throw new Error("Video shots are paused.");
 		if (!this.#video?.running) this.setVideo(true);
 		const counters = this.#director?.counters ?? { cut: 0, turn: 0 };
 		// The shots' own audio stays off the call: the voice session's TTS is the call's voice. A page
@@ -664,7 +666,7 @@ export class LiveController {
 				this.setCreate(frame.on);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				this.#status(`create mode unavailable: ${message}`);
+				this.#status(AvatarVideo.paused ? message : `create mode unavailable: ${message}`);
 				this.#notify(`uRun Live create mode: ${message}`, "warning");
 			}
 			return;
@@ -1305,7 +1307,7 @@ export class LiveController {
 			this.setVideo(on);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			this.#status(`avatar video unavailable: ${message}`);
+			this.#status(AvatarVideo.paused ? message : `avatar video unavailable: ${message}`);
 			this.#notify(`uRun Live avatar video: ${message}`, "warning");
 			this.#sendState();
 		}
